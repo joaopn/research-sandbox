@@ -1,5 +1,5 @@
-# rs-search-vpn — the search service's VPN gateway, and the one-shot helper
-# that routes a VPN search's sidecars through it (container/search/service.py).
+# rs-search-vpn — the search service's VPN gateway, which a VPN search's
+# sidecars are routed through (container/search/service.py).
 #
 # The gateway: one container inside the service's inner Docker while a VPN
 # configuration is stored, run with NET_ADMIN as its only capability and IPv4
@@ -7,10 +7,6 @@
 # into the tmpfs at /etc/wireguard (never a mount, never argv), sets the
 # firewall and the routing first (fail closed), then the kernel WireGuard
 # tunnel; vpn/status.sh says whether the tunnel has a fresh handshake.
-#
-# The helper: `docker run --rm --network container:<sidecar> --cap-add
-# NET_ADMIN` of this image runs vpn/route.sh in a sidecar's network namespace,
-# so the sidecar itself keeps no capability.
 #
 # Pins come from versions.env (passed as build args by the host): the Alpine
 # release and the three packages, each by its exact version.

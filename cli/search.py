@@ -89,8 +89,7 @@ STEALTH_IMAGE = "rs-search-stealth:latest"
 # The VPN gateway's image (container/search/Dockerfile.vpn: WireGuard's tools,
 # iproute2 and iptables on Alpine), built and staged the same way. The service
 # runs one container of it per stored exit while the VPN version is on (the
-# gateways VPN searches route through), and one-shot containers of it that set
-# a VPN search's sidecars' route.
+# gateways VPN searches route through).
 VPN_IMAGE = "rs-search-vpn:latest"
 # Every search image the host builds from this tree, with its Dockerfile (in
 # container/search/); the service image is first (the others are staged into

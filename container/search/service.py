@@ -35,7 +35,7 @@ once the inner Docker answers), and does three things:
     search (one asked through MCP_VPN_PATH) gets, for every exit whose
     tunnel is up when it starts, that exit's own sidecars (the plain tier
     too, over HTTP) on a network of the search and that exit, `--internal`,
-    each routed through that exit's gateway by a one-shot helper and
+    each routed through that exit's gateway by the service and
     resolving through its tunnel; its tool list names each server after its
     tier and exit, and its instructions list the exits in order and say how
     to go from one to the next. Its agent reaches only its sidecars and, by a
@@ -172,8 +172,7 @@ SEARXNG_IMAGE = os.environ.get("RS_SEARCH_SEARXNG_IMAGE", "")
 TIER_NAMES = ("browser", "stealth")
 SIDECAR_IMAGES = {"browser": os.environ.get("RS_SEARCH_BROWSER_IMAGE", ""),
                   "stealth": os.environ.get("RS_SEARCH_STEALTH_IMAGE", "")}
-# The VPN gateway's image (search.VPN_IMAGE), also the image of the one-shot
-# helper that routes a VPN search's sidecars through the gateway.
+# The VPN gateway's image (search.VPN_IMAGE).
 VPN_IMAGE = os.environ.get("RS_SEARCH_VPN_IMAGE", "")
 
 # Every inner thing of one search is named SEARCH_PREFIX + its id and carries
@@ -237,7 +236,7 @@ BROWSER_DENIED_TOOLS = ("browser_install", "browser_file_upload", "browser_drop"
 # server's UDP port out; each gateway takes nothing in there but its own
 # server's answers and forwards nothing from there); each joins its exit's
 # network of every VPN search, which is `--internal` (no way out but the one
-# the helper sets: through that gateway), and the FIRST exit's gateway also
+# the service sets: through that gateway), and the FIRST exit's gateway also
 # the network of the VPN's own SearXNG.
 VPN_GATEWAY_PREFIX = "rs-search-vpn-"
 # The one gateway of the release before exits (no EXIT_LABEL): an earlier
@@ -302,9 +301,14 @@ EXIT_NET_INFIX = "-x-"
 # exit's name.
 LANE_LABEL = "research.search.lane"
 LANE_RE = re.compile(r"^[1-9][0-9]*$")
-# The one-shot helper that sets a VPN search's sidecar's route, named after
-# the search with this suffix (one at a time) and labelled like its things.
+# The one-shot helper with which an older version of the service set a
+# sidecar's route, named after the search with this suffix and labelled like
+# its things: one it left in the kept Docker store is removed with its search.
 ROUTE_SUFFIX = "-route"
+# A container's network namespace as Docker names it (`SandboxKey`): a file in
+# Docker's own folder, named by the sandbox's id. It is gone once the
+# container has stopped, so a route never lands in another namespace.
+NETNS_RE = re.compile(r"/(?:var/)?run/docker/netns/[0-9a-f]+")
 # WireGuard drops a session this many seconds after its handshake
 # (REJECT_AFTER_TIME, the protocol's own constant): a tunnel whose last
 # handshake is older carries nothing until it shakes hands again.
@@ -363,6 +367,18 @@ REVIEW_MAX_S = 900
 # for ever. At half a loaded host could still fail a removal; at ten times a
 # caller's collect would hang for many minutes before saying so.
 DOCKER_CALL_S = 60
+# The whole start of a search, from its slot taken to its agent's container
+# started. Measured: about 17 s on a quiet disk, and about 2 minutes for the
+# slowest one that still came up, on a very busy one. At half, such a slow
+# start is cut off as it is about to succeed; at ten times a start on a
+# stalled machine holds its account's slot, and every search waiting behind
+# it, for most of an hour before it fails anyway.
+SEARCH_START_MAX_S = 300
+# How often a call of a start looks whether the operator stopped the search or
+# the start's time is over: what a Stop waits at most before the start ends.
+# A look is a lock and a clock read; shorter only spins, and at ten times a
+# Stop feels unanswered.
+START_CHECK_S = 0.25
 # How often a queued job re-reads how many run at once on its account: a change
 # saved under Services → Accounts is picked up within this many seconds. Shorter
 # only spins; longer leaves a freed-up slot idle that long.
@@ -532,8 +548,8 @@ LIST_QUESTION_MAX_CHARS = 200
 DEFAULT_RECENT = 20
 RECENT_MAX = 100
 # A recent search's reason as its row keeps it (the page shows it on hover).
-# Every reason RS writes itself is shorter (the longest, the timeout's, is
-# under 100 characters) except the refused sign-in's, whose first 200 still
+# Every reason RS writes itself is shorter (the longest, START_FAILED's, is
+# under 200 characters) except the refused sign-in's, whose first 200 still
 # say that the stored token was refused; the agent's own words after it are in
 # the caller's search_check and the work view while the search is in the
 # table. At half the sign-in sentence is cut before its point; at ten times
@@ -546,6 +562,11 @@ STOPPED_QUEUED = "the {kind} was stopped by the operator before it started"
 STOPPED_WITH_REPORT = "the search was stopped by the operator after it wrote its report"
 STOPPED_NO_REPORT = "the search was stopped by the operator before it wrote a report"
 STOPPED_REVIEW = "the review was stopped by the operator"
+# Why a search's start ended before its agent ran (start_failed): what
+# happened first, then the likely cause and what to do, for the agent that
+# asked and for the operator's list, which shows RECENT_REASON_MAX_CHARS of it.
+START_FAILED = ("the search did not start: {what}, so nothing was searched. The machine or "
+                "its disk is probably very busy: wait some minutes before asking again")
 NO_SUCH_SEARCH = "no search with that id is waiting or running"
 
 # --- the operator's asks and their conversations ------------------------------------
@@ -712,14 +733,102 @@ def log(msg: str) -> None:
     sys.stdout.flush()
 
 
+def start_failed(what: str) -> str:
+    return START_FAILED.format(what=what)
+
+
+class StartEnded(Exception):
+    """A search's start that may not go on; its text is the outcome's reason."""
+
+
+class Start:
+    """One search's start, while it lasts (`with`): every command the thread
+    runs in it (docker, in_netns) ends it, by StartEnded, when Docker does not
+    answer, when SEARCH_START_MAX_S is over or when the operator stopped the
+    search. over() ends it once the agent's container runs."""
+
+    def __init__(self, stopped) -> None:
+        self.stopped = stopped
+        self.deadline = time.monotonic() + SEARCH_START_MAX_S
+        # The containers a Stop removes (run_search).
+        self.containers: list[str] = []
+
+    def __enter__(self) -> Start:
+        _thread.start = self
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.over()
+
+    def over(self) -> None:
+        _thread.start = None
+
+    def check(self) -> None:
+        if self.stopped():
+            raise StartEnded(STOPPED_NO_REPORT)
+        if time.monotonic() >= self.deadline:
+            raise StartEnded(start_failed(
+                f"its start took longer than {SEARCH_START_MAX_S / 60:g} minutes"))
+
+
+_thread = threading.local()
+
+
+def current_start() -> Start | None:
+    """The start this thread is in, if any."""
+    return getattr(_thread, "start", None)
+
+
+@contextlib.contextmanager
+def taking(lock: threading.Lock):
+    """Hold a lock that is held across docker calls: a start waits for it only
+    while it may go on."""
+    start = current_start()
+    while not lock.acquire(timeout=START_CHECK_S if start else -1):
+        start.check()
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _command(argv: list[str], timeout: float,
+             input: bytes | None = None) -> subprocess.CompletedProcess:
+    """Run one command and wait for its end, at most `timeout` seconds
+    (TimeoutExpired past it, the command killed); within a start, only while
+    the start may go on (StartEnded)."""
+    start = current_start()
+    if start is None:
+        return subprocess.run(argv, capture_output=True, timeout=timeout, input=input)
+    start.check()
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(argv, stdin=subprocess.PIPE if input is not None else None,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            while True:
+                try:
+                    out, err = proc.communicate(input, timeout=START_CHECK_S)
+                    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    input = None            # communicate keeps what it was given
+                    start.check()
+                    if time.monotonic() >= deadline:
+                        raise
+        except BaseException:
+            proc.kill()
+            raise
+
+
 def docker(*args: str, timeout: float = DOCKER_CALL_S,
            input: bytes | None = None) -> subprocess.CompletedProcess:
     """One inner docker call. Never raises for docker's own failure (the
-    caller reads returncode); a call past its bound is reported as failed."""
+    caller reads returncode); a call past its bound is reported as failed,
+    and within a search's start ends the start (StartEnded)."""
     try:
-        return subprocess.run(["docker", *args], capture_output=True,
-                              timeout=timeout, input=input)
+        return _command(["docker", *args], timeout, input)
     except subprocess.TimeoutExpired:
+        if current_start() is not None:
+            raise StartEnded(start_failed("the runner's Docker did not answer")) from None
         return subprocess.CompletedProcess(args, 124, b"", b"the inner docker did not answer in time")
     except OSError as e:
         return subprocess.CompletedProcess(args, 127, b"", (e.strerror or "docker").encode())
@@ -1163,7 +1272,7 @@ def container_state(name: str) -> tuple[str, dict]:
 
 def ensure_searxng() -> str | None:
     """SearXNG running on the pinned image; None, or why it is not."""
-    with _searxng_lock:
+    with taking(_searxng_lock):
         state, labels = container_state(SEARXNG_CONTAINER)
         if state == "running" and labels.get(SEARXNG_LABEL) == SEARXNG_IMAGE:
             return None
@@ -1361,23 +1470,52 @@ def container_ip(name: str, network: str) -> str | None:
     return ip if r.returncode == 0 and re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip) else None
 
 
-def route_through_gateway(target: str, gateway_ip: str, labels: list[str],
-                          helper_name: str, closed_ip: str | None = None) -> str | None:
-    """Set a container's default route through a VPN gateway, from a
-    one-shot helper in its network namespace (the target keeps no
-    capability; the helper has NET_ADMIN and nothing else, and is gone when
-    it is done). `closed_ip`: the target's address on a network it only calls
-    out on, where no new connection is let in. None, or why it failed."""
-    args = [gateway_ip] + ([closed_ip] if closed_ip else [])
-    r = docker("run", "--rm", "--name", helper_name, *labels,
-               "--network", f"container:{target}", "--restart", "no",
-               "--cap-drop", "ALL", "--cap-add", "NET_ADMIN",
-               "--security-opt", "no-new-privileges",
-               "--entrypoint", "/bin/sh", VPN_IMAGE, f"{VPN_SCRIPTS}/route.sh", *args)
+def in_netns(netns: str, *cmd: str) -> subprocess.CompletedProcess:
+    """Run a command of this container in another network namespace, and in
+    nothing else of the container it belongs to; bounded as a docker call. A
+    failure is in the returncode, as docker()'s."""
+    argv = ["nsenter", f"--net={netns}", *cmd]
+    try:
+        return _command(argv, DOCKER_CALL_S)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(argv, 124, b"", f"{cmd[0]} did not end in time".encode())
+    except OSError as e:
+        return subprocess.CompletedProcess(argv, 127, b"", (e.strerror or "nsenter").encode())
+
+
+def route_through_gateway(target: str, gateway_ip: str, closed_ip: str | None = None) -> str | None:
+    """Set a running container's default route through a VPN gateway, from
+    here, in its network namespace (the container has no capability to do or
+    undo it). The namespace is entered by the path Docker gives for it, never
+    by a process id: a reused one could be this container's own. `closed_ip`:
+    the target's address on a network it only calls out on (the plain tier's
+    on its SearXNG network), where no new connection is let in, so nothing
+    there reaches its tool server. None, or why it failed."""
+    for ip, what in ((gateway_ip, "gateway"), (closed_ip, "closed")):
+        if ip is not None and not re.fullmatch(r"[0-9.]+", ip):
+            return f"the {what} address is not one RS sends"
+    r = docker("container", "inspect", "-f", "{{.NetworkSettings.SandboxKey}}", target)
     if r.returncode != 0:
-        docker("rm", "-f", helper_name)
         return first_line(r)
-    return None
+    netns = r.stdout.decode("utf-8", "replace").strip()
+    if not NETNS_RE.fullmatch(netns):
+        return "Docker names no network namespace for it"
+    r = in_netns(netns, "ip", "route", "replace", "default", "via", gateway_ip)
+    if r.returncode != 0:
+        return first_line(r)
+    if closed_ip is None:
+        return None
+    r = in_netns(netns, "ip", "-o", "-4", "address", "show")
+    if r.returncode != 0:
+        return first_line(r)
+    # `<index>: <interface> inet <address>/<prefix> …`
+    rows = [line.split() for line in r.stdout.decode("utf-8", "replace").splitlines()]
+    dev = next((w[1] for w in rows if len(w) > 3 and w[3].partition("/")[0] == closed_ip), None)
+    if dev is None:
+        return f"no interface holds {closed_ip}"
+    r = in_netns(netns, "iptables", "-A", "INPUT", "-i", dev,
+                 "-m", "conntrack", "--ctstate", "NEW", "-j", "DROP")
+    return None if r.returncode == 0 else first_line(r)
 
 
 def _vpn_network(name: str, internal: bool) -> str | None:
@@ -1601,7 +1739,7 @@ def ensure_searxng_vpn(first: dict, gateway_fresh: bool) -> str | None:
     os.replace(tmp, os.path.join(SEARXNG_VPN_DIR, "settings.yml"))
     dns = [a for d in first["dns"] for a in ("--dns", d)]
     # Hardened as the other SearXNG; created on its internal network (no way
-    # out until the helper routes it through the gateway), its names resolved
+    # out until it is routed through the gateway), its names resolved
     # through the tunnel.
     r = docker("create", "--name", SEARXNG_VPN_CONTAINER, "--label", f"{VPN_LABEL}={want}",
                "--network", SEARXNG_VPN_NETWORK, "--restart", "no", *dns,
@@ -1613,8 +1751,7 @@ def ensure_searxng_vpn(first: dict, gateway_fresh: bool) -> str | None:
     if r.returncode != 0:
         docker("rm", "-f", SEARXNG_VPN_CONTAINER)
         return f"the VPN's SearXNG could not be started ({first_line(r)})"
-    problem = route_through_gateway(SEARXNG_VPN_CONTAINER, gw, ["--label", f"{VPN_LABEL}=1"],
-                                    SEARXNG_VPN_CONTAINER + ROUTE_SUFFIX)
+    problem = route_through_gateway(SEARXNG_VPN_CONTAINER, gw)
     if problem:
         docker("rm", "-f", SEARXNG_VPN_CONTAINER)
         return f"the VPN's SearXNG could not be routed through the gateway ({problem})"
@@ -3066,10 +3203,13 @@ class Searches:
         """A job that ran has ended (`rec`: its record as it started)."""
         # The trace is read before the search counts as ended: its container
         # is gone, so the trace is final, and no collect can remove the
-        # volume yet.
+        # volume yet. A search whose agent never ran has none: it ends, and
+        # frees its slot, without a docker call.
         sid = rec["id"]
+        with self.lock:
+            ran = self.table[sid]["state"] == "running"
         tools = (self._trace_tools(sid, rec["stream"].exit_names())
-                 if rec["kind"] == "search" else [])
+                 if rec["kind"] == "search" and ran else [])
         with self.lock:
             rec = self.table[sid]
             rec["state"] = state
@@ -3850,21 +3990,37 @@ def route_helper_name(sid: str) -> str:
 _NETWORK_PEERS = (SEARXNG_CONTAINER, SEARXNG_VPN_CONTAINER)
 
 
+# `network inspect`'s format for the names of the containers on a network.
+NETWORK_MEMBERS = "{{range .Containers}}{{.Name}} {{end}}"
+
+
 def network_members(net: str) -> list[str] | None:
-    r = docker("network", "inspect", "-f", "{{range .Containers}}{{.Name}} {{end}}", net)
+    r = docker("network", "inspect", "-f", NETWORK_MEMBERS, net)
     return r.stdout.decode("utf-8", "replace").split() if r.returncode == 0 else None
 
 
-def _search_exit_things(sid: str) -> tuple[list[str], list[str]]:
+# Docker's words for a container, a network or a volume that does not exist.
+# Any other failure says nothing about whether the thing is there.
+_NOT_THERE_RE = re.compile(r"no such (?:container|volume)|network \S+ not found", re.IGNORECASE)
+
+
+def _not_there(r: subprocess.CompletedProcess) -> bool:
+    return _NOT_THERE_RE.search((r.stderr or b"").decode("utf-8", "replace")) is not None
+
+
+def _search_exit_things(sid: str) -> tuple[list[str], list[str], list[str]]:
     """A VPN search's per-exit containers and networks there are (found by
     its ID_LABEL and LANE_LABEL), each only when it is named as that
-    position's: (containers, networks)."""
-    found: tuple[list[str], list[str]] = ([], [])
+    position's: (containers, networks, why either could not be looked up)."""
+    found: tuple[list[str], list[str], list[str]] = ([], [], [])
     for kind, fmt, out in (("ps", "{{.Names}}", found[0]), ("network", "{{.Name}}", found[1])):
         args = (["ps", "-a"] if kind == "ps" else ["network", "ls"]) + [
             "--filter", f"label={ID_LABEL}={sid}", "--filter", f"label={LANE_LABEL}",
             "--format", fmt + " {{.Label \"" + LANE_LABEL + "\"}}"]
         r = docker(*args)
+        if r.returncode != 0:
+            found[2].append(f"any {'container' if kind == 'ps' else 'network'} of its exits: "
+                            f"{first_line(r)}")
         for line in r.stdout.decode("utf-8", "replace").splitlines():
             n, _, lane = line.strip().partition(" ")
             if not LANE_RE.match(lane):
@@ -3878,40 +4034,42 @@ def _search_exit_things(sid: str) -> tuple[list[str], list[str]]:
 
 def remove_search(sid: str) -> list[str]:
     """Remove one search's containers (its agent, its sidecars — a VPN
-    search's per exit — and a route helper a crash left), networks (its own,
+    search's per exit — and an older version's route helper), networks (its own,
     the one it shares with a SearXNG, a VPN search's network of each exit and
     its agent's own way out; the service's SearXNGs and the exits' gateways
     are disconnected first) and volume, each by its name. Idempotent; returns
-    what could not be removed."""
+    what could not be removed, which is everything Docker did not say is
+    gone."""
     name = SEARCH_PREFIX + sid
-    problems = []
-    exit_containers, exit_nets = _search_exit_things(sid)
+    exit_containers, exit_nets, problems = _search_exit_things(sid)
     for cname in (name, *(sidecar_name(sid, t) for t in (*TIER_NAMES, PLAIN_TIER)),
                   *exit_containers, route_helper_name(sid)):
-        if container_state(cname)[0] != "absent":
+        r = docker("container", "inspect", "-f", "{{.Id}}", cname)
+        if r.returncode == 0:
             r = docker("rm", "-f", cname)
-            if r.returncode != 0:
-                problems.append(f"container {cname}: {first_line(r)}")
+        if r.returncode != 0 and not _not_there(r):
+            problems.append(f"container {cname}: {first_line(r)}")
     for net in (name, searxng_net_name(sid), out_net_name(sid), *exit_nets):
-        members = network_members(net)
-        if members is not None:
-            for peer in members:
+        r = docker("network", "inspect", "-f", NETWORK_MEMBERS, net)
+        if r.returncode == 0:
+            for peer in r.stdout.decode("utf-8", "replace").split():
                 if peer in _NETWORK_PEERS or is_gateway(peer):
                     docker("network", "disconnect", "-f", net, peer)
             r = docker("network", "rm", net)
-            if r.returncode != 0:
-                problems.append(f"network {net}: {first_line(r)}")
-    if docker("volume", "inspect", name).returncode == 0:
+        if r.returncode != 0 and not _not_there(r):
+            problems.append(f"network {net}: {first_line(r)}")
+    r = docker("volume", "inspect", name)
+    if r.returncode == 0:
         r = docker("volume", "rm", name)
-        if r.returncode != 0:
-            problems.append(f"volume {name}: {first_line(r)}")
+    if r.returncode != 0 and not _not_there(r):
+        problems.append(f"volume {name}: {first_line(r)}")
     return problems
 
 
 # What follows a search's id in the name of one of its things: a sidecar
 # (-<tier>, a VPN search's -<tier>-<n>), the SearXNG network (-sx), a VPN
-# search's agent's network (-out) or network of one exit (-x-<n>), or a
-# route helper.
+# search's agent's network (-out) or network of one exit (-x-<n>), or an
+# older version's route helper.
 _THING_TAIL_RE = re.compile(r"^(?:-(?:browser|stealth|plain)(?:-[1-9][0-9]*)?|-sx|-out|-route"
                             r"|-x-[1-9][0-9]*)?$")
 
@@ -4216,7 +4374,7 @@ def start_sidecars(rec: dict, labels: list[str], lanes: list[dict],
     provider API keys through `keys_env`, run_search's `--env-file`), every
     sidecar of the lane is created on the lane's `--internal` network,
     resolves names through the exit's tunnel, and gets its default route
-    through the exit's gateway from a one-shot helper before anything uses it
+    through the exit's gateway (route_through_gateway) before anything uses it
     (a plain sidecar's SearXNG network takes no new connection in)."""
     up: dict = {}
     unavailable: dict = {}
@@ -4264,8 +4422,7 @@ def start_sidecars(rec: dict, labels: list[str], lanes: list[dict],
                     closed = container_ip(cname, searxng_net_name(sid)) if web else None
                     problem = ("it has no address on the search's SearXNG network"
                                if web and closed is None else
-                               route_through_gateway(cname, lane["gateway"], labels,
-                                                     route_helper_name(sid), closed))
+                               route_through_gateway(cname, lane["gateway"], closed))
                     if problem:
                         unavailable[server] = (f"the {tier} sidecar could not be routed "
                                                f"through the exit {ex} ({problem})")
@@ -4484,12 +4641,18 @@ def address_block_note(n: int, vpn_search: bool) -> str:
 
 def _exits_up(exits: list) -> list[tuple[dict, dict]]:
     """Each exit with its tunnel as a VPN search's start needs it
-    (vpn_wait_up, the exits checked side by side), in order."""
+    (vpn_wait_up, the exits checked side by side, each within the start), in
+    order."""
     results: dict = {}
+    ended: list[StartEnded] = []
+    start = current_start()
 
     def one(name: str) -> None:
         try:
-            results[name] = vpn_wait_up(name)
+            with start:
+                results[name] = vpn_wait_up(name)
+        except StartEnded as e:
+            ended.append(e)
         except Exception as e:  # noqa: BLE001 — one exit's failure leaves it out
             results[name] = {"tunnel": "down", "handshake_s": None,
                              "error": f"its check failed ({type(e).__name__})"}
@@ -4497,7 +4660,11 @@ def _exits_up(exits: list) -> list[tuple[dict, dict]]:
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        while t.is_alive() and not ended:
+            t.join(START_CHECK_S)
+            start.check()
+    if ended:
+        raise ended[0]
     return [(e, results[e["name"]]) for e in exits]
 
 
@@ -4706,9 +4873,26 @@ def _run_review(rec: dict, key: str | None, started, stopped) -> tuple[str, dict
 
 
 def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
+    """One search, its start within a Start. A start that ended for Docker or
+    for its time returns at once and removes nothing (its collect does, by
+    name); one the operator stopped removes the containers it had made, in one
+    call. `stopped()` says whether the operator stopped it. Returns (state,
+    outcome)."""
+    with Start(stopped) as start:
+        try:
+            return _run_search(rec, start, started, stopped)
+        except StartEnded as e:
+            reason = str(e)
+    if reason == STOPPED_NO_REPORT and start.containers:
+        r = docker("rm", "-f", *start.containers)
+        if r.returncode != 0:
+            log(f"search {rec['id']}: its containers could not be removed ({first_line(r)})")
+    return "failed", {"reason": reason}
+
+
+def _run_search(rec: dict, start: Start, started, stopped) -> tuple[str, dict]:
     """Create the search's networks, volume and container, follow and wait for
-    the agent, and read back its report. `stopped()` says whether the operator
-    stopped it. Returns (state, outcome)."""
+    the agent, and read back its report."""
     sid = rec["id"]
     name = SEARCH_PREFIX + sid
     agent_id = rec["agent"]
@@ -4757,7 +4941,7 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     labels = ["--label", f"{ID_LABEL}={sid}", "--label", f"{PROJECT_LABEL}={rec['project']}"]
     sx = searxng_net_name(sid)
     # A VPN search has one network per exit, each internal (its sidecars'
-    # only way out is the exit's gateway the helper routes them through), and
+    # only way out is the exit's gateway they are routed through), and
     # its agent reaches its model provider by a network of its own; a normal
     # search has one network, its sidecars' and its agent's.
     if vpn:
@@ -4817,8 +5001,8 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
                                                                for n, why in left_out)}
     else:
         lanes.append({"exit": None, "n": None, "net": name})
-    if stopped():
-        return "failed", {"reason": STOPPED_NO_REPORT}
+    start.containers = [name] + [sidecar_name(sid, t, lane["n"]) for lane in lanes
+                                 for t in (PLAIN_TIER, *TIER_NAMES)]
     # The sidecars, before the agent (its tool servers have to answer when
     # its session starts).
     up, unavailable = start_sidecars(rec, labels, lanes, keys_env)
@@ -4877,9 +5061,6 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
     # normal search, whose plain tier runs in this container, the provider API
     # keys reach it through env files read by the docker client here, never on
     # this command line.
-    if stopped():
-        drop_sidecars()
-        return "failed", {"reason": STOPPED_NO_REPORT}
     agent_nets = ([exit_net_name(sid, r["n"]) for r in ran] + [out_net_name(sid)] if vpn
                   else [name, sx])
     with agent_sign_in(sid, key) as sign_in:
@@ -4916,6 +5097,7 @@ def run_search(rec: dict, started, stopped) -> tuple[str, dict]:
         drop_sidecars()
         docker("rm", "-f", name)
         return "failed", {"reason": f"the search agent could not be started ({first_line(r)})"}
+    start.over()
     agent, refused, was_stopped, timed_out = run_agent(rec, key, started, stopped, SEARCH_MAX_S)
     # The sidecars go as soon as the agent has ended (the collect removes
     # them too, by name, when this fails).
