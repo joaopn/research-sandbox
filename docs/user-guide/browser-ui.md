@@ -119,7 +119,7 @@ The viewer inside the page that shows a PDF, HTML, video or sound file does not 
 - **Names** looks at the names of all files and folders of the workspace. Where the tree is on screen it narrows as you type, to the names that match and the folders that lead to them; Enter opens the first file found, and clearing the box brings the whole tree back. On a phone, or with the tree hidden, press Enter and the names are listed in the page. Past 1,000 names the first 1,000 are listed, under a line that says how many there are.
 - **Inside files** looks through the text of the files when you press Enter. The page lists each file with its matching lines and how many there are; a line counts once, however often the text stands in it. The first four lines are shown, and **more in this file** adds the others, up to 1,000. Click a file to open it, or a line to open the file at that line, which is marked. A Markdown file opens there in its **Source**; a table and a notebook open at their top.
 
-A search inside files covers code and other text, Markdown, CSV and TSV files up to 4 MB, and the text of a notebook's cells, not their outputs, in notebooks up to 34 MB. Images, PDF and HTML files, and data files that are not text are not searched. Names the Reader does not show are never found, and a linked folder is searched at its own place only.
+A search inside files covers code and other text, Markdown, CSV and TSV files up to 4 MB, and the text of a notebook's cells, not their outputs, in notebooks up to 34 MB. Images, PDF and HTML files, Parquet files, and other data files that are not text are not searched. Names the Reader does not show are never found, and a linked folder is searched at its own place only.
 
 The files are read anew at each search, so a search in a large workspace can stop before the end: after 10 seconds, or when 200 files with a match are listed. A line at the top of the results then says at which file it stopped; what comes after that file in the tree was not searched. The same line counts the files and folders left out because they are too large or cannot be read.
 
@@ -136,6 +136,7 @@ What you look for stands in the page's address, so the browser's Back and a relo
 | Markdown | Rendered, with its figures; **Source** shows the text it is written in |
 | Code and other text | With line numbers, and coloured by the language its name says, up to 4 MB |
 | CSV, TSV | As a table, up to 4 MB |
+| Parquet | As a table, whatever its size |
 | Notebook | Its cells with their outputs, figures and tables |
 | Image | Fitted to the page, with its size in pixels |
 | PDF, HTML, video, sound | In the browser's own viewer, inside the page |
@@ -146,6 +147,8 @@ What you look for stands in the page's address, so the browser's Back and a relo
 **Rendered** and **Source** above a Markdown file switch between the page and its text. Figures stand on white in the dark theme too, so that dark lines on a transparent ground can be read. A file of the workspace that the page frames (in an `<iframe>`) is drawn there alone, without the tree, the top bar and the line with its name and actions.
 
 **A table** takes the first line of the file as its head, which stays in place while you scroll. The line above it says how many rows there are; the page shows the first 1,000, the download has all of them. The values may be separated by commas, semicolons or tabs. A file whose rows do not all have the same number of values, or with a quote that is never closed, is shown as text under a line that says where it stops being a table.
+
+**A Parquet file's table** has the type of each column under its name, and *null* where a value is missing. Lists, records and binary values are shown as text. The Reader reads the first block of the file, the part its first rows are stored in: a file of many blocks opens at once whatever its size, and one written as a single large block takes seconds. With more than 300 columns the page shows fewer than 1,000 rows, and of a very long value its first 2,000 characters; the line above says so. A file that is damaged, encrypted or too large in its values has no preview, and the page says why.
 
 **A notebook** is shown as it was last saved; nothing in it is run again, but an interactive figure in an output works. Outputs that bring their own colours stand on white in the dark theme. For math, diagrams and interactive figures the browser loads the scripts that draw them from the internet, as Jupyter's own export does; a notebook without them loads nothing from outside.
 

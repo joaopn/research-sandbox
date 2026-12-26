@@ -794,7 +794,7 @@ def cmd_editor_refresh(args: argparse.Namespace) -> None:
 def cmd_reader_pull(args: argparse.Namespace) -> None:
     res = rscore.reader_pull()
     print(f"pulled reader dist (nbconvert {res['nbconvert_version']}, "
-          f"markdown {res['markdown_version']}) → {res['path']}")
+          f"markdown {res['markdown_version']}, duckdb {res['duckdb_version']}) → {res['path']}")
 
 
 def cmd_reader_show(args: argparse.Namespace) -> None:
@@ -803,15 +803,16 @@ def cmd_reader_show(args: argparse.Namespace) -> None:
         print("no reader dist pulled yet — run `research reader pull`")
         return
     print(f"  nbconvert {s.get('nbconvert_version', '?')}, "
-          f"markdown {s.get('markdown_version', '?')} "
+          f"markdown {s.get('markdown_version', '?')}, "
+          f"duckdb {s.get('duckdb_version', '?')} "
           f"(python {s.get('python', '?')}) pulled {s.get('pulled_at', '?')}")
 
 
 def cmd_reader_refresh(args: argparse.Namespace) -> None:
     """HITL: check upstream nbconvert, offer to bump the local pin + re-pull. The
     bump (NBCONVERT_VERSION) lands in the untracked versions.local.env override,
-    never the tracked base. markdown is a bundled pin — bump it by hand-editing
-    versions.env, then `research reader pull` (mirrors the editor's extensions).
+    never the tracked base. markdown and duckdb are bundled pins — bump them by
+    hand-editing versions.env, then `research reader pull` (mirrors the editor's extensions).
     An OLDER upstream is "nothing to do" (rscore.refresh_target)."""
     chk = _call(rscore.reader_refresh_check)
     current, latest = chk["current"], chk["latest"]
@@ -3910,8 +3911,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     rd = sub.add_parser("reader",
                         help="host-cached mobile artifact reader (the Reader tab) — "
-                             "nbconvert + markdown dist deployed into reader-enabled "
-                             "project containers at boot via cp, not baked")
+                             "nbconvert + markdown + duckdb dist put into "
+                             "reader-enabled project containers, not baked")
     rd_sub = rd.add_subparsers(dest="subcommand", required=True)
     rdp = rd_sub.add_parser("pull",
                             help="build + cache the versions.env-pinned reader dist")

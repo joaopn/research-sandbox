@@ -8208,9 +8208,10 @@ VERSION_SOURCES: dict[str, dict[str, str]] = {
     "UV_VERSION": {"kind": "pypi", "pkg": "uv"},
     "SUPERGATEWAY_VERSION": {"kind": "npm", "pkg": "supergateway"},
     "PYYAML_VERSION": {"kind": "pypi", "pkg": "PyYAML"},
-    # Reader dist pins (STAGE_READER) — nbconvert + markdown, dist-pin-only.
+    # Reader dist pins (STAGE_READER) — nbconvert + markdown + duckdb, dist-pin-only.
     "NBCONVERT_VERSION": {"kind": "pypi", "pkg": "nbconvert"},
     "MARKDOWN_LIB_VERSION": {"kind": "pypi", "pkg": "Markdown"},
+    "DUCKDB_VERSION": {"kind": "pypi", "pkg": "duckdb"},
     "DOCKER_VERSION": {
         "kind": "manual",
         "url": "https://download.docker.com/linux/static/stable/x86_64/",
@@ -12220,10 +12221,11 @@ EDITOR_DIST_MOUNT_ARGS = ["-v", f"{EDITOR_DIST_MOUNT}:{EDITOR_DIST_MOUNT}:ro"]
 _CODE_SERVER_BIN = "code-server"
 _CODE_SERVER_VERSION_KEY = "CODE_SERVER_VERSION"
 
-# ---- reader dist (nbconvert + markdown) — STAGE_READER ---------------------
+# ---- reader dist (nbconvert + markdown + duckdb) — STAGE_READER ------------
 # The mobile artifact reader, a service of the project's container. A host-cached pip-tree dist
-# (nbconvert + markdown + the reader server/deploy scripts) STAGED into a
-# reader-enabled project container at boot, like the editor dist. Dind-only in v1
+# (nbconvert + markdown + duckdb + the reader server/deploy scripts) STAGED into a
+# reader-enabled project container at boot, like the editor dist, and run from there:
+# no copy of it goes into the home. Dind-only in v1
 # (the reader needs the dist mount the docker substrate lacks, so it is rejected
 # at create there), so there is no RO `-v` mount into inner containers and no
 # MOUNT_ARGS. Unlike the editor's self-contained node bundle, a pip tree is
@@ -12234,6 +12236,7 @@ READER_DIST_MOUNT = "/opt/reader-dist"
 _READER_BIN = "jupyter-nbconvert"   # console script present iff nbconvert installed
 _NBCONVERT_VERSION_KEY = "NBCONVERT_VERSION"
 _MARKDOWN_VERSION_KEY = "MARKDOWN_LIB_VERSION"
+_DUCKDB_VERSION_KEY = "DUCKDB_VERSION"
 # The conda interpreter every miniconda3-lineage container carries + that
 # reader-server.py's shebang targets. The reader dist is built AND ABI-guarded
 # against THIS interpreter, never bare `python3` (which is the system python under
@@ -15429,7 +15432,7 @@ def _stage_dist_tree(project_container: str, src: Path, mount: str, label: str) 
             f"{detail or 'tar extract returned non-zero'}")
 
 
-# ---- reader dist (nbconvert + markdown) — the artifact-reader service twin --
+# ---- reader dist (nbconvert + markdown + duckdb) — the artifact-reader service twin --
 # Mirrors the editor dist lane (build in a throwaway rs-minimal-base, swap into the
 # host cache, stage into a running project container), differing only where a pip tree
 # differs from a node bundle: it captures the build's CPython ABI so reader-deploy.sh
@@ -15446,12 +15449,12 @@ def reader_dist_present() -> bool:
     return os.path.lexists(paths.reader_dist_dir() / ".local" / "bin" / _READER_BIN)
 
 
-def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
+def _reader_build_dist(nbconvert_ver: str, markdown_ver: str, duckdb_ver: str) -> None:
     """Build the reader dist IN a throwaway rs-minimal-base container and swap it
     into the host cache (STAGE_READER). Fixed tree:
-        .local/                  -- `pip install --user` (nbconvert + markdown)
+        .local/                  -- `pip install --user` (nbconvert + markdown + duckdb)
         tools/reader-server.py   -- the stdlib http reader
-        tools/reader-deploy.sh   -- the ABI-guarded deploy
+        tools/reader-deploy.sh   -- the ABI-guarded launch
         PYTHON_ABI               -- "3.X" the build ran against (the ABI-guard source)
     The pip install runs in-container (network); the two scripts are repo files
     copied host-side (self-contained build). pip console scripts carry an absolute
@@ -15459,7 +15462,7 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
     NO launcher relativization is needed (unlike the symlink-launcher agent/editor
     dists) — the only home-coupling a pip tree has is its site-packages Python-minor
     dir, which the PYTHON_ABI guard covers."""
-    for v in (nbconvert_ver, markdown_ver):
+    for v in (nbconvert_ver, markdown_ver, duckdb_ver):
         if not _AGENT_VERSION_RE.match(v):
             die(f"refusing to build reader dist with suspicious version {v!r}")
     _require_base_image("the reader download is built")
@@ -15484,7 +15487,7 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
         inner = (
             "set -e; set -o pipefail; "
             f"{_CONDA_PY} -m pip install --user --no-warn-script-location{pip_hold} "
-            f"nbconvert=={nbconvert_ver} markdown=={markdown_ver}; "
+            f"nbconvert=={nbconvert_ver} markdown=={markdown_ver} duckdb=={duckdb_ver}; "
             f"test -x ~/.local/bin/{_READER_BIN}; "
             f"{_CONDA_PY} -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])' > ~/PYTHON_ABI")
         script = _dist_build_script(inner, ".local", "PYTHON_ABI")
@@ -15522,16 +15525,17 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
             shutil.rmtree(tmp, ignore_errors=True)
     _reader_sidecar().write_text(json.dumps(
         {"nbconvert_version": nbconvert_ver, "markdown_version": markdown_ver,
-         "python": py_abi,
+         "duckdb_version": duckdb_ver, "python": py_abi,
          _RS_FILES_KEY: _rs_files_fingerprint(rs_files),
          "pulled_at": datetime.datetime.now(datetime.timezone.utc).isoformat()},
         indent=2) + "\n")
     _warn_pins_below_base("the reader dist", {_NBCONVERT_VERSION_KEY: nbconvert_ver,
-                                              _MARKDOWN_VERSION_KEY: markdown_ver})
+                                              _MARKDOWN_VERSION_KEY: markdown_ver,
+                                              _DUCKDB_VERSION_KEY: duckdb_ver})
 
 
 def reader_pull(nbconvert_ver: str | None = None, markdown_ver: str | None = None,
-                progress=None) -> dict:
+                duckdb_ver: str | None = None, progress=None) -> dict:
     """Pull the reader dist at (versions or the effective pins) into the cache.
     `progress` gets a coarse view-log milestone; the raw build streams to the
     host-only full log."""
@@ -15539,13 +15543,16 @@ def reader_pull(nbconvert_ver: str | None = None, markdown_ver: str | None = Non
     v = load_versions()
     nb = nbconvert_ver or v.get(_NBCONVERT_VERSION_KEY)
     md = markdown_ver or v.get(_MARKDOWN_VERSION_KEY)
+    db = duckdb_ver or v.get(_DUCKDB_VERSION_KEY)
     if not nb:
         die(f"no pinned {_NBCONVERT_VERSION_KEY} in versions.env")
     if not md:
         die(f"no pinned {_MARKDOWN_VERSION_KEY} in versions.env")
-    progress.step("build-dist", f"building reader dist (nbconvert {nb}, markdown {md})")
-    _reader_build_dist(nb, md)
-    return {"nbconvert_version": nb, "markdown_version": md,
+    if not db:
+        die(f"no pinned {_DUCKDB_VERSION_KEY} in versions.env")
+    progress.step("build-dist", f"building reader dist (nbconvert {nb}, markdown {md}, duckdb {db})")
+    _reader_build_dist(nb, md, db)
+    return {"nbconvert_version": nb, "markdown_version": md, "duckdb_version": db,
             "path": str(paths.reader_dist_dir())}
 
 
@@ -15563,9 +15570,9 @@ def _reader_resolve_latest() -> str:
     """LIGHT resolve of nbconvert's latest PyPI version (no install). Reads the
     PyPI JSON with in-container curl + python3 (no host jq / no host tool) and
     bounds the wait with `--max-time` (the same footgun-avoidance as the editor
-    resolver). nbconvert is the reader's primary pin; markdown is a bundled pin
-    bumped by hand + `research reader pull`, mirroring the editor's bundled
-    extensions."""
+    resolver). nbconvert is the reader's primary pin; markdown and duckdb are
+    bundled pins bumped by hand + `research reader pull`, mirroring the editor's
+    bundled extensions."""
     _require_base_image("the reader releases are checked")
     r = run(["docker", "run", "--rm", MINIMAL_BASE_IMAGE, "sh", "-lc",
              f"curl -fsSL --max-time {_UPSTREAM_RESOLVE_MAX_TIME_S} "
@@ -15617,11 +15624,12 @@ def reader_refresh_check() -> dict:
 
 def reader_apply_refresh(nbconvert_ver: str) -> None:
     """Bump the NBCONVERT_VERSION pin in the untracked versions.local.env override
-    (never the tracked base) AND rebuild the dist at it (markdown stays at its own
-    pin). The prompt/confirm is the front-end's job."""
+    (never the tracked base) AND rebuild the dist at it (markdown and duckdb stay at
+    their own pins). The prompt/confirm is the front-end's job."""
     _set_version_pin(_NBCONVERT_VERSION_KEY, nbconvert_ver)
     v = load_versions()
-    _reader_build_dist(nbconvert_ver, v.get(_MARKDOWN_VERSION_KEY, ""))
+    _reader_build_dist(nbconvert_ver, v.get(_MARKDOWN_VERSION_KEY, ""),
+                       v.get(_DUCKDB_VERSION_KEY, ""))
 
 
 def reader_refresh(progress=None) -> dict:
@@ -15655,8 +15663,8 @@ def reader_refresh(progress=None) -> dict:
 
 
 def _deploy_project_container_reader(container: str) -> None:
-    """Run the reader deploy script in a RUNNING project container (cp the dist into
-    ~/.local, launch reader-server on 8445) — shared by `_stage_reader_dist`'s
+    """Run the reader deploy script in a RUNNING project container (launch
+    reader-server on 8445 from the staged dist) — shared by `_stage_reader_dist`'s
     deploy_local and the live reader toggle. Assumes /opt/reader-dist is staged.
     HOME pinned absolute (cross-boundary-path rule); the nohup'd server reparents
     under tini when the exec session closes."""
@@ -15676,7 +15684,7 @@ def _reader_dist_staged_in(container: str) -> bool:
 def _stage_reader_dist(project_container: str, *, deploy_local: bool = False) -> None:
     """Stage the host reader dist into a RUNNING project container (STAGE_READER). Real
     files at READER_DIST_MOUNT via the shared uid-0 tar stream. `deploy_local` ALSO
-    deploys the reader into the project container's OWN ~/.local + launches the server (the
+    launches the server, which runs from there (the
     project container's entrypoint ran BEFORE this post-start staging, so its dist block saw
     an empty mount and no-op'd — this exec brings the server up). Gated on the
     RESOLVED reader flag by the caller (reader-deploy.sh does not re-check
@@ -16192,12 +16200,14 @@ def _downloads_status(effective: dict[str, str]) -> dict:
     editor["stale"] = _is_stale(editor["present"], ed_pin, editor["matches_pin"])
 
     # Reader dist (STAGE_READER). nbconvert is the primary pin (what `reader refresh`
-    # resolves); markdown rides as a bundled pin, RS's reader program as a file.
+    # resolves); markdown and duckdb ride as bundled pins, RS's reader program as a file.
     rd = reader_show() or {}
     rd_ver = rd.get("nbconvert_version")
     rd_pin = effective.get(_NBCONVERT_VERSION_KEY)
     rd_differs = _differing([("markdown", _MARKDOWN_VERSION_KEY, rd.get("markdown_version"),
-                              effective.get(_MARKDOWN_VERSION_KEY))])
+                              effective.get(_MARKDOWN_VERSION_KEY)),
+                             ("duckdb", _DUCKDB_VERSION_KEY, rd.get("duckdb_version"),
+                              effective.get(_DUCKDB_VERSION_KEY))])
     rd_differs += _differing_rs_files(
         rd.get(_RS_FILES_KEY),
         lambda: _rs_files_fingerprint(_read_rs_files(_READER_RS_FILES)))
@@ -16205,6 +16215,7 @@ def _downloads_status(effective: dict[str, str]) -> dict:
         "present": reader_dist_present(),
         "cached_version": rd_ver,
         "markdown_version": rd.get("markdown_version"),
+        "duckdb_version": rd.get("duckdb_version"),
         "python": rd.get("python"),
         "pulled_at": rd.get("pulled_at"),
         "effective_pin": rd_pin,
@@ -17073,38 +17084,65 @@ def _package_label(record: str) -> str:
     return " ".join(parts[:2])
 
 
-def _keep_packages(previous: str, container: str, added: "set[str]", reader_on: bool
+def _package_files(container: str, record: str) -> "set[str]":
+    """What pip installed with a package, its commands included: the paths its
+    record (a .dist-info folder) lists."""
+    return {os.path.normpath(f"{os.path.dirname(record)}/{name}") for name in (
+        line.decode("utf-8", "surrogateescape").split(",")[0].strip('"')
+        for line in _container_file(container, f"{record}/RECORD"))}
+
+
+def _reader_copy(previous: str, added: "set[str]") -> "set[str]":
+    """The packages of the Reader that RS itself copied into the project's home,
+    which it did until the Reader ran from its download; empty for a container
+    made since, and for a home that holds packages of the user's too: pip did not
+    install again what it found in the copy, so one of theirs may need it. Told
+    from a package the user installed there under the same name by the time its
+    record was written: the copy kept the download's, and an install writes its
+    own."""
+    def written(record: str) -> "int | None":
+        with _container_entry(previous, f"{record}/RECORD") as (_archive, entry):
+            return None if entry is None else int(entry.mtime)
+
+    copied: "set[str]" = set()
+    for record in (p for p in added if p.endswith(".dist-info")
+                   and p.startswith(f"{_AGENT_HOME}/.local/")):
+        theirs = READER_DIST_MOUNT + record[len(_AGENT_HOME):]
+        if theirs not in added or written(record) != written(theirs):
+            return set()
+        copied |= {p for p in added if p.startswith(f"{record}/")} | {record}
+        copied |= _package_files(previous, record)
+    return copied
+
+
+def _keep_packages(previous: str, container: str, added: "set[str]"
                    ) -> "tuple[set[str], list[str]]":
     """What of `added` stays behind because it belongs to a package of RS's
     Python that cannot come along, and the sentences for the result: every
     package when that Python changed its version, else a package that RS brings
-    itself, in its Python or with the Reader (`reader_on`)."""
+    itself in its Python. What RS had copied into the home for the Reader stays
+    behind without a word, unless the user has packages beside it (_reader_copy)."""
     old, new = _python_folder(previous), _python_folder(container)
     local = f"{_AGENT_HOME}/.local"
     meta = f"{_CONDA_DIR}/conda-meta"
-    reader = {local + p[len(READER_DIST_MOUNT + "/.local"):] for p in added
-              if reader_on and p.startswith(READER_DIST_MOUNT + "/.local/")}
-    out = reader - {os.path.dirname(p) for p in reader}
+    out = _reader_copy(previous, added)
+    added = added - out
     records: "set[str]" = set()
     for folder in (f"{_CONDA_DIR}/lib/{old}/site-packages", meta,
                    f"{local}/lib/{old}/site-packages"):
-        if folder.startswith(local):
-            taken = {os.path.basename(p) for p in reader if os.path.dirname(p) == folder}
-        elif old == new:
+        if old == new and not folder.startswith(local):
             taken = set(run_check(["docker", "exec", "-u", "research", container,
                                    "ls", "-A", folder]
                                   ).stdout.splitlines())
         else:
             taken = set()
         taken = {_package_key(n) for n in taken}
-        records |= {p for p in added - reader if os.path.dirname(p) == folder
+        records |= {p for p in added if os.path.dirname(p) == folder
                     and p.endswith(".json" if folder == meta else ".dist-info")
                     and (old != new or _package_key(os.path.basename(p)) in taken)}
     for r in records:
-        # What pip installed with it, the commands included.
-        for line in _container_file(previous, f"{r}/RECORD") if r.endswith("-info") else ():
-            name = line.decode("utf-8", "surrogateescape").split(",")[0].strip('"')
-            out.add(os.path.normpath(f"{os.path.dirname(r)}/{name}"))
+        if r.endswith("-info"):
+            out |= _package_files(previous, r)
     out |= records | {p for p in added if p.startswith(tuple(f"{r}/" for r in records))}
     if old != new:
         out |= {p for p in added if p.startswith((f"{local}/lib/{old}/", f"{_CONDA_DIR}/"))
@@ -17241,7 +17279,7 @@ def _keep_steps(project: str, container: str, record: dict, agents: "Sequence[st
         dropped = {p for p in added if left_out.match(p) or
                    os.path.basename(p) == "__pycache__" and os.path.dirname(p) not in added}
         dropped |= {p for p in added if os.path.dirname(p) in dropped}
-        stays, lines = _keep_packages(previous, container, added, record["services"]["reader"])
+        stays, lines = _keep_packages(previous, container, added)
         _copy_kept(previous, container, _keep_units(added, dropped | stays))
         _keep_apt(previous, container, every)
         said.extend(lines)

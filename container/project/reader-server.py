@@ -4,13 +4,13 @@
 Serves a project's workspace to a browser, on a phone or beside other tabs. Every
 page is a frame of a top bar, the workspace's tree and the item itself: a folder as
 a table with its README below, markdown rendered via python-markdown (or as its
-source), a notebook rendered via nbconvert, a CSV or TSV file as a table, any other
-text file as escaped text with line numbers and Pygments' colours, an image fitted
+source), a notebook rendered via nbconvert, a CSV, TSV or Parquet file as a table, any
+other text file as escaped text with line numbers and Pygments' colours, an image fitted
 to the pane, a document the browser shows (PDF, HTML, video) in a pane. What
 neither the reader nor the browser shows, and text above the render ceiling
-(rendered markdown and notebooks have no such ceiling), gets a page that says so.
-Ships in the reader dist (`tools/`) and is cp'd into a reader-enabled project container at
-boot, run under the container conda python.
+(rendered markdown, notebooks and Parquet files have no such ceiling), gets a page that
+says so. Ships in the reader dist (`tools/`), which RS puts into a project's container, and
+runs from there under the container conda python (reader-deploy.sh).
 
 Addresses: /tree/<path> a folder, /view/<path> a file (/view/<path>?source a
 markdown file's source), /raw/<path> its bytes,
@@ -55,7 +55,7 @@ Design (settled with the PI):
   it they can do what the page can: read what the Reader shows, and upload (accepted by
   the PI; the user guide says not to open an HTML file or a notebook one does not trust).
 
-nbconvert, markdown and Pygments are imported lazily on the first file that needs
+nbconvert, markdown, DuckDB and Pygments are imported lazily on the first file that needs
 them, so the idle footprint is a bare stdlib process. Pygments is a dependency of
 nbconvert: it is in the reader dist or, as the conda base already carries it, there.
 """
@@ -82,7 +82,7 @@ import time
 import urllib.parse
 import uuid
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -165,12 +165,33 @@ READER_TEXT_RENDER_MAX_BYTES = 4 * 1024 * 1024
 # which has 67,000; ten times is more than text under the ceiling above can hold.
 READER_COLOUR_MAX_PIECES = 100_000
 
-# How many rows of a CSV or TSV file its page shows; the line above the table says how
+# How many rows of a CSV, TSV or Parquet file its page shows; the line above the table says how
 # many there are. A thousand holds a month of hourly values, some thirty screens to
 # scroll through, in a page of a few hundred KB. Half would cut that month short; ten
 # times is a page of megabytes and a hundred thousand cells for a phone to lay out,
-# for rows nobody finds by scrolling. The file's own ceiling is the one above.
+# for rows nobody finds by scrolling. A text file's own ceiling is the one above.
 READER_TABLE_MAX_ROWS = 1000
+
+# ---- a Parquet file has no such ceiling, because only the block its first rows are in is
+# read. What bounds its page and its reading instead is here: a thousand rows can still be
+# gigabytes, and a file can be one block. ----
+
+# How many cells the page shows. A file with more than 300 columns gets fewer than a
+# thousand rows for it, and the line above the table says how many. 300,000 cells opened in
+# 6 s on a desktop and 31 on a phone's processor (measured in Chromium). Half would cut
+# tables people do open whole; ten times, which a table of one column per gene has, is a
+# minute's wait on a desktop and gigabytes of the project's memory.
+READER_PARQUET_MAX_CELLS = 300_000
+# How much of one value is shown, in characters; a cut one ends in an ellipsis and the line
+# above the table says so. It holds a paper's abstract, some twenty lines of a cell. Half
+# would cut abstracts; ten times makes a page of 20 MB out of one column of long texts, and
+# without a bound a column of pictures (200 KB each) was one of 700 MB.
+READER_PARQUET_VALUE_CHARS = 2000
+# How much memory DuckDB may take for one file; past it the page says so. Values are read
+# whole before they are cut: a thousand pictures of 200 KB take 1.5 GB, ordinary tables
+# under 0.3. Half refuses those pictures; DuckDB's own bound is 80% of the machine, which
+# ten times is on many, and there one file can starve the project's own work.
+READER_PARQUET_MEMORY = "2GB"
 
 # ---- the bounds of a search. It has no index: each one reads the workspace anew, so each
 # one ends at the first of these, and its page says where it ended. ----
@@ -637,6 +658,10 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 /* A line break in a cell is drawn, and a paragraph in one wraps at a readable width. */
 .rd-csv td { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 40rem; vertical-align: baseline; }
 .rd-csv .rd-num { text-align: right; }
+/* a Parquet file's: a column's type under its name, and a value that is not there */
+.rd-csv th small { display: block; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; color: var(--rd-muted); font-weight: 400; font-size: 11.5px; }
+.rd-csv .rd-num small { margin-left: auto; }
+.rd-csv td i { color: var(--rd-muted); }
 .rd-csv .rd-rn { position: sticky; left: 0; background: var(--rd-pane); color: var(--rd-muted); text-align: right;
   font-size: 12px; min-width: 3.2rem; }
 .rd-csv th.rd-rn { background: var(--rd-soft); }
@@ -1527,6 +1552,7 @@ _KINDS = {
     ext: (icon, label) for icon, label, exts in (
         ("md", "Markdown", "md"), ("nb", "Notebook", "ipynb"), ("pdf", "PDF", "pdf"),
         ("csv", "CSV table", "csv"), ("csv", "TSV table", "tsv"),
+        ("csv", "Parquet table", "parquet"),
         ("txt", "Text", "txt"), ("txt", "Log", "log"), ("txt", "BibTeX", "bib"),
         ("code", "Python", "py"), ("code", "R", "r"), ("code", "Julia", "jl"),
         ("code", "Shell script", "sh bash"), ("code", "SQL", "sql"), ("code", "LaTeX", "tex"),
@@ -1536,8 +1562,7 @@ _KINDS = {
         ("code", "Go", "go"), ("code", "Java", "java"),
         ("code", "YAML", "yml yaml"), ("code", "TOML", "toml"), ("code", "JSON", "json"),
         ("code", "JSON lines", "jsonl"), ("code", "Settings", "ini cfg conf"),
-        ("bin", "Parquet data", "parquet"), ("bin", "NumPy data", "npy npz"),
-        ("bin", "HDF5 data", "h5 hdf5"), ("bin", "Excel workbook", "xlsx xls"),
+        ("bin", "NumPy data", "npy npz"), ("bin", "HDF5 data", "h5 hdf5"), ("bin", "Excel workbook", "xlsx xls"),
         ("bin", "Word document", "docx doc"), ("bin", "Archive", "zip tar gz bz2 xz 7z zst"),
     ) for ext in exts.split()}
 
@@ -2029,16 +2054,80 @@ def _table_view(text: str, name: str) -> _View:
     except _NotATable as why:
         return _text_view(text, name, f"Shown as text, because it does not read as a table: {why}.")
     # A column of numbers, by the rows shown, stands to the right.
-    side = [' class="rd-num"' if any(col) and all(not v or _is_number(v) for v in col) else ""
-            for col in (zip(*rows) if rows else [()] * len(head))]
+    numbers = [any(col) and all(not v or _is_number(v) for v in col) for col in (zip(*rows) if rows else [()] * len(head))]
+    return _table([html.escape(v) for v in head], numbers, rows, total)
+
+
+def _table(heads: list[str], numbers: list[bool], rows: Sequence[Sequence[str | None]], total: int, also: str = "") -> _View:
+    """The first `rows` of a table of `total`, under `heads` (HTML). `numbers` says which
+    columns stand to the right, None is a value that is not there, `also` ends the line
+    above the table."""
+    side = [' class="rd-num"' if n else "" for n in numbers]
     note = (f"Showing all {_plural(total, 'row')}." if total == len(rows) else
-            f"Showing the first {len(rows):,} of {_plural(total, 'row')}. The download has all of them.")
-    heads = "".join(f"<th{c}>{html.escape(v)}</th>" for c, v in zip(side, head))
-    body = "".join(f'<tr><td class="rd-rn">{n}</td>' + "".join(f"<td{c}>{html.escape(v)}</td>" for c, v in zip(side, row))
+            f"Showing the first {len(rows):,} of {_plural(total, 'row')}. The download has all of them.") + also
+    heads = "".join(f"<th{c}>{v}</th>" for c, v in zip(side, heads))
+    body = "".join(f'<tr><td class="rd-rn">{n}</td>'
+                   + "".join(f"<td{c}>{'<i>null</i>' if v is None else html.escape(v)}</td>" for c, v in zip(side, row))
                    + "</tr>" for n, row in enumerate(rows, 1))
     return _View((f'{_note(note)}<div class="rd-view"><div class="rd-csvh" aria-hidden="true"></div><div class="rd-csvw">'
                   f'<table class="rd-csv"><thead><tr><th class="rd-rn"></th>{heads}</tr></thead><tbody>{body}</tbody></table>'
                   '</div></div><script>rdTable()</script>').encode("utf-8"), _count(total, "row"))
+
+
+class _NoPreview(Exception):
+    """Why a file of a kind the Reader does show cannot be shown, in words for its page."""
+
+
+def _parquet_view(path: Path) -> _View:
+    """A Parquet file's first rows as a table, every value as the text DuckDB writes for it.
+
+    DuckDB reads this one file and can do nothing else: no other file, no address, no
+    extension beyond the ones built into it, no thread beside this one, and no statement
+    could change that again. It is given the file as this process has it open
+    (/proc/self/fd/<n>), never by its name, in which it would take a `*`, a `?` or a `[` for
+    a pattern and a folder called `year=2024` for a column."""
+    try:
+        import duckdb  # lazy, like nbconvert
+    except ImportError as exc:
+        log.warning("no DuckDB: %s", exc)
+        raise _NoPreview("The library that reads Parquet files is missing from this project's Reader.") from None
+    settings = {"threads": 1, "async_threads": 0, "memory_limit": READER_PARQUET_MEMORY, "temp_directory": "",
+                "autoinstall_known_extensions": False, "autoload_known_extensions": False}
+    with open(path, "rb") as f, duckdb.connect(":memory:", config=settings) as db:
+        this = f"/proc/self/fd/{f.fileno()}"
+        db.execute(f"SET allowed_paths = ['{this}']")        # first: DuckDB refuses it after the next one
+        db.execute("SET enable_external_access = false")
+        db.execute("SET lock_configuration = true")
+        try:
+            columns = db.execute("SELECT * FROM read_parquet(?) LIMIT 0", [this]).description
+            parts = db.execute("SELECT name, num_children FROM parquet_schema(?)", [this]).fetchall()
+            [total] = db.execute("SELECT count(*) FROM read_parquet(?)", [this]).fetchone()
+            rows = db.execute("SELECT left(COLUMNS(*)::VARCHAR, ?) FROM read_parquet(?) LIMIT ?", [
+                READER_PARQUET_VALUE_CHARS + 1, this,
+                min(READER_TABLE_MAX_ROWS, max(1, READER_PARQUET_MAX_CELLS // len(columns)))]).fetchall()
+        except (duckdb.Error, RuntimeError) as exc:     # the second: a damaged name that is not UTF-8
+            log.warning("no preview of %s: %s", path, exc)
+            raise _NoPreview(
+                "This file is encrypted, and the Reader has no key for it." if "encrypt" in str(exc) else
+                "Its values are too large for the Reader to read." if isinstance(exc, duckdb.OutOfMemoryException) else
+                "This file is damaged, or it is not a Parquet file the Reader can read.") from None
+    # The columns' own names: DuckDB gives a second `a`, an `A` beside an `a` and one without
+    # a name another. The file lists each column with the parts it is made of after it.
+    names, below = [], 0
+    for name, children in parts[1:]:
+        if not below:
+            names.append(name)
+        below += (children or 0) - (below > 0)
+    heads = []
+    for name, column in zip(names, columns):
+        kind = html.escape(str(column[1]).strip('"'))
+        heads.append(f'{html.escape(name)}<small title="{kind}">{kind}</small>')
+    most, cut = READER_PARQUET_VALUE_CHARS, False
+    for n, row in enumerate(rows):
+        if any(v is not None and len(v) > most for v in row):
+            rows[n], cut = [v if v is None or len(v) <= most else v[:most] + "…" for v in row], True
+    return _table(heads, [column[1] == duckdb.NUMBER for column in columns], rows, total,
+                  f" Of a longer value, the first {most:,} characters are shown." if cut else "")
 
 
 # ---- notebooks ----
@@ -2146,7 +2235,8 @@ def _notebook_view(path: Path) -> _View:
 
 
 def _render(real: Path, size: int, source: bool) -> _View | None:
-    """A file's content as this server renders it, or None: it does not (_bytes_page)."""
+    """A file's content as this server renders it, or None: it does not (_bytes_page).
+    Raises _NoPreview for a file it would show if it could."""
     suffix = real.suffix.lower()
     if suffix == ".md" and not source:
         text = real.read_text(errors="replace")
@@ -2154,6 +2244,8 @@ def _render(real: Path, size: int, source: bool) -> _View | None:
                      .encode("utf-8"), _count(len(text.splitlines()), "line"))
     if suffix == ".ipynb":
         return _notebook_view(real)
+    if suffix == ".parquet":
+        return _parquet_view(real)
     if _view_as(real.name) is not None or size > READER_TEXT_RENDER_MAX_BYTES or not _looks_like_text(real):
         return None
     # Bytes, not read_text: that would turn every line break into \n, in a table's cells too.
@@ -2385,7 +2477,7 @@ def _searched_text(path: Path) -> list[tuple[str, str]] | None:
     waits for its other end. The two flags are for a name that became a link or a pipe
     since it was looked at."""
     notebook = path.suffix.lower() == ".ipynb"
-    if not notebook and _view_as(path.name) is not None:
+    if not notebook and (path.suffix.lower() == ".parquet" or _view_as(path.name) is not None):
         return None
     try:
         if not stat.S_ISREG(path.lstat().st_mode):
@@ -2742,13 +2834,13 @@ def _attachment(name: str) -> str:
 _SVG_WIDTH = re.compile(rb"""<svg\b[^>]*\swidth\s*=\s*["'][\d.]+[a-z]*["']""", re.I)
 
 
-def _bytes_page(real: Path, rel: str, st: os.stat_result, shown: str | None, switch: str) -> bytes:
+def _bytes_page(real: Path, rel: str, st: os.stat_result, shown: str | None, switch: str, why: str = "") -> bytes:
     """The page around a file the Reader does not render: `shown` is _view_as's
     answer for it, None for a binary or for text over the ceiling. `switch` is
-    _file_main's."""
+    _file_main's, `why` what stands in the way of a file of a kind it does render."""
     src = "/raw/" + urllib.parse.quote(rel)
-    none = _empty("bin", "No preview for this kind of file",
-                  "You can download it and open it in a program that reads it.")
+    none = _empty("bin", "No preview for this file" if why else "No preview for this kind of file",
+                  why or "You can download it and open it in a program that reads it.")
     if shown == "image":
         # The browser decides whether it can draw the type; if not, the second view.
         vector, dim = "", '<span class="rd-dim"></span>'
@@ -2768,7 +2860,7 @@ def _bytes_page(real: Path, rel: str, st: os.stat_result, shown: str | None, swi
                     'of its own.</div>')
         view = note + f'<div class="rd-fit rd-panev"><iframe src="{src}" title="{html.escape(real.name)}"></iframe></div>'
         return _frame(rel, rel, _file_main(rel, st, view), wraps_bytes=True)
-    if shown is None and st.st_size > READER_TEXT_RENDER_MAX_BYTES and _looks_like_text(real):
+    if shown is None and not why and st.st_size > READER_TEXT_RENDER_MAX_BYTES and _looks_like_text(real):
         none = _empty("txt", "This text is too long to show here",
                       f"The Reader shows text up to {_size(READER_TEXT_RENDER_MAX_BYTES)}. "
                       "Raw hands it to the browser as it is; Download saves it.")
@@ -3030,6 +3122,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         # headers itself, so leaving it in here would let a later failure append a
         # 422 to a response already on the wire — the same "headers are already
         # sent" hazard the is_file() guard above exists for.
+        why = ""
         try:
             if view is None:
                 view = _render(real, st.st_size, source)
@@ -3038,6 +3131,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if view is not None:
                 page = _frame(rel, rel, _file_main(rel, st, view.body.decode("utf-8"), view.facts,
                                                    "" if is_md else view.facts, switch, view.lines))
+        except _NoPreview as exc:
+            why = str(exc)
         except Exception as exc:  # a corrupt notebook / bad markdown must not 500 opaque
             log.warning("render failed for %s: %s", rel, exc)
             return self._fail(422, "This file could not be rendered.")
@@ -3053,7 +3148,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if "text/html" not in self.headers.get("Accept", ""):
             return self._route_raw(sub)
         try:
-            page = _bytes_page(real, rel, st, _view_as(real.name), switch)
+            page = _bytes_page(real, rel, st, _view_as(real.name), switch, why)
         except UnicodeEncodeError:
             return self._fail(422, "This file's name is not valid UTF-8, so the Reader has no address for it.")
         except OSError as exc:

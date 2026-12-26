@@ -5242,11 +5242,13 @@ function renderSoftwareScreen(view, result) {
     // Only what differs: a bundled extension, or RS's own files.
     if (editor.stale) pushSubRows(editor.differs);
     // Reader dist (STAGE_READER): nbconvert is the primary/refreshable pin;
-    // markdown rides bundled. The cell shows the nbconvert version.
+    // markdown and duckdb ride bundled. The cell shows the nbconvert version.
     refreshTargets.push({ name: "reader: nbconvert", payload: { verb: "reader_refresh" } });
+    const readerExtra = [reader.markdown_version && `md ${reader.markdown_version}`,
+        reader.duckdb_version && `duckdb ${reader.duckdb_version}`].filter(Boolean).join(", ");
+    const readerName = "reader: nbconvert" + (readerExtra ? ` (+${readerExtra})` : "");
     distRows.push(el("div", { class: "sw-row", "data-swtarget": "reader" }, [
-        el("span", { class: "sw-name" }, ["reader: nbconvert"
-            + (reader.markdown_version ? ` (+md ${reader.markdown_version})` : "")]),
+        el("span", { class: "sw-name", title: readerName }, [readerName]),
         cell(reader.present ? "yes" : "no"),
         cell(reader.cached_version, "sw-mono"),
         cell(reader.effective_pin, "sw-mono"),
@@ -5254,7 +5256,7 @@ function renderSoftwareScreen(view, result) {
         el("span", { class: "sw-act" }, [
             pullBtn(
                 { verb: "reader_pull" },
-                "Rebuild the reader dist (nbconvert + markdown) at the effective pins, in a throwaway build container (a few minutes)."),
+                "Rebuild the reader dist (nbconvert + markdown + duckdb) at the effective pins, in a throwaway build container (a few minutes)."),
             refreshBtn(
                 "reader: nbconvert",
                 { verb: "reader_refresh_check" },
