@@ -14,6 +14,8 @@ const THEME_KEY = "rs-webui-theme";
 // the interface theme's own terminal palette (the default, and the only
 // behavior before the split).
 const TERM_THEME_KEY = "rs-webui-term-theme";
+// The Reader's, kept the same way.
+const READER_THEME_KEY = "rs-webui-reader-theme";
 const IFRAME_ZOOM_KEY = "rs-webui-iframe-zoom";
 const IFRAME_ZOOMS = [0.7, 0.8, 0.9, 1.0, 1.1, 1.2];
 const IFRAME_ZOOM_DEFAULT = 0.9;
@@ -334,10 +336,11 @@ const THEMES = {
 
 const DEFAULT_THEME = "nord";
 
-// Terminal-only palettes (Settings → Terminal theme). The interface themes'
-// own palettes are REFERENCED, never copied, so "Same as interface theme"
-// and naming that same theme explicitly can never drift apart. `tone` only
-// groups the dropdown. The added palettes follow each project's published
+// The palettes of Settings → Terminal theme and Reader theme. The interface
+// themes' own palettes are REFERENCED, never copied, so "Same as interface theme"
+// and naming that same theme explicitly can never drift apart. `tone` groups the
+// dropdown and says which palette the Reader's button goes to: the first of the
+// other tone, in this order. The added palettes follow each project's published
 // terminal colors; Monokai Dimmed is the terminal panel of the default editor
 // theme (code-server-settings.json) — the bundled theme gives its ANSI
 // colors but no terminal foreground, cursor or selection, so those are
@@ -467,6 +470,12 @@ function loadStoredTermTheme() {
     return TERM_THEMES[id] ? id : null;
 }
 
+// null = follow the interface theme (the stored key is absent).
+function loadStoredReaderTheme() {
+    const id = localStorage.getItem(READER_THEME_KEY);
+    return TERM_THEMES[id] ? id : null;
+}
+
 function applyTheme(id) {
     // Unknown ids resolve to the default here, not at the reader: the
     // terminal repaint below reads state.theme back through
@@ -479,6 +488,7 @@ function applyTheme(id) {
     localStorage.setItem(THEME_KEY, valid);
     repaintTerminals();
     sendTerminalSettings();
+    sendReaderThemes();
 }
 
 function applyTermTheme(id) {
@@ -487,6 +497,13 @@ function applyTermTheme(id) {
     else localStorage.removeItem(TERM_THEME_KEY);
     repaintTerminals();
     sendTerminalSettings();
+}
+
+function applyReaderTheme(id) {
+    state.readerTheme = TERM_THEMES[id] ? id : null;
+    if (state.readerTheme) localStorage.setItem(READER_THEME_KEY, state.readerTheme);
+    else localStorage.removeItem(READER_THEME_KEY);
+    sendReaderThemes();
 }
 
 function currentXtermTheme() {
@@ -549,6 +566,7 @@ const state = {
     brokerStale: false,      // the broker runs older code than is on the host (from /broker/host-stats)
     theme: null,
     termTheme: null,         // persisted: TERM_THEMES id, or null = follow the interface theme
+    readerTheme: null,       // persisted: the same for the Reader
     railPinned: false,       // persisted: keep rail in flex flow (push layout)
     railExpanded: false,     // in-memory: rail visible (overlay when unpinned)
     railWidth: RAIL_WIDTH_DEFAULT,  // persisted: rail width in px
@@ -3181,6 +3199,7 @@ function renderSettingsInto(view) {
     const appearance = pane("Appearance", "appearance");
     appearance.appendChild(field("Interface theme", makeThemeSelector()));
     appearance.appendChild(field("Terminal theme", makeTermThemeSelector()));
+    appearance.appendChild(field("Reader theme", makeReaderThemeSelector()));
     appearance.appendChild(field("Layout", makeLayoutSelector()));
     appearance.appendChild(field("Editor zoom", makeIframeZoomSelector()));
     const terminal = pane("Terminal", "terminal");
@@ -22827,16 +22846,16 @@ function makeThemeSelector() {
     return sel;
 }
 
-// Terminal theme (Settings): "" = follow the interface theme; the named
-// palettes sit in dark/light optgroups. Applies live to open terminals.
-function makeTermThemeSelector() {
+// Terminal theme and Reader theme (Settings): "" = follow the interface theme;
+// the named palettes sit in dark/light optgroups. onPick gets the id, or null.
+function makePaletteSelector(title, current, onPick) {
     const sel = document.createElement("select");
     sel.className = "theme-select";
-    sel.title = "Terminal theme (CLI tabs only)";
+    sel.title = title;
     const follow = document.createElement("option");
     follow.value = "";
     follow.textContent = "Same as interface theme";
-    if (!state.termTheme) follow.selected = true;
+    if (!current) follow.selected = true;
     sel.appendChild(follow);
     for (const [tone, label] of [["dark", "Dark palettes"], ["light", "Light palettes"]]) {
         const group = document.createElement("optgroup");
@@ -22846,13 +22865,23 @@ function makeTermThemeSelector() {
             const opt = document.createElement("option");
             opt.value = id;
             opt.textContent = t.label;
-            if (id === state.termTheme) opt.selected = true;
+            if (id === current) opt.selected = true;
             group.appendChild(opt);
         }
         sel.appendChild(group);
     }
-    sel.onchange = () => applyTermTheme(sel.value || null);
+    sel.onchange = () => onPick(sel.value || null);
     return sel;
+}
+
+// Applies live to open terminals.
+function makeTermThemeSelector() {
+    return makePaletteSelector("Terminal theme (CLI tabs only)", state.termTheme, applyTermTheme);
+}
+
+// Applies live to every open Reader.
+function makeReaderThemeSelector() {
+    return makePaletteSelector("Reader theme", state.readerTheme, applyReaderTheme);
 }
 
 // Layout mode selector (Settings): auto = follow the breakpoint; the manual
@@ -27347,7 +27376,7 @@ function researchSurfaceOffer() {
 }
 
 // The origin of a pane's loaded address, or null when it does not parse.
-function researchPaneOrigin(t) {
+function framePaneOrigin(t) {
     if (!t || !t.iframe || !t.loadedUrl) return null;
     try { return new URL(t.loadedUrl).origin; } catch (_) { return null; }
 }
@@ -27358,7 +27387,7 @@ function researchPaneOrigin(t) {
 function sendResearchOffer(projectName) {
     if (!projectName) return;
     const t = state.terminals[tkey(projectName, RESEARCH_ID)];
-    const origin = researchPaneOrigin(t);
+    const origin = framePaneOrigin(t);
     if (!origin) return;
     const w = t.iframe.contentWindow;
     if (!w) return;
@@ -27373,6 +27402,80 @@ function sendTerminalSettings() {
     const shown = researchShown;
     if (shown && researchPageShown() && shown.frame.isConnected) {
         researchSendList(shown, shown.latest);
+    }
+}
+
+// ---- the Reader's colours ----------------------------------------------------
+
+// A project's Reader tab (`reader`) is a framed page of the project's own, drawn
+// by container/project/reader-server.py. This page hands it its theme, at the
+// frame's own address only, at each load of the frame (every page of the Reader
+// is a new document) and at each change of a theme:
+//   {rs:"webui", v:1, readerTheme: {theme: COLORS, other: COLORS}}
+//   COLORS = {tone: "dark" | "light", and "#rrggbb" each: bg, fg, muted, line,
+//             accent, comment, red, green, yellow, blue, magenta, cyan}
+// `other` is what the Reader's own button switches to, of the other tone. The
+// Reader ignores a message that is not exactly this (another name, another form
+// of colour), so a change of the shape needs a new `v`. Colours are sent, never a
+// theme's id: a theme added here reaches projects that were not updated.
+const READER_ID = "reader";
+
+// How far a palette without interface colours has its muted text moved towards
+// the ground, and its borders towards the text: as far as the interface themes'
+// own stand (0.25 to 0.28, Solarized Dark's 0.11; and 0.15 to 0.2).
+const READER_MUTED_SHARE = 0.27;
+const READER_LINE_SHARE = 0.17;
+
+// COLORS of a TERM_THEMES palette: the page's from the interface theme of the
+// same id where there is one, so that the Reader looks like the page around it,
+// and the code's from the palette. The Reader keeps a copy of what this gives for
+// `dark` and `light`, for a page that was never sent any (OWN in _HEAD_JS):
+// change both.
+function readerColors(id) {
+    const { tone, xterm: x } = TERM_THEMES[id];
+    const css = (THEMES[id] || {}).css;
+    const blend = (a, b, share) => "#" + [1, 3, 5].map((i) => {
+        const [from, to] = [a, b].map((c) => parseInt(c.slice(i, i + 2), 16));
+        return Math.round(from + (to - from) * share).toString(16).padStart(2, "0");
+    }).join("");
+    const page = css ? {
+        bg: css["--bg-base"], fg: css["--fg-base"], muted: css["--fg-muted"],
+        line: css["--border"], accent: css["--fg-accent"],
+    } : {
+        bg: x.background, fg: x.foreground,
+        muted: blend(x.foreground, x.background, READER_MUTED_SHARE),
+        line: blend(x.background, x.foreground, READER_LINE_SHARE), accent: x.blue,
+    };
+    const colors = {
+        ...page, comment: x.brightBlack, red: x.red, green: x.green, yellow: x.yellow,
+        blue: x.blue, magenta: x.magenta, cyan: x.cyan,
+    };
+    for (const [name, c] of Object.entries(colors)) {   // "#6c9" is "#66cc99"
+        if (c.length === 4) colors[name] = c.replace(/[0-9a-f]/gi, "$&$&");
+    }
+    return { tone, ...colors };
+}
+
+// The message: the theme in use and the first of the other tone in the list.
+function readerThemeOffer() {
+    const id = state.readerTheme || state.theme || DEFAULT_THEME;
+    const other = Object.keys(TERM_THEMES).find((k) => TERM_THEMES[k].tone !== TERM_THEMES[id].tone);
+    return { rs: "webui", v: 1, readerTheme: { theme: readerColors(id), other: readerColors(other) } };
+}
+
+// Send it to one pane's Reader. A pane that is still connecting, has no content
+// window or an address that does not parse is sent nothing. Never throws.
+function sendReaderTheme(t) {
+    const origin = framePaneOrigin(t);
+    const w = origin && t.iframe.contentWindow;
+    if (!w) return;
+    try { w.postMessage(readerThemeOffer(), origin); } catch (_) {}
+}
+
+// A theme changed: every open Reader of any project, shown or hidden.
+function sendReaderThemes() {
+    for (const t of Object.values(state.terminals)) {
+        if (t.service === READER_ID) sendReaderTheme(t);
     }
 }
 
@@ -28512,6 +28615,9 @@ async function openHttpService(project, serviceId, svc, opts) {
     if (serviceId === RESEARCH_ID) {
         iframe.addEventListener("load", () => sendResearchOffer(project.name));
     }
+    if (serviceId === READER_ID) {
+        iframe.addEventListener("load", () => sendReaderTheme(me));
+    }
     container.removeChild(status);
     container.appendChild(iframe);
     tabSessionUses(projectSessionKey(project.name), iframe);
@@ -28577,8 +28683,9 @@ function handleControl(term, ctrl) {
 window.addEventListener("DOMContentLoaded", () => {
     // The host first: a narrow browser tab cuts the end of its title.
     document.title = `${window.location.hostname} · ${document.title}`;
-    // Terminal choice first: applyTheme's repaint reads it.
+    // The terminal's and the Reader's choice first: applyTheme reads them.
     state.termTheme = loadStoredTermTheme();
+    state.readerTheme = loadStoredReaderTheme();
     applyTheme(loadStoredTheme());
     state.railPinned = loadRailPinned();
     state.railExpanded = state.railPinned;

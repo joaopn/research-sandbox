@@ -363,24 +363,22 @@ _CACHE = _RenderCache(READER_CACHE_MAX_BYTES)
 
 
 # ---------------------------------------------------------------------------
-# The look — palettes, the page's styles, its script and its icons. All of it is
+# The look — the page's styles, its colours, its script and its icons. All of it is
 # inline in every page: the Reader itself asks the network for nothing but this
 # server's own addresses. (What a notebook asks for: see _NB_TEMPLATE.)
 # ---------------------------------------------------------------------------
 #
-# Every colour is a token, defined three times: light on bare :root, dark under
-# the system preference GUARDED so an explicit light choice still wins, and dark
-# again under an explicit choice. Before the button is ever pressed the page
-# follows the system, which is what it always did. The two dark blocks are one
-# string, so their equal specificity (0-2-0 each) is harmless.
+# The colours are the web interface's: it sends the page a theme, and the head script
+# (_HEAD_JS) derives every --rd-* colour from it, before the body is drawn. A page
+# that was never sent one follows the system, with RS's Light and Dark.
 #
 # The button cannot be labelled by the server: one page is built for every viewer
 # and the theme lives in the viewer's browser, so a server-written label is stale
-# for anyone whose stored choice differs from the default. Both labels ship in the
-# markup and the same three blocks choose between them, which also means there is
-# no flash of the wrong word. The accessible name is deliberately state-neutral —
-# an aria-label cannot be swapped by CSS, and a stale one is worse than a general
-# one.
+# for anyone whose theme differs from the default. Both labels ship in the markup
+# and data-theme, set by the head script, chooses between them, which also means
+# there is no flash of the wrong word. The accessible name is deliberately
+# state-neutral — an aria-label cannot be swapped by CSS, and a stale one is worse
+# than a general one.
 
 # At this page width and below the Reader is one column with the tree in a drawer.
 # The PAGE's width decides, not the screen's: the Reader is a tab that can stand
@@ -444,34 +442,13 @@ _TABLE_NAMES_CHARS = 6000
 # than its length has room for, see place() in rdTable.
 _PAGE_MAX_PX = 5_000_000
 
-_DARK = """
-    color-scheme: dark;
-    --rd-bg: #121212; --rd-fg: #e6e6e6; --rd-link: #6ea8fe;
-    --rd-soft: #1e1e1e; --rd-rule: #333333; --rd-row: #181818;
-    --rd-btn-bg: #242424; --rd-btn-fg: #e6e6e6; --rd-btn-rule: #5a5a5a;
-    --rd-muted: #a0a4a8; --rd-pane: #171717; --rd-line: #292929; --rd-hover: #242424;
-    --rd-sel: #1d2f4d; --rd-sel-fg: #a9cbff; --rd-mark: #6b5310; --rd-mark-fg: #fff3cf; --rd-shadow: 0 8px 28px rgba(0,0,0,.6);
-    --rd-g-dir: #8fb0de; --rd-g-md: #a0a4a8; --rd-g-code: #6ea8fe; --rd-g-nb: #e9985a;
-    --rd-g-csv: #5cc48d; --rd-g-img: #b698ee; --rd-g-pdf: #ec8a82;
-    --rd-s-c: #8e969e; --rd-s-s: #8fd0a0; --rd-s-k: #d0a3f0; --rd-s-m: #eab070; --rd-s-f: #8ab8ff; --rd-s-b: #7fd0d8;
-"""
-
 _CSS = """
-:root {
-  color-scheme: light;
-  --rd-bg: #ffffff; --rd-fg: #1a1a1a; --rd-link: #0b5ed7;
-  --rd-soft: #f4f4f4; --rd-rule: #d8d8d8; --rd-row: #fafafa;
-  --rd-btn-bg: #f4f4f4; --rd-btn-fg: #1a1a1a; --rd-btn-rule: #b0b0b0;
-  --rd-muted: #5f6368; --rd-pane: #f8f8f8; --rd-line: #e7e7e7; --rd-hover: #eeeeee;
-  --rd-sel: #e1ebfb; --rd-sel-fg: #0a4aa8; --rd-mark: #ffe58a; --rd-mark-fg: #1a1a1a; --rd-shadow: 0 8px 28px rgba(0,0,0,.16);
-  --rd-g-dir: #5b7fb5; --rd-g-md: #5f6368; --rd-g-code: #0b5ed7; --rd-g-nb: #b9560f;
-  --rd-g-csv: #1a7f4b; --rd-g-img: #7a4bc4; --rd-g-pdf: #b3372f;
-  --rd-s-c: #66707a; --rd-s-s: #0a6b3d; --rd-s-k: #8a2fb0; --rd-s-m: #994500; --rd-s-f: #0b5ed7; --rd-s-b: #0a6d78;
-}
-/* The dark palette is for the screen: paper is white, and a browser prints no
-   backgrounds unless asked. */
-@media screen and (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {@DARK@} }
-@media screen { :root[data-theme="dark"] {@DARK@} }
+/* The colours, which the head script puts into these two rules (THE FIRST TWO, in this
+   order: it finds them by their place): the theme for the screen, and dark on white for
+   paper, whatever the theme. */
+@media screen { :root { color-scheme: light; } }
+@media print { :root { color-scheme: light; } }
+:root { --rd-shadow: 0 8px 28px rgba(0,0,0,.16); } :root[data-theme="dark"] { --rd-shadow: 0 8px 28px rgba(0,0,0,.6); }
 * { box-sizing: border-box; }
 /* THE DOCUMENT SCROLLS, not a pane inside it: the top bar, the tree and a file's
    strip are held in place around it. So the browser itself brings Back to the place
@@ -502,10 +479,10 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-r { width: 16px; height: 16px; flex: none; background: currentColor;
   -webkit-mask: var(--rd-r) center / 100% no-repeat; mask: var(--rd-r) center / 100% no-repeat;
   -webkit-print-color-adjust: exact; print-color-adjust: exact; forced-color-adjust: none; }
-.rd-g-dir { color: var(--rd-g-dir); fill: color-mix(in srgb, var(--rd-g-dir) 22%, transparent); }
-.rd-g-md, .rd-g-txt, .rd-g-bin { color: var(--rd-g-md); } .rd-g-code { color: var(--rd-g-code); }
-.rd-g-nb { color: var(--rd-g-nb); } .rd-g-csv { color: var(--rd-g-csv); }
-.rd-g-img { color: var(--rd-g-img); } .rd-g-pdf { color: var(--rd-g-pdf); }
+.rd-g-dir { color: var(--rd-blue); fill: color-mix(in srgb, var(--rd-blue) 22%, transparent); }
+.rd-g-md, .rd-g-txt, .rd-g-bin { color: var(--rd-muted); } .rd-g-code { color: var(--rd-cyan); }
+.rd-g-nb { color: var(--rd-yellow); } .rd-g-csv { color: var(--rd-green); }
+.rd-g-img { color: var(--rd-magenta); } .rd-g-pdf { color: var(--rd-red); }
 
 /* top bar */
 .rd-top { display: flex; align-items: center; background: var(--rd-bg); height: var(--rd-th);
@@ -513,15 +490,9 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-ib { display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
   border-radius: 7px; color: var(--rd-muted); }
 .rd-ib:hover { background: var(--rd-hover); color: var(--rd-fg); }
-/* Which word shows is the same three-way question as the palette. */
+/* The word names the theme a press gives. */
 .rd-to-dark, .rd-to-light { display: inline-flex; align-items: center; gap: .4rem; }
-.rd-to-light { display: none; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .rd-to-dark { display: none; }
-  :root:not([data-theme="light"]) .rd-to-light { display: inline-flex; }
-}
-:root[data-theme="dark"] .rd-to-dark { display: none; }
-:root[data-theme="dark"] .rd-to-light { display: inline-flex; }
+:root[data-theme="dark"] .rd-to-dark, :root:not([data-theme="dark"]) .rd-to-light { display: none; }
 
 /* search */
 .rd-find { display: flex; align-items: center; }
@@ -571,7 +542,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-acts { margin-left: auto; display: flex; align-items: center; gap: .4rem; position: relative; flex: none; }
 .rd-btn { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .6rem; font-size: 13px;
   border: 1px solid var(--rd-rule); border-radius: 6px; background: var(--rd-bg);
-  color: var(--rd-btn-fg); white-space: nowrap; }
+  color: var(--rd-fg); white-space: nowrap; }
 .rd-btn:hover { background: var(--rd-hover); text-decoration: none; }
 .rd-btn svg { width: 14px; height: 14px; color: var(--rd-muted); }
 .rd-btn[aria-pressed=true] { background: var(--rd-sel); border-color: transparent; color: var(--rd-sel-fg); font-weight: 600; }
@@ -634,8 +605,10 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-md p, .rd-md ul, .rd-md ol { margin: 0 0 .9em; } .rd-md ul, .rd-md ol { padding-left: 1.5em; }
 .rd-md li { margin: .25em 0; }
 .rd-md img, .rd-md svg, .rd-md table { max-width: 100%; } .rd-md img { height: auto; }
-/* A figure is drawn for paper: it keeps white behind it in both themes, so that dark
-   lines on a transparent ground can be read. One that stands alone gets an edge. */
+/* A figure is drawn for paper: it keeps white behind it in every theme, so that dark
+   lines on a transparent ground can be read, and so can the words that stand in for one
+   that does not load. One that stands alone gets an edge. */
+:is(.rd-md, .rd-imgv, .rd-nb) img, .rd-md svg { color: #1a1a1a; }
 .rd-md img, .rd-md svg { background: #fff; } .rd-md p > img:only-child { border: 1px solid var(--rd-line); border-radius: 4px; }
 .rd-md code { background: var(--rd-soft); padding: .1em .35em; border-radius: 4px; font-size: .88em; }
 .rd-md pre { overflow-x: auto; padding: .75rem .9rem; background: var(--rd-soft); border-radius: 6px;
@@ -649,12 +622,12 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 
 /* Code, coloured on the server. The class names are Pygments' own short ones, of which
    the Reader's text view uses six and nbconvert all: the first letter tells the group. */
-:is(.rd-hl, .highlight) [class^=c] { color: var(--rd-s-c); font-style: italic; }
-:is(.rd-hl, .highlight) [class^=s] { color: var(--rd-s-s); }
-:is(.rd-hl, .highlight) :is([class^=k], .ow, .cp, .gh, .gu) { color: var(--rd-s-k); font-style: normal; }
-:is(.rd-hl, .highlight) [class^=m] { color: var(--rd-s-m); }
-:is(.rd-hl, .highlight) :is(.nf, .fm, .nc, .nd, .nt, .na) { color: var(--rd-s-f); }
-:is(.rd-hl, .highlight) :is(.nb, .bp, .ne, .nv, .kt) { color: var(--rd-s-b); }
+:is(.rd-hl, .highlight) [class^=c] { color: var(--rd-comment); font-style: italic; }
+:is(.rd-hl, .highlight) [class^=s] { color: var(--rd-green); }
+:is(.rd-hl, .highlight) :is([class^=k], .ow, .cp, .gh, .gu) { color: var(--rd-magenta); font-style: normal; }
+:is(.rd-hl, .highlight) [class^=m] { color: var(--rd-yellow); }
+:is(.rd-hl, .highlight) :is(.nf, .fm, .nc, .nd, .nt, .na) { color: var(--rd-blue); }
+:is(.rd-hl, .highlight) :is(.nb, .bp, .ne, .nv, .kt) { color: var(--rd-cyan); }
 
 /* text, one block per line. The numbers are counted by the browser: they cost the page
    nothing and are not copied with the text. */
@@ -667,7 +640,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   text-align: right; color: var(--rd-muted); background: var(--rd-bg); }
 /* The line the address names (#L43), a little below the bars so that what leads to it shows. */
 .rd-lines > :target { scroll-margin-top: 20vh; }
-.rd-lines > :target, .rd-lines > :target::before { background: color-mix(in srgb, var(--rd-mark) 45%, var(--rd-bg)); }
+.rd-lines > :target, .rd-lines > :target::before { background: var(--rd-on-yellow); }
 :root[data-wrap] .rd-lines { width: auto; } :root[data-wrap] .rd-lines > div::before { position: static; }
 :root[data-wrap] .rd-lines > div { white-space: pre-wrap; overflow-wrap: anywhere; }
 :root[data-wrap] .rd-wrap-on, :root:not([data-wrap]) .rd-wrap-off { display: none; }
@@ -698,8 +671,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-csv th button { --rd-up: calc(var(--rd-th) + var(--rd-sh) + var(--rd-hh)); scroll-margin: calc(0px - var(--rd-up)) 0 var(--rd-up); position: absolute; inset: 0 var(--rd-ew) 0 auto; width: calc(var(--rd-aw) - 5px); color: var(--rd-muted); font-size: 12px; }
 .rd-csv th .rd-cn { inset: 0 calc(var(--rd-aw) - 5px + var(--rd-ew)) 0 0; width: auto; padding: 0 5px 0 .95rem; color: inherit; font-size: inherit; text-align: inherit; }
 .rd-csv th span { display: block; overflow: hidden; text-overflow: ellipsis; }
-.rd-by::before { content: "\\2191\\2193"; letter-spacing: -.15em; opacity: .75; }
-.rd-csv th[aria-sort] .rd-by { color: var(--rd-link); font-size: 15px; } .rd-csv th[aria-sort] .rd-by::before { opacity: 1; }
+.rd-by::before { content: "\\2191\\2193"; letter-spacing: -.15em; }
+.rd-csv th[aria-sort] .rd-by { color: var(--rd-link); font-size: 15px; }
 .rd-csv th[aria-sort=ascending] .rd-by::before { content: "\\2191"; } .rd-csv th[aria-sort=descending] .rd-by::before { content: "\\2193"; }
 .rd-csv td button { position: absolute; inset: 0; width: 100%; padding: inherit; text-align: right; font-variant-numeric: inherit; }
 .rd-csv :not(.rd-on) > button:hover { background: var(--rd-hover); color: var(--rd-fg); } .rd-csv button:focus-visible { outline-offset: -2px; }
@@ -725,6 +698,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   border: 1px solid var(--rd-rule); border-radius: 10px; box-shadow: var(--rd-shadow); }
 .rd-pick input { width: 100%; height: 34px; padding: 0 .6rem; font: inherit; font-size: 14px; color: inherit; background: var(--rd-bg);
   border: 1px solid var(--rd-btn-rule); border-radius: 7px; }
+.rd-pick input::placeholder { color: var(--rd-muted); opacity: 1; }
 .rd-pick > div:not(.rd-pl) { display: flex; align-items: center; gap: .4rem; margin: .5rem 0; font-size: 13px; color: var(--rd-muted); }
 .rd-pick [role=status] { margin-left: auto; }
 .rd-pl { position: relative; max-height: 45vh; overflow: auto; overscroll-behavior: contain; } .rd-pl:focus-visible { outline-offset: -2px; }
@@ -757,27 +731,30 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-nb .output_html:not(.rd-own) thead th { border-bottom-color: var(--rd-rule); }
 .rd-nb .output_html:not(.rd-own) :is(th, td):first-child { text-align: left; font-weight: 600; }
 /* An output that brings its own look or program was made for a white page: it gets one,
-   in both themes, with the colours of Jupyter's light theme for those that ask for them. */
+   in every theme, with the colours of Jupyter's light theme for those that ask for them
+   and a link's colour for white. */
 .rd-nb :is(.output_widget_view, .mermaid, :is(.rd-own, .output_javascript):has(> :not(script, style, link, title))) { background: #fff; color: #1a1a1a;
-  color-scheme: light; padding: .5rem; border-radius: 4px;
+  color-scheme: light; padding: .5rem; border-radius: 4px; --rd-link: #0b5ed7;
   --jp-content-font-color0: #000; --jp-content-font-color1: #1a1a1a; --jp-content-font-color2: #5f6368;
   --jp-content-font-color3: #8a8f94; --jp-layout-color0: #fff; --jp-layout-color1: #fff; --jp-layout-color2: #eee;
   --jp-border-color1: #ccc; --jp-border-color2: #ddd; }
 :where(.rd-own, .output_widget_view, .output_javascript) button { background: revert; border: revert; padding: revert; }
 @ANSI@
 .ansi-bold { font-weight: 700; } .ansi-underline { text-decoration: underline; }
-.ansi-default-inverse-fg { color: var(--rd-bg); } .ansi-default-inverse-bg { background: var(--rd-fg); }
-.rd-nb .output_stderr { border-left: 3px solid var(--rd-g-nb); padding-left: .7rem; }
-.rd-nb .output_error { border-left: 3px solid var(--rd-g-pdf); padding-left: .7rem; }
+.rd-nb [data-ink] { color: var(--rd-ink) !important; }
+/* swapped: whole when both are the page's own, else the one colour given as text or as ground */
+.ansi-default-inverse-bg { background: var(--rd-soft); } .ansi-default-inverse-fg.ansi-default-inverse-bg { color: var(--rd-bg); background: var(--rd-fg); }
+.rd-nb .output_stderr { border-left: 3px solid var(--rd-yellow); padding-left: .7rem; }
+.rd-nb .output_error { border-left: 3px solid var(--rd-red); padding-left: .7rem; }
 
-/* An image keeps white behind it in both themes: a figure with a transparent
+/* An image keeps white behind it in every theme: a figure with a transparent
    ground is drawn for paper. A drawing (.rd-vec) fills the pane, a picture is
    only ever made smaller. */
 .rd-imgv { display: flex; align-items: center; justify-content: center; background: var(--rd-soft); }
 .rd-imgv img { max-width: 100%; max-height: 100%; background: #fff; border-radius: 4px;
   box-shadow: 0 1px 5px rgba(0,0,0,.18); }
 .rd-imgv img.rd-vec { width: 100%; max-width: 66rem; object-fit: contain; }
-/* What the browser shows itself assumes a white page, also in the dark theme. */
+/* What the browser shows itself assumes a white page, whatever the theme. */
 .rd-panev { display: flex; background: var(--rd-soft); }
 .rd-panev iframe { flex: 1; min-width: 0; border: 0; border-radius: 4px; background: #fff; color-scheme: light; }
 
@@ -802,8 +779,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   .rd-phone { display: none !important; }
   .rd-top { gap: .55rem; padding: 0 .7rem; }
   .rd-top .rd-ib { height: 32px; min-width: 32px; padding: 0 .45rem; font-size: 13.5px; }
-  .rd-top .rd-theme { border: 1px solid var(--rd-btn-rule); background: var(--rd-btn-bg);
-    color: var(--rd-btn-fg); padding: 0 .7rem; }
+  .rd-top .rd-theme { border: 1px solid var(--rd-btn-rule); background: var(--rd-soft);
+    color: var(--rd-fg); padding: 0 .7rem; }
   .rd-crumb { flex: 1; min-width: 0; display: flex; align-items: center; gap: .4rem; font-size: 14px;
     padding-left: .35rem; overflow: hidden; white-space: nowrap; }
   .rd-crumb a { overflow: hidden; text-overflow: ellipsis; flex-shrink: 3; min-width: 1.5em; padding: .2rem 0; }
@@ -923,17 +900,18 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   .rd-tv, .rd-csvw { height: auto !important; } .rd-tb, .rd-csvc, .rd-csv, .rd-csv :is(th, .rd-rn, button) { position: static; max-height: none; } .rd-csv :is(td, th, .rd-rn) > button { width: auto; padding: 0; } .rd-csv .rd-by, .rd-edges { display: none; }
   .rd-csvc, .rd-csv { width: auto !important; margin: 0 !important; overflow: visible; } .rd-csv td { white-space: pre-wrap; overflow-wrap: anywhere; }
   .rd-lines { width: auto; } .rd-lines > div, .rd-rl span, .rd-nb pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .rd-nb { contain: none; }
+  .rd-nb { contain: none; } .rd-nb [data-ink] { color: var(--rd-ink-paper) !important; background: none !important; }
 }
-""".replace("@DARK@", _DARK).replace("@PHONE@", str(_PHONE_MAX_PX))
+""".replace("@PHONE@", str(_PHONE_MAX_PX))
 
 # A terminal's eight colours, as nbconvert names them in a traceback or a program's
-# coloured output, in the Reader's tones so that each can be read in both themes.
+# coloured output, in the theme's colours. Black and white are the page's text, and as a
+# ground the one of code.
 _CSS = _CSS.replace("@ANSI@", "\n".join(
-    f".ansi-{name}-fg, .ansi-{name}-intense-fg {{ color: var(--rd-{tone}); }} .ansi-{name}-bg, "
-    f".ansi-{name}-intense-bg {{ background: color-mix(in srgb, var(--rd-{tone}) 25%, transparent); }}"
-    for name, tone in (("black", "fg"), ("red", "g-pdf"), ("green", "g-csv"), ("yellow", "s-m"), ("blue", "link"),
-                       ("magenta", "s-k"), ("cyan", "s-b"), ("white", "muted"))))
+    f".ansi-{name}-fg, .ansi-{name}-intense-fg {{ color: var(--rd-{tone}); }} "
+    f".ansi-{name}-bg, .ansi-{name}-intense-bg {{ background: var(--rd-{ground}); }}"
+    for name, tone, ground in (("black", "fg", "soft"), ("white", "muted", "soft"),
+                               *((c, c, "on-" + c) for c in ("red", "green", "yellow", "blue", "magenta", "cyan")))))
 
 # The page's script. Kept OUT of the f-string in _frame: a literal brace inside
 # that literal is a replacement field.
@@ -958,13 +936,12 @@ _CSS = _CSS.replace("@ANSI@", "\n".join(
 # @NEVER@ lets a drop leave a hidden folder out without reading what is in it; the server
 # refuses hidden names itself (_upload_place).
 #
-# What is kept, and where: the theme, the tree's width, whether it is hidden and
+# What is kept, and where: the theme last sent, the button's switch, the tree's width, whether it is hidden and
 # whether long lines wrap are preferences (localStorage). WHICH FOLDERS ARE OPEN and how far the tree is
 # scrolled belong to this visit (sessionStorage): every folder walked through stays
 # open, and each open one is a request at each page load, so a list kept for good
 # would grow for as long as the project lives. What came of an upload is kept there too,
 # for the one page load that shows the new files.
-_THEME_KEY = "rs-reader-theme"
 
 _NAME_ROOT = "workspace"     # what the Reader calls the workspace folder itself
 
@@ -989,8 +966,155 @@ _HEAD_JS = """
   }
   root.toggleAttribute('data-framed', framed);
 
-  var theme = read('localStorage', '@THEME@');
-  if (theme === 'dark' || theme === 'light') root.setAttribute('data-theme', theme);
+  /* ---- the colours ----
+     The web interface sends them to the page it frames, at each load and at each change
+     (sendReaderTheme in webui/static/app.js, whose comment has the same shape):
+       {rs: 'webui', v: 1, readerTheme: {theme: COLORS, other: COLORS}}
+       COLORS = {tone: 'dark' | 'light', and '#rrggbb' under each of NAMES}
+     `other` is what the button switches to, of the other tone. A message that is not
+     exactly this is ignored whole. What came last is kept, for the next page to start in. */
+  var NAMES = ['bg', 'fg', 'muted', 'line', 'accent', 'comment', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan'];
+  /* RS's Dark and Light, for a page that was never sent any: a copy of what readerColors
+     in webui/static/app.js gives for them. Change both. */
+  var OWN = {
+    dark: { tone: 'dark', bg: '#1e1e1e', fg: '#e0e0e0', muted: '#aaaaaa', line: '#444444', accent: '#66cc99', comment: '#767676',
+      red: '#cc0403', green: '#19cb00', yellow: '#cecb00', blue: '#0d73cc', magenta: '#cb1ed1', cyan: '#0dcdcd' },
+    light: { tone: 'light', bg: '#fafafa', fg: '#1f1f1f', muted: '#555555', line: '#d0d0d0', accent: '#3a8a3a', comment: '#676767',
+      red: '#c91b00', green: '#00c200', yellow: '#c7c400', blue: '#0225c7', magenta: '#ca30c7', cyan: '#00c5c7' }
+  };
+  /* The least contrast of a text with its ground: WCAG's for text of normal size (1.4.3). */
+  var CONTRAST = 4.5;
+  /* How much of the text's colour a grey ground has, and of the accent's a selection: what
+     the Reader's grounds had before it took themes. Twice as much leaves a faint palette's
+     colours no way to stay apart and be read, half of it is not seen on most screens. */
+  var PANE = .03, ROW = .02, SOFT = .05, HOVER = .09, SEL = .16;
+  /* A thin line's share of the border's colour, and how much of the text's the edge of a field
+     has over the border's: as in the Reader's own palettes too. */
+  var THIN = .6, EDGE = .25;
+  /* How much yellow a search mark has: at .4 not even white can be read on Dracula's.
+     And how much of its colour the ground of a program's coloured output has, and the line
+     an address names: every colour of code must be readable there, so more of it turns
+     them all paler (at .25 half of Nord's red is white). */
+  var MARK = .3, TINT = .12;
+
+  function has(o, names) {
+    return !!o && typeof o === 'object' && Object.keys(o).length === names.length
+      && names.every(function (n) { return Object.prototype.hasOwnProperty.call(o, n); });
+  }
+  function isTheme(t) {
+    return has(t, ['tone'].concat(NAMES)) && (t.tone === 'dark' || t.tone === 'light')
+      && NAMES.every(function (n) { return typeof t[n] === 'string' && /^#[0-9a-f]{6}$/i.test(t[n]); });
+  }
+  function isPair(p) { return has(p, ['theme', 'other']) && isTheme(p.theme) && isTheme(p.other) && p.theme.tone !== p.other.tone; }
+
+  function parts(colour) { return [1, 3, 5].map(function (i) { return parseInt(colour.slice(i, i + 2), 16); }); }
+  function blend(from, to, share) {
+    var end = parts(to);
+    return '#' + parts(from).map(function (v, i) {
+      return Math.round(v + (end[i] - v) * share).toString(16).padStart(2, '0');
+    }).join('');
+  }
+  /* the contrast of two colours, as WCAG defines it */
+  function luminance(colour) {
+    var v = parts(colour).map(function (c) { c /= 255; return c <= .04045 ? c / 12.92 : Math.pow((c + .055) / 1.055, 2.4); });
+    return .2126 * v[0] + .7152 * v[1] + .0722 * v[2];
+  }
+  function contrast(a, b) {
+    a = luminance(a); b = luminance(b);
+    return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+  }
+  /* `colour`, moved towards white or black, whichever is seen better there, until it can be read on each of `grounds` */
+  function readable(colour, grounds) {
+    var end = contrast('#ffffff', grounds[0]) > contrast('#000000', grounds[0]) ? '#ffffff' : '#000000', moved = colour;
+    for (var i = 1; i <= 100 && grounds.some(function (g) { return contrast(moved, g) < CONTRAST; }); i++) moved = blend(colour, end, i / 100);
+    return moved;
+  }
+  var HUES = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan'];
+  /* what coloured text stands on: the page, a block of code, the six tints */
+  function codeGrounds(c) { return [c.bg, c.soft].concat(HUES.map(function (h) { return c['on-' + h]; })); }
+  /* The page's colours, each --rd-<name>, from a theme's twelve. */
+  function colours(t) {
+    var c = { bg: t.bg, pane: blend(t.bg, t.fg, PANE), row: blend(t.bg, t.fg, ROW), soft: blend(t.bg, t.fg, SOFT),
+      hover: blend(t.bg, t.fg, HOVER), sel: blend(t.bg, t.accent, SEL), mark: blend(t.bg, t.yellow, MARK),
+      rule: t.line, line: blend(t.bg, t.line, THIN), 'btn-rule': blend(t.line, t.fg, EDGE) };
+    HUES.forEach(function (h) { c['on-' + h] = blend(t.bg, t[h], TINT); });
+    var code = codeGrounds(c), page = code.concat(c.hover, c.sel);   /* c.pane and c.row lie between c.bg and c.soft */
+    c.fg = readable(t.fg, page);
+    c.muted = readable(t.muted, page);
+    c.link = readable(t.accent, [c.bg, c.hover]);
+    c['sel-fg'] = readable(t.accent, [c.sel, c.hover]);
+    c['mark-fg'] = readable(t.fg, [c.mark]);
+    HUES.forEach(function (h) { c[h] = readable(t[h], code); });
+    /* a comment stands back behind the text: Solarized Light's would be its darkest colour */
+    c.comment = readable(contrast(t.comment, t.bg) > contrast(t.fg, t.bg) ? t.muted : t.comment, code);
+    return c;
+  }
+  function paint(rule, t) {
+    var style = one('style').sheet.cssRules[rule].cssRules[0].style, c = colours(t);
+    style.setProperty('color-scheme', t.tone);
+    for (var name in c) style.setProperty('--rd-' + name, c[name]);
+    return c;
+  }
+  var paper = paint(1, Object.assign({}, OWN.light, { bg: '#ffffff' })), screen;
+  /* A program's output can have colours beyond the terminal's eight, which nbconvert writes on
+     the text itself: they are moved like the theme's, for the screen and for paper. */
+  function ink() {
+    var known = {};
+    function hex(rgb) {
+      return /^rgb\\(/.test(rgb) ? '#' + rgb.match(/\\d+/g).map(function (v) { return (+v).toString(16).padStart(2, '0'); }).join('') : '';
+    }
+    document.querySelectorAll('.output_text pre span[style]').forEach(function (s) {
+      var own = hex(s.style.color), on = hex(s.style.backgroundColor), at = own + '/' + on, k = known[at] = known[at] || {
+        '--rd-ink': readable(own || screen.fg, on ? [on] : codeGrounds(screen)),
+        '--rd-ink-paper': readable(own || paper.fg, codeGrounds(paper)) };
+      s.setAttribute('data-ink', '');
+      for (var name in k) s.style.setProperty(name, k[name]);
+    });
+  }
+  document.addEventListener('DOMContentLoaded', ink);
+
+  /* `sent` is the pair that came last, or null; `switched` the tone of the theme the button
+     was pressed on, whose place `other` then has. */
+  var sent = null, switched = '', system = window.matchMedia('(prefers-color-scheme: dark)');
+  function recall() {
+    try { sent = JSON.parse(read('localStorage', 'rs-reader-colours')); } catch (e) { sent = null; }
+    if (!isPair(sent)) sent = null;
+    switched = read('localStorage', 'rs-reader-switched');
+  }
+  function pair() { return sent || (system.matches ? { theme: OWN.dark, other: OWN.light } : { theme: OWN.light, other: OWN.dark }); }
+  function dress() {
+    var p = pair(), t = switched === p.theme.tone ? p.other : p.theme;
+    root.setAttribute('data-theme', t.tone);
+    screen = paint(0, t);
+    ink();
+  }
+  function switchTheme() {
+    var tone = pair().theme.tone;
+    switched = switched === tone ? '' : tone;
+    write('localStorage', 'rs-reader-switched', switched);
+    dress();
+  }
+  recall();
+  dress();
+  system.addEventListener('change', dress);
+  /* another page of this Reader was sent a theme or switched: one framed in this page, or the one that frames it */
+  window.addEventListener('storage', function (e) {
+    if (e.key === null || e.key === 'rs-reader-colours' || e.key === 'rs-reader-switched') { recall(); dress(); }
+  });
+  window.addEventListener('message', function (e) {
+    if (framed || window.parent === window || e.source !== window.parent) return;
+    var from;
+    try { from = new URL(e.origin); } catch (_) { return; }
+    if (from.protocol !== 'https:' || from.hostname !== window.location.hostname) return;
+    var d = e.data;
+    if (!has(d, ['rs', 'v', 'readerTheme']) || d.rs !== 'webui' || d.v !== 1 || !isPair(d.readerTheme)) return;
+    var text = JSON.stringify(d.readerTheme);
+    if (text === JSON.stringify(sent)) return;      /* sent again at each load: the switch holds */
+    sent = d.readerTheme; switched = '';
+    write('localStorage', 'rs-reader-colours', text); write('localStorage', 'rs-reader-switched', '');
+    dress();
+  });
+
   if (read('localStorage', 'rs-reader-tree') === 'hidden') root.setAttribute('data-tree', 'hidden');
   function setWidth(w) {
     w = Math.min(@TREE_MAX@, Math.max(@TREE_MIN@, w));
@@ -2040,11 +2164,7 @@ _HEAD_JS = """
       dots.setAttribute('aria-expanded', !more.hidden);
     }
     if (by('#rd-theme')) {
-      var dark = root.getAttribute('data-theme') === 'dark'
-        || (!root.hasAttribute('data-theme')
-            && window.matchMedia('(prefers-color-scheme: dark)').matches);
-      root.setAttribute('data-theme', dark ? 'light' : 'dark');
-      write('localStorage', '@THEME@', dark ? 'light' : 'dark');
+      switchTheme();
     } else if ((b = by('#rd-t-tree'))) {
       var hide = root.getAttribute('data-tree') !== 'hidden';
       root.setAttribute('data-tree', hide ? 'hidden' : 'shown');
@@ -2139,7 +2259,7 @@ _HEAD_JS = """
   });
 })();
 """
-for _token, _value in (("@PHONE@", _PHONE_MAX_PX), ("@THEME@", _THEME_KEY),
+for _token, _value in (("@PHONE@", _PHONE_MAX_PX),
                        ("@TREE_MIN@", _TREE_MIN_PX), ("@TREE_MAX@", _TREE_MAX_PX),
                        ("@TREE_STEP@", _TREE_STEP_PX), ("@TOAST@", _TOAST_MS),
                        ("@TYPE@", _TYPE_MS), ("@BUSY@", _BUSY_MS),
