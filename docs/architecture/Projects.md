@@ -65,7 +65,7 @@ A change of either in ⚙ restarts nothing on a running project; a stopped one g
 
 ### The skill collection
 
-RS ships a collection of **skills**, texts an agent loads for one kind of task. The user switches them on per project. A skill's name is its command: `/ootl` in Claude Code, `/skill:ootl` in pi.
+RS ships a collection of **skills**, texts an agent loads for one kind of task. The user switches them on per project, in the browser or on the command line (see [Skills](../user-guide/skills.md)). A skill's name is its command: `/ootl` in Claude Code, `/skill:ootl` in pi.
 
 | Skill | What it does | On in new projects |
 |---|---|---|
@@ -80,7 +80,7 @@ RS removes only what it wrote:
 - **A folder that already has a skill's name** and is not RS's is left alone. Switching the skill on in a running project then fails, with an error that names the folder, and the project keeps the skills it had. At create, Start or Update it is a warning. Rename or remove the folder and switch the skill on again.
 - **A file someone added to a skill's folder** stays when the skill is switched off. RS removes its own files and says that the folder is still there.
 
-The skills that belong to a type or a setting are not in the collection and have no switch: `/rs-mode`, `/rs-test` and `/rs-style` in every inner-Docker project with an agent, `/rs-plan` and `/rs-work` in researcher and lab projects, and `/paper-check` in researcher, companion and lab projects.
+The skills that belong to a type or a setting are not in the collection and cannot be switched off: `/rs-mode`, `/rs-test` and `/rs-style` in every inner-Docker project with an agent, `/rs-plan` and `/rs-work` in researcher and lab projects, and `/paper-check` in researcher, companion and lab projects.
 
 Each container's command search path holds only the RS commands a person types there: `rs-track` in a lab project, `rs-sandbox` where there is inner Docker, `rs-wt`, `rs-land`, `rs-manifest`, `rs-board` and `rs-docs` in a dev project or dev box, `rs-web-restart` where a web app runs, `rs-fetch` and `rs-sync` where fetch was chosen. A plain sandbox has none. RS's own helpers (the network guard, the web-app loop, the port forwarder) live in `/usr/local/lib/rs`.
 
