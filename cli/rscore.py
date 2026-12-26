@@ -2513,6 +2513,143 @@ def harness_style_ids() -> tuple[str, ...]:
     return tuple(s["id"] for s in harness_styles())
 
 
+# The skill collection: the skills RS ships that a project may have switched on.
+# Its own catalog (container/harness/skills.json, read lazily like the others);
+# each skill's files are under skills/<id>/, and the installer lays them into
+# each agent's skills folder under the skill's id.
+#
+# pi's rule for a skill's name (lowercase letters, digits and single hyphens,
+# none at either end, at most this many characters), which a skill's id must
+# meet since it is the name in both agents. MIRRORED by the installer's
+# skill_id_ok.
+HARNESS_SKILL_ID_MAX = 64
+HARNESS_SKILL_ID_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+# The ids a collection skill cannot take, each with what has that folder in an
+# agent's skills directory, then the prefixes RS keeps for skills of its own.
+HARNESS_SKILL_TAKEN_IDS = {
+    "harness": "the working-mode switch",
+    "paper-check": "the paper check",
+    "ok": "OpenKnowledge's feed skill",
+    "ok-ingest": "OpenKnowledge's ingest skill",
+}
+HARNESS_SKILL_TAKEN_PREFIXES = {
+    "rs-": "RS's own skills",
+    "earned-": "the skills a research project's agents earn",
+}
+# One segment of a skill file's path. The installer splits a skill's file list
+# on spaces, so no segment holds one.
+HARNESS_SKILL_FILE_SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _skill_front_matter(text: str) -> dict[str, str]:
+    """The `name`, `description` and `disable-model-invocation` lines of a
+    SKILL.md's front matter (the block between its first line, `---`, and the
+    next one), without surrounding quotes; {} when there is no such block.
+    Values of one line only."""
+    lines = [line.strip() for line in text.split("\n")]
+    if lines[0] != "---" or "---" not in lines[1:]:
+        return {}
+    out: dict[str, str] = {}
+    for line in lines[1:lines.index("---", 1)]:
+        key, _, value = line.partition(":")
+        if key in ("name", "description", "disable-model-invocation"):
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1].strip()
+            out[key] = value
+    return out
+
+
+def harness_skills() -> tuple[list[dict], list[dict]]:
+    """The skill collection from container/harness/skills.json, checked:
+    (groups, skills), each in display order. A group is {id, label}; a skill is
+    {id, group, files, default_types, description, user_only}: its files' paths
+    under skills/<id>/, the project types it is on for by default (as the
+    catalog has them: the names are not checked here), and from its SKILL.md
+    the description and whether only the user can start it
+    (`disable-model-invocation: true`). Raises ValidationError naming the entry
+    and what is wrong (never a host path)."""
+    def bad(why: str) -> ValidationError:
+        return ValidationError(f"RS's skill catalog is broken: {why}")
+    try:
+        raw = (HARNESS_SRC / "skills.json").read_bytes()
+    except OSError as e:
+        raise bad(f"skills.json cannot be read ({e.strerror or type(e).__name__})")
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise bad("skills.json is not valid JSON")
+    groups = data.get("groups") if isinstance(data, dict) else None
+    skills = data.get("skills") if isinstance(data, dict) else None
+    if not isinstance(groups, list) or not isinstance(skills, list):
+        raise bad("skills.json has no list of groups or no list of skills")
+    for g in groups:
+        if not isinstance(g, dict) or not all(
+                isinstance(g.get(k), str) and g[k].strip() for k in ("id", "label")):
+            raise bad(f"group entry {g!r} has no id or no label")
+    group_ids = [g["id"] for g in groups]
+    out: list[dict] = []
+    seen: set[str] = set()
+    for s in skills:
+        if not isinstance(s, dict):
+            raise bad("a skill entry is not an object")
+        sid = s.get("id")
+        if (not isinstance(sid, str) or len(sid) > HARNESS_SKILL_ID_MAX
+                or not HARNESS_SKILL_ID_RE.fullmatch(sid)):
+            raise bad(f"skill id {sid!r} is not lowercase letters, digits and single "
+                      f"hyphens, none at either end, at most {HARNESS_SKILL_ID_MAX} "
+                      f"characters")
+        if sid in HARNESS_SKILL_TAKEN_IDS:
+            raise bad(f"skill id {sid!r} is taken by {HARNESS_SKILL_TAKEN_IDS[sid]}")
+        for prefix, owner in HARNESS_SKILL_TAKEN_PREFIXES.items():
+            if sid.startswith(prefix):
+                raise bad(f"skill id {sid!r} starts with {prefix!r}, which is kept for "
+                          f"{owner}")
+        if sid in seen:
+            raise bad(f"skill {sid!r} is listed twice")
+        seen.add(sid)
+        if s.get("group") not in group_ids:
+            raise bad(f"skill {sid!r}: its group {s.get('group')!r} is not one of the "
+                      f"catalog's groups")
+        files = s.get("files")
+        if not isinstance(files, list) or not files:
+            raise bad(f"skill {sid!r}: files must be a non-empty list of paths")
+        for f in files:
+            if not isinstance(f, str) or not all(
+                    HARNESS_SKILL_FILE_SEGMENT_RE.fullmatch(seg) and seg not in (".", "..")
+                    for seg in f.split("/")):
+                raise bad(f"skill {sid!r}: file {f!r} is not a relative path of letters, "
+                          f"digits, '.', '_' and '-'")
+        if len(set(files)) != len(files):
+            raise bad(f"skill {sid!r} lists a file twice")
+        if "SKILL.md" not in files:
+            raise bad(f"skill {sid!r}: its files lack SKILL.md")
+        for f in files:
+            try:
+                found = (HARNESS_SRC / "skills" / sid / f).is_file()
+            except OSError:
+                found = False
+            if not found:
+                raise bad(f"skill {sid!r}: its file {f!r} does not exist")
+        types = s.get("default_types")
+        if not isinstance(types, list) or not all(isinstance(t, str) for t in types):
+            raise bad(f"skill {sid!r}: default_types must be a list of project types")
+        try:
+            front = _skill_front_matter(
+                (HARNESS_SRC / "skills" / sid / "SKILL.md").read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError):
+            raise bad(f"skill {sid!r}: its SKILL.md is not readable text") from None
+        if front.get("name") != sid:
+            raise bad(f"skill {sid!r}: its SKILL.md's front matter does not have the id "
+                      f"as its name")
+        if not front.get("description"):
+            raise bad(f"skill {sid!r}: its SKILL.md's front matter has no description")
+        out.append({"id": sid, "group": s["group"], "files": list(files),
+                    "default_types": list(types), "description": front["description"],
+                    "user_only": front.get("disable-model-invocation") == "true"})
+    return [{"id": g["id"], "label": g["label"]} for g in groups], out
+
+
 # --- the user's own writing styles (Host → Writing styles) --------------------
 # File work only (no docker call, no network): the broker runs these inline. An
 # edit reaches a project at its next start (_apply_saved_kit), and its boxes
@@ -13495,7 +13632,10 @@ def harness_suite_files() -> dict[str, bytes]:
     tracked, policies/LIST and skill-test/SKILL.md (filled the same way); and
     from the writing styles, each non-default style's styles/<id>.md (a shipped
     one as tracked, one of the user's own from its text), styles/LIST and
-    skill-style/SKILL.md (filled the same way). Raises
+    skill-style/SKILL.md (filled the same way); and from the skill collection,
+    every skill's files as tracked, skills/<id>/<file>, and skills/LIST (a line
+    a skill: its id, then its files), whichever skills a project has on, so
+    that switching one never changes the kit. Raises
     ValidationError for a broken catalog, OSError for a missing tracked file."""
     cat = harness_catalog()
     ids = [m["id"] for m in cat]
@@ -13598,6 +13738,14 @@ def harness_suite_files() -> dict[str, bytes]:
         raise ValidationError("RS's writing-style catalog is broken: the skill template "
                               "has a marker RS does not fill")
     files["skill-style/SKILL.md"] = skill.encode("utf-8")
+    # The skill collection: every skill's files as tracked, and skills/LIST.
+    _groups, collection = harness_skills()
+    for s in collection:
+        for f in s["files"]:
+            rel = f"skills/{s['id']}/{f}"
+            files[rel] = (HARNESS_SRC / rel).read_bytes()
+    files["skills/LIST"] = "".join(
+        f"{' '.join([s['id'], *s['files']])}\n" for s in collection).encode("utf-8")
     # The rs-mode skills of the researcher and lab types: every per-session
     # switch value's passages from the type's instructions, the switches of
     # the type's kind (its manifest's `tracking`).

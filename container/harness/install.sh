@@ -57,6 +57,11 @@
 #       test policy} — the test-policy switch
 #     ~/.claude/skills/rs-style/{SKILL.md,styles/<style>.md for every staged
 #       writing style} — the writing-style switch
+#     ~/.claude/skills/<id>/ — each skill of RS's collection that is on
+#       (RS_HARNESS_SKILLS), with the files skills/LIST gives it. A folder of
+#       that name RS did not write is left alone, and the run fails.
+#       ~/.claude/rs/skills is the record: a line a skill RS installed here, its
+#       id and then its files; without one there is no record
 #     ~/.claude/skills/rs-plan/SKILL.md, ~/.claude/skills/rs-work/SKILL.md —
 #       the session roles of a researcher project (the planning
 #       session, a work session on one package), with the role's model and
@@ -74,7 +79,8 @@
 #       same. The surveyor is the same for both types.
 #   pi (pi in RS_HARNESS_AGENTS), under pi's agent dir:
 #     agents/doer.md, agents/checker.md, skills/harness/{…same…},
-#     skills/rs-test/{…same…}, skills/rs-style/{…same…}; agents/analyst.md
+#     skills/rs-test/{…same…}, skills/rs-style/{…same…}, the collection's
+#     skills/<id>/ as for Claude (its record: rs-skills); agents/analyst.md
 #     only when RS_HARNESS_SUBAGENTS is 1 (pi has no surveyor yet: it has no
 #     web search of its own), with the search service's line under
 #     RS_HARNESS_BLOCK_WEB 1 as for Claude;
@@ -130,7 +136,12 @@
 #     web block, an agent wired to neither search server rs-search.md, each
 #     that one file, by name; beside them only the surveyor, a role file and
 #     rs-role, RS's own deny entries, hooks, handmade-block files and
-#     ask-user above and the subagents' model RS wrote are ever removed.
+#     ask-user above, the subagents' model RS wrote and a collection skill are
+#     ever removed. A skill that is no longer on goes in three steps: the files
+#     its record lists, by name, then the sub-folders those paths name, then the
+#     skill's folder, each folder only when it is empty (a file the kit no
+#     longer has for a skill that stays on goes the same way, with its
+#     sub-folders). No other folder is ever removed.
 #
 # Inputs (environment; each re-checked here against the charset the host
 # validated — a value that fails is dropped with a warning, never used):
@@ -147,6 +158,10 @@
 #   RS_HARNESS_STYLE                  none, or a writing style this staged suite
 #                                     carries (styles/<style>.md, from RS's
 #                                     catalog, styles.json) — else none
+#   RS_HARNESS_SKILLS                 the skills of RS's collection that are on
+#                                     (ids, space separated; each one this
+#                                     staged suite carries, skills/LIST). Unset
+#                                     or empty: none
 #   RS_HARNESS_AGENT_MODEL            the Agent's recorded Claude model (empty:
 #                                     none recorded; UNSET: the caller cannot
 #                                     say, so without a Doer model the subagents'
@@ -346,6 +361,13 @@ claude_effort_ok() {
     return 1
 }
 
+# MIRROR of rscore.HARNESS_SKILL_ID_RE and HARNESS_SKILL_ID_MAX (pi's rule for
+# a skill's name).
+skill_id_ok() {
+    case "$1" in ''|*[!a-z0-9-]*|-*|*-|*--*) return 1 ;; esac
+    [ "${#1}" -le 64 ]
+}
+
 # checked NAME VALUE TEST — VALUE when empty or valid, else "" plus a warning.
 checked() {
     if [ -z "$2" ] || "$3" "$2"; then
@@ -360,7 +382,7 @@ checked() {
 # mode's own rule body, a test policy's and a writing style's, is checked when
 # it is chosen, below.
 for f in rs-role.py handmade-hook.sh agents/doer.md agents/checker.md agents/analyst.md agents/surveyor.md skill/SKILL.md modes/LIST skill-test/SKILL.md policies/LIST \
-        skill-style/SKILL.md styles/LIST \
+        skill-style/SKILL.md styles/LIST skills/LIST \
         skill-research/SKILL.md agents/source-checker.md skill-paper-check/SKILL.md skill-paper-check/SKILL-search.md skill-paper-check/bibpass.py \
         skill-roles/rs-plan.md skill-roles/rs-work.md skill-roles/shortcut.sh \
         agents/analyst-search.md agents/source-checker-search.md rules/search.md rules/search-default.md \
@@ -567,6 +589,104 @@ remove() {
         warn "could not remove $1"
         FAILED=1
     fi
+}
+
+# skill_files FILE ID — the files FILE (skills/LIST or an agent's record: a line
+# a skill, its id and then its files) gives the skill ID; nothing when it does
+# not name it.
+skill_files() {
+    [ ! -f "$1" ] || sed -n "s/^$2 //p" "$1"
+}
+
+# The collection's skills that are on, split the same way as the lists of
+# servers above. One this suite does not carry is reported here, once, and
+# stays in the list: an installed copy of it is not removed.
+SKILLS_ON=
+set -f
+for s in ${RS_HARNESS_SKILLS:-}; do
+    if ! skill_id_ok "$s"; then
+        warn "ignoring a skill name in RS_HARNESS_SKILLS: not a valid name"
+        continue
+    fi
+    SKILLS_ON="$SKILLS_ON $s"
+    if [ -z "$(skill_files "$SRC/skills/LIST" "$s")" ]; then
+        warn "this project's copy of RS does not hold the skill $s, so it was not installed"
+        FAILED=1
+    fi
+done
+set +f
+
+# skill_clear DIR FILE... — remove the named files from a skill's folder, then
+# each sub-folder their paths name, deepest first, when it is empty.
+skill_clear() {
+    SC_DIR=$1
+    shift
+    for f in "$@"; do
+        remove "$SC_DIR/$f"
+    done
+    for f in "$@"; do
+        while [ "${f%/*}" != "$f" ]; do
+            f=${f%/*}
+            rmdir "$SC_DIR/$f" 2>/dev/null
+        done
+    done
+}
+
+# skill_collection DIR RECORD — the collection's skills in an agent's skills
+# folder DIR: those RECORD names that are no longer on are removed, then those
+# that are on are written. The new record is written whole before any skill's
+# files, and a skill's folder is looked at before the record is read, so neither
+# a run that was cut off nor one running beside this one leaves a folder of RS's
+# that the record does not name.
+skill_collection() {
+    set -f
+    CO_RECORD=
+    CO_PUT=
+    if [ -f "$2" ]; then
+        while read -r id files; do
+            case " $SKILLS_ON " in *" $id "*) continue ;; esac
+            skill_clear "$1/$id" $files
+            [ -d "$1/$id" ] || continue
+            rmdir "$1/$id" 2>/dev/null && continue
+            FAILED=1
+            if [ -n "$(ls -A "$1/$id")" ]; then
+                warn "the skill $id is off, but its folder $1/$id holds files RS did not write, so it was left in place"
+            else
+                warn "could not remove $1/$id"
+            fi
+        done < "$2"
+    fi
+    for id in $SKILLS_ON; do
+        if { [ -e "$1/$id" ] || [ -L "$1/$id" ]; } && [ -z "$(skill_files "$2" "$id")" ]; then
+            warn "the skill $id was not installed: RS did not write the folder $1/$id, which has its name. Rename or remove that folder and switch the skill on again"
+            FAILED=1
+            continue
+        fi
+        old=$(skill_files "$2" "$id")
+        files=$(skill_files "$SRC/skills/LIST" "$id")
+        if [ -n "$files" ]; then
+            CO_PUT="$CO_PUT $id"
+            for f in $old; do
+                case " $files " in *" $f "*) ;; *) skill_clear "$1/$id" "$f" ;; esac
+            done
+        else
+            files=$old
+        fi
+        [ -z "$files" ] || CO_RECORD="$CO_RECORD$id $files
+"
+    done
+    if [ -z "$CO_RECORD" ]; then
+        remove "$2"
+    elif ! printf '%s' "$CO_RECORD" | put "$2"; then
+        FAILED=1
+        CO_PUT=
+    fi
+    for id in $CO_PUT; do
+        for f in $(skill_files "$SRC/skills/LIST" "$id"); do
+            put "$1/$id/$f" < "$SRC/skills/$id/$f" || FAILED=1
+        done
+    done
+    set +f
 }
 
 # mode_text FILE — a staged mode's rule body; after it, when the mode uses a
@@ -1018,6 +1138,7 @@ if [ "$HAS_CLAUDE" = 1 ]; then
     skill "$HOME/.claude/skills/harness"
     skill_test "$HOME/.claude/skills/rs-test"
     skill_style "$HOME/.claude/skills/rs-style"
+    skill_collection "$HOME/.claude/skills" "$HOME/.claude/rs/skills"
 fi
 
 if [ "$HAS_PI" = 1 ]; then
@@ -1095,6 +1216,7 @@ if [ "$HAS_PI" = 1 ]; then
     skill "$PI_DIR/skills/harness"
     skill_test "$PI_DIR/skills/rs-test"
     skill_style "$PI_DIR/skills/rs-style"
+    skill_collection "$PI_DIR/skills" "$PI_DIR/rs-skills"
     # The role parts for RS's rules extension, beside it (a folder pi never
     # scans). The extension builds a doer's, checker's or analyst's section
     # from the link when it reads as a non-empty file, so the link is made only

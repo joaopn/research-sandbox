@@ -1,0 +1,11 @@
+{
+  "groups": [
+    {"id": "development", "label": "Development"},
+    {"id": "research", "label": "Research and writing"},
+    {"id": "general", "label": "General"}
+  ],
+  "skills": [
+    {"id": "ootl", "group": "general", "files": ["SKILL.md"],
+     "default_types": ["dev", "dev-local", "lab", "researcher", "companion"]}
+  ]
+}
