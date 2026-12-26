@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Run the project lifecycle tests in a throwaway Docker-in-Docker environment.
 
-    python3 tests/lifecycle/run.py          # one run: build, start RS, run the tests
-    python3 tests/lifecycle/run.py down     # remove the environment and its volumes
+    python3 tests/lifecycle/run.py                 # one run: build, start RS, run the tests
+    python3 tests/lifecycle/run.py --editor        # the same, the projects with the editor
+    python3 tests/lifecycle/run.py --only sandbox  # the tests of one project type
+    python3 tests/lifecycle/run.py down            # remove the environment and its volumes
 
 The tests create, stop, start and update real projects, so they never run
 against a Docker daemon that holds anything else. A run stands up a privileged
@@ -92,6 +94,15 @@ INNER_RS_DATA = "/work/data"
 INNER_RS_CACHE = f"{INNER_HOME}/.research-sandbox"
 INNER_TREE = "/work/research-sandbox"
 INNER_RESULTS = "/work/pytest-results.xml"
+
+# Set in pytest's environment by --editor; test_lifecycle.py reads it.
+EDITOR_ENV = "RS_LIFECYCLE_EDITOR"
+# What --only takes, and the test class of each project type.
+TEST_CLASSES = {
+    "sandbox": "TestSandbox",
+    "sandbox-dind": "TestSandboxDind",
+    "lab": "TestLab",
+}
 
 # How long the inner daemon may take to answer after the container starts.
 # Measured on the development machine (container start to "API listen" in the
@@ -333,7 +344,7 @@ def counts_from_results() -> str | None:
             f"{n['skipped']} skipped ({n['tests']} tests)")
 
 
-def cmd_run() -> int:
+def cmd_run(editor: bool, only: str | None) -> int:
     lock = take_lock()
     t0 = time.monotonic()
     times: list[tuple[str, float]] = []
@@ -352,12 +363,16 @@ def cmd_run() -> int:
         timed("copy tree", copy_tree)
         for title, cmd in (
                 ("research start --rebuild", ("python3", "research.py", "start", "--rebuild")),
-                ("research agent pull", ("python3", "research.py", "agent", "pull")),
                 ("research reader pull", ("python3", "research.py", "reader", "pull"))):
             times.append((title, step(title, *cmd)))
-        print("\n=== pytest tests/lifecycle ===", flush=True)
+        # By node id: `-k TestSandbox` would match TestSandboxDind too.
+        target = "tests/lifecycle"
+        if only:
+            target += f"/test_lifecycle.py::{TEST_CLASSES[only]}"
+        print(f"\n=== pytest {target} ===", flush=True)
         s = time.monotonic()
-        r = in_env("python3", "-m", "pytest", "tests/lifecycle", "-p", "no:cacheprovider",
+        r = in_env("env", *([f"{EDITOR_ENV}=1"] if editor else []),
+                   "python3", "-m", "pytest", target, "-p", "no:cacheprovider",
                    "-rs", f"--junitxml={INNER_RESULTS}",
                    user=INNER_USER, workdir=INNER_TREE, check=False, capture=False)
         times.append(("pytest", time.monotonic() - s))
@@ -399,9 +414,14 @@ def main() -> int:
     ap.add_argument("verb", nargs="?", choices=("run", "down"), default="run",
                     help="run (default): build, start RS and run the tests inside; "
                          "down: remove the environment's container and volumes")
+    ap.add_argument("--editor", action="store_true",
+                    help="create the test projects with the editor (default: without it)")
+    ap.add_argument("--only", choices=tuple(TEST_CLASSES), metavar="TYPE",
+                    help="run the tests of one project type only: "
+                         + ", ".join(TEST_CLASSES))
     args = ap.parse_args()
     try:
-        return cmd_down() if args.verb == "down" else cmd_run()
+        return cmd_down() if args.verb == "down" else cmd_run(args.editor, args.only)
     except EnvError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

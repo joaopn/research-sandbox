@@ -5,7 +5,8 @@ plain container), `sandbox-dind` (a container with its own Docker) and `lab`
 (one agent with its research record). Each type is one test class; its tests
 run in the order written and share one project, created under a name unique to
 the run and destroyed at the end with `research project destroy`, also when a
-test failed.
+test failed. The projects are created without the editor, unless the run was
+started with `run.py --editor`.
 
 The verbs are driven through the CLI as an operator does (`python3 research.py
 project ...`); the web interface's broker calls the same core functions. What
@@ -30,6 +31,7 @@ has passed its start checks) is not tested here: its class stops after start.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import socket
 import subprocess
@@ -84,6 +86,9 @@ TYPES = {
     "sandbox-dind": {"workflow": "sandbox-dind", "create_args": []},
     "lab": {"workflow": "lab", "create_args": []},
 }
+# Added to every type's create: the editor is off unless `run.py --editor` set
+# the variable (its EDITOR_ENV). An update keeps the project's own setting.
+EDITOR_ARGS = [] if os.environ.get("RS_LIFECYCLE_EDITOR") else ["--disable", "code-server"]
 
 
 @dataclass
@@ -285,7 +290,8 @@ class Lifecycle:
     def test_create(self, project):
         p = project
         spec = TYPES[p.type]
-        cli_step(p, "create", p.name, "--workflow", spec["workflow"], *spec["create_args"])
+        cli_step(p, "create", p.name, "--workflow", spec["workflow"], *spec["create_args"],
+                 *EDITOR_ARGS)
         assert_running(p)
         p.image_tag = docker("container", "inspect", "-f", "{{.Config.Image}}",
                              p.container).stdout.strip()

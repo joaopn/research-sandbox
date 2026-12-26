@@ -12,8 +12,21 @@ From the repository root:
 
     python3 tests/lifecycle/run.py
 
-The run ends with pytest's counts and exits with pytest's status. To remove
-the environment and everything it keeps between runs:
+The run ends with pytest's counts and exits with pytest's status. It creates
+one project of each type (`sandbox`, `sandbox-dind`, `lab`), without the
+editor. Two options change that:
+
+- `--editor` creates the projects with the editor. Use it for a change that
+  pertains to the editor: its deploy script, its download, the switch that
+  turns it on and off, its tab.
+- `--only TYPE` runs the tests of one project type: `sandbox`, `sandbox-dind`
+  or `lab`.
+
+A run does not pull the agent download: `research.py start --rebuild` fetches
+it when it is absent and renews it when it is out of date. A change to the
+code that builds the agent download runs `research agent pull` itself.
+
+To remove the environment and everything it keeps between runs:
 
     python3 tests/lifecycle/run.py down
 
@@ -29,9 +42,9 @@ the label `research-sandbox.lifecycle-tests=daemon`.
   --privileged`). The environment's inner daemon runs with `runc`; projects
   inside it run in RS's privileged mode.
 - Network access: the first run pulls `docker:29.5.3-dind` and every base
-  image RS builds from, and each run downloads the Claude Code and reader
-  bundles. Docker Hub limits anonymous pulls; a day of first runs on one
-  address can hit it (`429 Too Many Requests`).
+  image RS builds from and downloads the Claude Code and editor bundles, and
+  each run downloads the reader bundle. Docker Hub limits anonymous pulls; a
+  day of first runs on one address can hit it (`429 Too Many Requests`).
 
 ## What a run does
 
@@ -45,8 +58,8 @@ the label `research-sandbox.lifecycle-tests=daemon`.
    the container, with a `.env` made from `.env.example` whose data folder
    (`RS_DATA`) is inside the container and whose cache folder (`RS_CACHE`) is
    the kept volume.
-5. Runs `research.py start --rebuild`, `research.py agent pull` and
-   `research.py reader pull` there, then `pytest tests/lifecycle` inside.
+5. Runs `research.py start --rebuild` and `research.py reader pull` there, then
+   `pytest tests/lifecycle` inside (one test class of it with `--only`).
 6. Prints how long each step took and pytest's counts, and stops the
    container. It stays, stopped, until the next run or `down`; `docker start
    rs-lifecycle-tests` and `docker exec -it rs-lifecycle-tests sh` give a look
@@ -77,12 +90,12 @@ networks it creates come from `10.220.0.0/16`.
 
 Measured on the development machine (24 cores, Docker 29.5.3):
 
-| Run | Total | `start --rebuild` | `agent pull` | `reader pull` | tests |
-|---|---|---|---|---|---|
-| first run (empty volumes), before the tests | 19 min (1141 s) | 1011 s | 119 s | 8 s | none yet |
-| later run (volumes kept), before the tests | 5.5 min (326 s) | 188 s | 125 s | 9 s | none yet |
-| later run (volumes kept), with the tests | 8.5 min (511 s) | 17 s | 93 s | 12 s | 384 s |
+| Run | Total | `start --rebuild` | `reader pull` | tests |
+|---|---|---|---|---|
+| first run (empty volumes), before the tests; the agent download, then a step of its own, took 119 s of the total | 19 min (1141 s) | 1011 s | 8 s | none yet |
+| later run (volumes kept), with the tests | 4 min (231 s) | 11 s | 8 s | 209 s |
+| later run (volumes kept), `--only sandbox` | 33 s | 10 s | 7 s | 12 s |
 
-In the tests' 6.5 minutes, the create of a project with its own Docker takes
-about 65 s and the `lab` project's update with rebuild 53 s; every other step
-takes 48 s or less.
+In the tests' 3.5 minutes, the create of a project with its own Docker takes
+about 40 s and its update with rebuild about 25 s; every other step takes 22 s
+or less.
