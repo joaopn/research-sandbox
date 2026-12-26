@@ -12137,7 +12137,8 @@ def _rs_rules_source(pins: dict) -> str:
 
 
 # The question picker the rules extension loads from beside itself. It has no
-# version of its own: a change to it moves RS_PI_RULES_VERSION.
+# version of its own: a change to it is found by the fingerprint of RS's files in
+# the pi download (_agent_rs_fingerprint).
 _RS_ASK_SRC = SCRIPT_DIR / "container" / "pi" / "rs-ask.ts"
 
 
@@ -12379,6 +12380,26 @@ def _dist_build_script(inner: str, *made: str) -> str:
             f"cp -a {files} /out/ || {{ {own}; exit 1; }}; {own}")
 
 
+def _agent_rs_files(agent: str, extras: dict[str, str]) -> dict[str, bytes]:
+    """Every file RS writes into `agent`'s download, by its place in it: the
+    agent's config and its `files`, whose content may be a callable of the
+    extra pins (`extras`, by their registry keys). A callable die()s on a source
+    it cannot read or whose version is not the pin's."""
+    spec = _AGENT_INSTALL[agent]
+    rows = [*([spec["config"]] if spec.get("config") else []), *(spec.get("files") or [])]
+    return {f["path"]: (f["content"](extras) if callable(f["content"])
+                        else f["content"]).encode() for f in rows}
+
+
+def _agent_rs_fingerprint(agent: str, contents: dict[str, bytes]) -> str:
+    """The fingerprint of RS's own part of `agent`'s download: the files above
+    and the install recipe, unformatted (its pins are compared on their own). The
+    recipe is in it because it writes RS's launcher for pi, which is not a file
+    of its own; so any change to the recipe counts."""
+    return _rs_files_fingerprint(
+        {**contents, "install recipe": _AGENT_INSTALL[agent]["install"].encode()})
+
+
 def _agent_build_dist(agent: str, version: str) -> None:
     """Build agent@version IN a throwaway rs-minimal-base container and swap the
     captured ~/.local tree into the cache, owned by the operator. Host-side
@@ -12407,12 +12428,11 @@ def _agent_build_dist(agent: str, version: str) -> None:
         if not _AGENT_VERSION_RE.match(val):
             die(f"refusing to build {agent!r} with suspicious {pin}={val!r}")
         extras[key] = val
-    # The post-capture files' content, resolved NOW: a callable that dies (the
+    # RS's own files' content, resolved NOW: a callable that dies (the
     # rules extension's header/pin check) must die before the docker run and
     # before the previous dist is removed — a die after `os.replace` would leave
     # a half-written dist behind a sidecar that still describes the old build.
-    file_contents = [(f["path"], f["content"](extras) if callable(f["content"]) else f["content"], f.get("mode"))
-                     for f in (spec.get("files") or [])]
+    rs_files = _agent_rs_files(agent, extras)
     # The hold on new releases reaches a recipe that runs a package installer
     # (pi's npm installs carry `{npm_hold}`): read once per build, before the
     # docker run; a damaged setting refuses. Other recipes never read it.
@@ -12490,20 +12510,8 @@ def _agent_build_dist(agent: str, version: str) -> None:
         # editor dist's fixed-tree shape. captured is tmp/.local, same fs as dest.
         dest.mkdir(parents=True)
         os.replace(captured, dest / "local")
-        config = spec.get("config")
-        if config:
-            cfg_path = dest / config["path"]
-            cfg_path.parent.mkdir(parents=True, exist_ok=True)
-            cfg_path.write_text(config["content"])
-        # Further canonical files (pi): written post-capture so JSON braces never
-        # meet the `.format`-ed recipe; `content` may be a callable of the
-        # resolved extra pins (the rules extension's header is checked against one).
-        for rel, content, mode in file_contents:
-            fpath = dest / rel
-            fpath.parent.mkdir(parents=True, exist_ok=True)
-            fpath.write_text(content)
-            if mode is not None:
-                os.chmod(fpath, mode)
+        # Written post-capture, so JSON braces never meet the `.format`-ed recipe.
+        _write_rs_files(rs_files, dest)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # ext_version records what this build actually BUNDLED (the local ext_ver the
@@ -12518,6 +12526,7 @@ def _agent_build_dist(agent: str, version: str) -> None:
          # compares them against the effective pins — a hand-moved node/rules
          # pin then reads "stale — re-pull" instead of "matches pin" forever).
          "extra_pins": extras,
+         _RS_FILES_KEY: _agent_rs_fingerprint(agent, rs_files),
          "pulled_at": datetime.datetime.now(datetime.timezone.utc).isoformat()},
         indent=2) + "\n")
     bundled = {spec["version_key"]: version}
@@ -14967,6 +14976,57 @@ def agent_list() -> list[dict]:
     return out
 
 
+# ---- RS's own files inside the downloads -------------------------------------
+# The editor and the reader (the agents' files are in _AGENT_INSTALL).
+# One list per download: (file in container/supervisor, its place in the
+# download). The build copies from it and the comparison with the repo reads it,
+# so the two cannot drift. Every build, an agent's included, records the files'
+# fingerprint in the download's sidecar under _RS_FILES_KEY.
+_EDITOR_RS_FILES = (
+    ("code-server-stub.py", "tools/code-server-stub.py"),
+    ("code-server-deploy.sh", "tools/code-server-deploy.sh"),
+    ("code-server-settings.json", "templates/User/settings.json"),
+    ("code-server-machine-settings.json", "templates/Machine/settings.json"),
+)
+_READER_RS_FILES = (
+    ("reader-server.py", "tools/reader-server.py"),
+    ("reader-deploy.sh", "tools/reader-deploy.sh"),
+)
+_RS_FILES_KEY = "rs_files"
+
+
+def _read_rs_files(files: "Sequence[tuple[str, str]]") -> dict[str, bytes]:
+    """Each file's bytes by its place in the download. Raises OSError."""
+    src = SCRIPT_DIR / "container" / "supervisor"
+    return {place: (src / name).read_bytes() for name, place in files}
+
+
+def _rs_files_fingerprint(contents: dict[str, bytes]) -> str:
+    """One hash over the places and the bytes in them."""
+    parts = [f"{hashlib.sha256(data).hexdigest()}  {place}\n"
+             for place, data in sorted(contents.items())]
+    return hashlib.sha256("".join(parts).encode()).hexdigest()
+
+
+def _read_rs_files_or_die(what: str, files: "Sequence[tuple[str, str]]") -> dict[str, bytes]:
+    try:
+        return _read_rs_files(files)
+    except OSError as e:
+        die(f"the {what} download was not built: RS's own file "
+            f"{os.path.basename(e.filename or '')} could not be read "
+            f"({e.strerror or 'error'})")
+
+
+def _write_rs_files(contents: dict[str, bytes], root: Path) -> None:
+    """Put RS's files into a download being built at `root`; those under
+    tools/ are run in the containers, so they are made executable."""
+    for place, data in contents.items():
+        dst = root / place
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
+        os.chmod(dst, 0o755 if place.startswith("tools/") else 0o644)
+
+
 # ---- editor dist (code-server) — the service twin of the agent dist --------
 
 def _editor_sidecar() -> Path:
@@ -15013,14 +15073,7 @@ def _editor_build_dist(cs_version: str) -> None:
                           _OPEN_VSX_VSIX_URL.format(ns=e["ns"], name=e["name"], ver=ev)))
         ext_versions[f"{e['ns']}.{e['name']}"] = ev
         bundled[e["version_key"]] = ev
-    sup_dir = SCRIPT_DIR / "container" / "supervisor"
-    stub_src = sup_dir / "code-server-stub.py"
-    deploy_src = sup_dir / "code-server-deploy.sh"
-    settings_src = sup_dir / "code-server-settings.json"
-    machine_settings_src = sup_dir / "code-server-machine-settings.json"
-    for p in (stub_src, deploy_src, settings_src, machine_settings_src):
-        if not p.is_file():
-            die(f"editor dist build: missing repo file {p}")
+    rs_files = _read_rs_files_or_die("editor", _EDITOR_RS_FILES)
     paths.editor_dist_dir().parent.mkdir(parents=True, exist_ok=True)
     tmp: Path | None = Path(tempfile.mkdtemp(dir=str(paths.editor_dist_dir().parent)))
     try:
@@ -15063,15 +15116,7 @@ def _editor_build_dist(cs_version: str) -> None:
                 f"{last_err[-_AGENT_ERR_TAIL:] or 'no output'}")
         # Assemble the rest of the tree host-side: the stub + settings are repo
         # files; the .vsix files move out of the build-output ext/ into templates/.
-        (tmp / "tools").mkdir()
-        for src in (stub_src, deploy_src):
-            dst = tmp / "tools" / src.name
-            shutil.copy2(src, dst)
-            os.chmod(dst, 0o755)   # entrypoint runs the stub + sources the deploy
-        (tmp / "templates" / "User").mkdir(parents=True)
-        shutil.copy2(settings_src, tmp / "templates" / "User" / "settings.json")
-        (tmp / "templates" / "Machine").mkdir()
-        shutil.copy2(machine_settings_src, tmp / "templates" / "Machine" / "settings.json")
+        _write_rs_files(rs_files, tmp)
         exts_out = tmp / "templates" / "extensions"
         exts_out.mkdir(parents=True)
         for fn, _ in ext_specs:
@@ -15087,6 +15132,7 @@ def _editor_build_dist(cs_version: str) -> None:
             shutil.rmtree(tmp, ignore_errors=True)
     _editor_sidecar().write_text(json.dumps(
         {"code_server_version": cs_version, "extensions": ext_versions,
+         _RS_FILES_KEY: _rs_files_fingerprint(rs_files),
          "pulled_at": datetime.datetime.now(datetime.timezone.utc).isoformat()},
         indent=2) + "\n")
     _warn_pins_below_base("the editor dist", bundled)
@@ -15372,12 +15418,7 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
         if not _AGENT_VERSION_RE.match(v):
             die(f"refusing to build reader dist with suspicious version {v!r}")
     _require_base_image("the reader download is built")
-    sup_dir = SCRIPT_DIR / "container" / "supervisor"
-    server_src = sup_dir / "reader-server.py"
-    deploy_src = sup_dir / "reader-deploy.sh"
-    for p in (server_src, deploy_src):
-        if not p.is_file():
-            die(f"reader dist build: missing repo file {p}")
+    rs_files = _read_rs_files_or_die("reader", _READER_RS_FILES)
     # The hold on new releases: read once per build, before any side effect;
     # pip then takes only distributions uploaded at least N days ago.
     hold_days = _release_min_age_or_die()
@@ -15426,11 +15467,7 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
             die(f"reader dist build failed after {_AGENT_BUILD_ATTEMPTS} attempts:\n"
                 f"{last_err[-_AGENT_ERR_TAIL:] or 'no output'}")
         py_abi = abi_file.read_text().strip()
-        (tmp / "tools").mkdir()
-        for src in (server_src, deploy_src):
-            dst = tmp / "tools" / src.name
-            shutil.copy2(src, dst)
-            os.chmod(dst, 0o755)   # entrypoint runs the deploy; server is nohup'd by it
+        _write_rs_files(rs_files, tmp)
         if paths.reader_dist_dir().exists():
             shutil.rmtree(paths.reader_dist_dir())
         os.replace(tmp, paths.reader_dist_dir())   # same fs (mkdtemp under the parent)
@@ -15441,6 +15478,7 @@ def _reader_build_dist(nbconvert_ver: str, markdown_ver: str) -> None:
     _reader_sidecar().write_text(json.dumps(
         {"nbconvert_version": nbconvert_ver, "markdown_version": markdown_ver,
          "python": py_abi,
+         _RS_FILES_KEY: _rs_files_fingerprint(rs_files),
          "pulled_at": datetime.datetime.now(datetime.timezone.utc).isoformat()},
         indent=2) + "\n")
     _warn_pins_below_base("the reader dist", {_NBCONVERT_VERSION_KEY: nbconvert_ver,
@@ -15925,24 +15963,46 @@ def rebuild(progress=None) -> None:
         print(f"warning: {e}", file=sys.stderr)
 
 
-def software_status() -> dict:
-    """Read-only status of the host's agent/editor dists, the built image fleet,
-    and the effective version pins — the data behind the webui Host → Software tab.
-    Crash-proof by construction: every filesystem/subprocess touch is guarded and
-    degrades rather than raising, so it never escapes the broker dispatch as an
-    unhandled exception. No writes, no network (the upstream-freshness check is a
-    separate, slower surface — `research images outdated` / a future verb)."""
-    base = _parse_env_pins(VERSIONS_FILE)
-    override = _parse_env_pins(paths.versions_local_file())
-    effective = dict(base)
-    effective.update(override)
+def _is_stale(present: bool, pin: "str | None", matches: bool) -> bool:
+    """Whether a download needs a Pull. An unset pin gives nothing to compare
+    with, so it does not make one stale."""
+    return present and bool(pin) and not matches
 
+
+def _differing(rows: "Iterable[tuple[str, str, str | None, str | None]]") -> list[dict]:
+    """The bundled versions (label, pin key, cached, effective) that differ from
+    their pin, in the shape of the agents' `extra_pins` rows. An unset pin
+    differs from nothing."""
+    return [{"label": label, "pin": pin, "cached": cached, "effective": want}
+            for label, pin, cached, want in rows if want and cached != want]
+
+
+def _differing_rs_files(recorded: object, current: "Callable[[], str]") -> list[dict]:
+    """One such row when RS's own files in a download are not the repo's
+    current ones: `recorded` is the sidecar's fingerprint (none counts as not
+    current), `current` computes the repo's. A failure there cannot confirm
+    them, so it counts as not current too, and the Pull says what is wrong;
+    what a die() prints is dropped, this is only a read."""
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            if recorded == current():
+                return []
+    except (Exception, SystemExit):
+        pass
+    return [{"label": "RS's own files", "pin": "", "cached": "not current",
+             "effective": "current"}]
+
+
+def _downloads_status(effective: dict[str, str]) -> dict:
+    """The host's downloads against the `effective` pins and RS's own files:
+    the rows of Host → Software, and the ONE place that decides whether a
+    download is stale (each row's `stale`). Every filesystem touch is guarded."""
     # Agents: iterate the whole known set (not agent_list, which drops unpulled
     # agents) so "claude: dist absent — run `research agent pull`" is representable.
     agents = []
     for agent in KNOWN_AGENTS:
         present = dist_present(agent)
-        cached_version = pulled_at = cached_ext_version = None
+        cached_version = pulled_at = cached_ext_version = cached_rs_files = None
         cached_extras: dict = {}
         sidecar = _agent_sidecar(agent)
         if present and sidecar.exists():
@@ -15951,6 +16011,7 @@ def software_status() -> dict:
                 cached_version = data.get("version")
                 pulled_at = data.get("pulled_at")
                 cached_ext_version = data.get("ext_version")
+                cached_rs_files = data.get(_RS_FILES_KEY)
                 if isinstance(data.get("extra_pins"), dict):
                     cached_extras = data["extra_pins"]
             except Exception:
@@ -15982,6 +16043,10 @@ def software_status() -> dict:
                        # the short name the sub-row shows (the pin key is its title)
                        "label": key[:-4] if key.endswith("_ver") else key}
                       for key, pin in (_AGENT_INSTALL[agent].get("extra_pins") or {}).items()]
+        # RS's own files, made with the pins the download was BUILT with: a pin
+        # that moved alone shows its own sub-row and not this one too.
+        differs = _differing_rs_files(cached_rs_files, lambda: _agent_rs_fingerprint(
+            agent, _agent_rs_files(agent, cached_extras)))
         agents.append({
             "agent": agent,
             "present": present,
@@ -15992,28 +16057,50 @@ def software_status() -> dict:
             "ext_pin": ext_pin,
             "has_ext": has_ext,
             "extra_pins": extra_rows,
+            "differs": differs,
             "matches_pin": (cached_version is not None and pin is not None
-                            and cached_version == pin and ext_ok and extras_ok),
+                            and cached_version == pin and ext_ok and extras_ok
+                            and not differs),
         })
+        agents[-1]["stale"] = _is_stale(present, pin, agents[-1]["matches_pin"])
 
     ed = editor_show() or {}
     ed_ver = ed.get("code_server_version")
     ed_pin = effective.get(_CODE_SERVER_VERSION_KEY)
+    ed_exts = ed.get("extensions")
+    if not isinstance(ed_exts, dict):
+        ed_exts = {}
+    # What differs beside code-server itself: the panel's sub-rows, and part of
+    # `matches_pin`, so a stale row always says why.
+    ed_differs = _differing(
+        (f"{e['ns']}.{e['name']}", e["version_key"],
+         ed_exts.get(f"{e['ns']}.{e['name']}"), effective.get(e["version_key"]))
+        for e in _EDITOR_EXTENSIONS)
+    ed_differs += _differing_rs_files(
+        ed.get(_RS_FILES_KEY),
+        lambda: _rs_files_fingerprint(_read_rs_files(_EDITOR_RS_FILES)))
     editor = {
         "present": editor_dist_present(),
         "cached_version": ed_ver,
         "pulled_at": ed.get("pulled_at"),
-        "extensions": ed.get("extensions") or {},
+        "extensions": ed_exts,
         "effective_pin": ed_pin,
+        "differs": ed_differs,
         "matches_pin": (ed_ver is not None and ed_pin is not None
-                        and ed_ver == ed_pin),
+                        and ed_ver == ed_pin and not ed_differs),
     }
+    editor["stale"] = _is_stale(editor["present"], ed_pin, editor["matches_pin"])
 
     # Reader dist (STAGE_READER). nbconvert is the primary pin (what `reader refresh`
-    # resolves); markdown rides as a bundled pin. Staleness keys on the nbconvert pin.
+    # resolves); markdown rides as a bundled pin, RS's reader program as a file.
     rd = reader_show() or {}
     rd_ver = rd.get("nbconvert_version")
     rd_pin = effective.get(_NBCONVERT_VERSION_KEY)
+    rd_differs = _differing([("markdown", _MARKDOWN_VERSION_KEY, rd.get("markdown_version"),
+                              effective.get(_MARKDOWN_VERSION_KEY))])
+    rd_differs += _differing_rs_files(
+        rd.get(_RS_FILES_KEY),
+        lambda: _rs_files_fingerprint(_read_rs_files(_READER_RS_FILES)))
     reader = {
         "present": reader_dist_present(),
         "cached_version": rd_ver,
@@ -16021,9 +16108,11 @@ def software_status() -> dict:
         "python": rd.get("python"),
         "pulled_at": rd.get("pulled_at"),
         "effective_pin": rd_pin,
+        "differs": rd_differs,
         "matches_pin": (rd_ver is not None and rd_pin is not None
-                        and rd_ver == rd_pin),
+                        and rd_ver == rd_pin and not rd_differs),
     }
+    reader["stale"] = _is_stale(reader["present"], rd_pin, reader["matches_pin"])
 
     # Node seed (STAGE_NODE_SEED). `matches_pin` is a READ only — node has no
     # refresh lane, so the panel offers Pull (hand-bump + re-seed), never Refresh.
@@ -16039,6 +16128,41 @@ def software_status() -> dict:
         "matches_pin": (nd_ver is not None and nd_pin is not None
                         and nd_ver == nd_pin),
     }
+    node["stale"] = _is_stale(node["present"], nd_pin, node["matches_pin"])
+
+    # App pins (APP_PINS): versions RS's built-in setups install from npm.
+    # Host → Software's card checks npm and moves the pin (the app_refresh
+    # verbs, which rebuild the host download), projects follow at their next
+    # start. The download's version comes from its ONE reader
+    # (app_dist_version) and the sidecar read (app_show); both never raise.
+    apps = []
+    for k, spec in APP_PINS.items():
+        app_ver = app_dist_version(k)
+        app_pin = effective.get(k)
+        apps.append({"key": k, "label": spec["label"], "pkg": spec["pkg"],
+                     "value": app_pin,
+                     "present": app_ver is not None,
+                     "cached_version": app_ver,
+                     "pulled_at": app_show(k).get("pulled_at"),
+                     "matches_pin": (app_ver is not None and app_pin is not None
+                                     and app_ver == app_pin)})
+        apps[-1]["stale"] = _is_stale(app_ver is not None, app_pin, apps[-1]["matches_pin"])
+
+    return {"agents": agents, "editor": editor, "reader": reader, "node": node,
+            "apps": apps}
+
+
+def software_status() -> dict:
+    """Read-only status of the host's agent/editor dists, the built image fleet,
+    and the effective version pins — the data behind the webui Host → Software tab.
+    Crash-proof by construction: every filesystem/subprocess touch is guarded and
+    degrades rather than raising, so it never escapes the broker dispatch as an
+    unhandled exception. No writes, no network (the upstream-freshness check is a
+    separate, slower surface — `research images outdated` / a future verb)."""
+    base = _parse_env_pins(VERSIONS_FILE)
+    override = _parse_env_pins(paths.versions_local_file())
+    effective = dict(base)
+    effective.update(override)
 
     # One `docker info` probe distinguishes "docker unreachable" (whole fleet
     # renders as one honest banner) from "image genuinely absent" (per-row). Guard
@@ -16062,33 +16186,15 @@ def software_status() -> dict:
              "resettable": k in override and _pin_resettable(k, base)}
             for k in effective]
 
-    # App pins (APP_PINS): versions RS's built-in setups install from npm.
-    # Host → Software's card checks npm and moves the pin (the app_refresh
-    # verbs, which rebuild the host download), projects follow at their next
-    # start. The download's version comes from its ONE reader
-    # (app_dist_version) and the sidecar read (app_show); both never raise.
-    apps = []
-    for k, spec in APP_PINS.items():
-        app_ver = app_dist_version(k)
-        app_pin = effective.get(k)
-        apps.append({"key": k, "label": spec["label"], "pkg": spec["pkg"],
-                     "value": app_pin, "override": k in override,
-                     "base": base.get(k),
-                     "present": app_ver is not None,
-                     "cached_version": app_ver,
-                     "pulled_at": app_show(k).get("pulled_at"),
-                     "matches_pin": (app_ver is not None and app_pin is not None
-                                     and app_ver == app_pin)})
+    downloads = _downloads_status(effective)
+    for a in downloads["apps"]:
+        a.update(override=a["key"] in override, base=base.get(a["key"]))
 
     return {
         "docker_ok": docker_ok,
-        "agents": agents,
-        "editor": editor,
-        "reader": reader,
-        "node": node,
+        **downloads,
         "images": images,
         "pins": pins,
-        "apps": apps,
     }
 
 

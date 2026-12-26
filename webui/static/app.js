@@ -5134,10 +5134,10 @@ function renderSoftwareScreen(view, result) {
         el("span", cls ? { class: cls } : {}, [v == null || v === "" ? "—" : String(v)]);
     const distStatus = (d) => {
         if (!d.present) return el("span", { class: "sw-muted" }, ["not pulled"]);
-        if (d.effective_pin == null) return el("span", { class: "sw-muted" }, ["cached"]);
-        return d.matches_pin
-            ? el("span", { class: "sw-ok" }, ["up to date"])
-            : el("span", { class: "sw-warn" }, ["stale — re-pull"]);
+        if (!d.effective_pin) return el("span", { class: "sw-muted" }, ["cached"]);
+        return d.stale
+            ? el("span", { class: "sw-warn" }, ["stale — re-pull"])
+            : el("span", { class: "sw-ok" }, ["up to date"]);
     };
     const pullBtn = (payload, tip) => {
         const b = el("button", { class: "btn-small" }, ["Pull"]);
@@ -5167,6 +5167,21 @@ function renderSoftwareScreen(view, result) {
         el("span", {}, ["Cached"]), el("span", {}, ["Effective pin"]),
         el("span", {}, ["Status"]), el("span", {}, [""]),
     ])];
+    // What a dist bundles beside its main version, one continuation sub-row
+    // each, named by its versions.env key where it has one. These rows are part
+    // of the server's stale decision, so a stale row explains itself.
+    const pushSubRows = (list) => {
+        for (const x of (Array.isArray(list) ? list : [])) {
+            distRows.push(el("div", { class: "sw-row sw-subrow" }, [
+                el("span", { class: "sw-subname", title: x.pin }, ["└ " + (x.label || x.pin)]),
+                el("span", {}, []),
+                cell(x.cached, "sw-mono"),
+                cell(x.effective, "sw-mono"),
+                el("span", {}, []),
+                el("span", {}, []),
+            ]));
+        }
+    };
     for (const a of agents) {
         refreshTargets.push({ name: "agent: " + a.agent, payload: { verb: "agent_refresh", agent: a.agent } });
         distRows.push(el("div", { class: "sw-row", "data-swtarget": swTarget("agent_pull", a.agent) }, [
@@ -5202,19 +5217,9 @@ function renderSoftwareScreen(view, result) {
             ]));
         }
         // Extra pins an agent's dist bundles (pi: the RS rules extension, the
-        // private node) — the same continuation shape, one sub-row per pin, named
-        // by the versions.env key; they participate in matches_pin exactly like
-        // the extension does, so the row explains itself when one moved.
-        for (const x of (Array.isArray(a.extra_pins) ? a.extra_pins : [])) {
-            distRows.push(el("div", { class: "sw-row sw-subrow" }, [
-                el("span", { class: "sw-subname", title: x.pin }, ["└ " + (x.label || x.pin)]),
-                el("span", {}, []),
-                cell(x.cached, "sw-mono"),
-                cell(x.effective, "sw-mono"),
-                el("span", {}, []),
-                el("span", {}, []),
-            ]));
-        }
+        // private node): always shown. RS's own files only when they differ.
+        pushSubRows(a.extra_pins);
+        if (a.stale) pushSubRows(a.differs);
     }
     const nExt = Object.keys(editor.extensions || {}).length;
     refreshTargets.push({ name: "editor: code-server", payload: { verb: "editor_refresh" } });
@@ -5234,6 +5239,8 @@ function renderSoftwareScreen(view, result) {
                 { verb: "editor_refresh" }),
         ]),
     ]));
+    // Only what differs: a bundled extension, or RS's own files.
+    if (editor.stale) pushSubRows(editor.differs);
     // Reader dist (STAGE_READER): nbconvert is the primary/refreshable pin;
     // markdown rides bundled. The cell shows the nbconvert version.
     refreshTargets.push({ name: "reader: nbconvert", payload: { verb: "reader_refresh" } });
@@ -5254,6 +5261,7 @@ function renderSoftwareScreen(view, result) {
                 { verb: "reader_refresh" }),
         ]),
     ]));
+    if (reader.stale) pushSubRows(reader.differs);
     // Node seed (STAGE_NODE_SEED): Pull ONLY — node is a seed, not a managed dist,
     // so there is no Refresh (bump NODE_VERSION in versions.env by hand, then Pull).
     // The npm version rides in the name for parity with the reader's markdown note.
@@ -5283,7 +5291,7 @@ function renderSoftwareScreen(view, result) {
             cell(a.cached_version, "sw-mono"),
             cell(a.value, "sw-mono"),
             el("span", { class: "sw-status" }, [distStatus({
-                present: a.present, effective_pin: a.value || null, matches_pin: a.matches_pin,
+                present: a.present, effective_pin: a.value, stale: a.stale,
             })]),
             el("span", { class: "sw-act" }, [
                 pullBtn(
@@ -24855,8 +24863,8 @@ async function mgmtAgentsUpdateDialog(name, deployed, hasBoxes, local) {
     const versions = rows.filter((r) => deployed.includes(r.agent) && r.present).map((r) =>
         el("li", {}, [
             r.agent + " " + (r.cached_version || "?"),
-            r.matches_pin ? "" : " — the cached copy is stale; press Pull in " +
-                "Host → Software first to get the pinned version",
+            !r.stale ? "" : " — the cached copy is stale; press Pull in " +
+                "Host → Software first to get the current one",
         ]));
     mgmtConfirmThenTail(boxOpView(), {
         title: `Update the agents of ${name}`,
