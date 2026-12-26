@@ -1,5 +1,5 @@
 #!/opt/conda/bin/python
-"""reader-server.py — read-only file reader for a project workspace.
+"""reader-server.py — file reader for a project workspace, which also saves uploads.
 
 Serves a project's workspace to a browser, on a phone or beside other tabs. Every
 page is a frame of a top bar, the workspace's tree and the item itself: a folder as
@@ -18,6 +18,7 @@ markdown file's source), /raw/<path> its bytes,
 tree. /search?q=<text>&in=names|files the results of a search, /names?q=<text> the tree
 narrowed to matching names, /lines/<path>?q=<text> the rest of one file's matching lines.
 Any page's address may carry the search box's `q` and `in`; the page's script reads them.
+A POST to /upload/<folder> saves one file there, or says which names are taken (_upload).
 
 Every workflow gets the same view — the workspace minus a short deny-list — rather
 than a curated per-workflow surface. A curated allowlist of research folder names
@@ -26,9 +27,12 @@ dev project's files are its repo clone and its worktrees, none of which a resear
 allowlist can name, so the whole tab rendered as one empty folder.
 
 Design (settled with the PI):
-- **Read-only by construction.** GET/HEAD only; any write method → 405. There is
-  no write path in the code at all — the workspace bind-mount is the data plane,
-  never mutated. Previews are cached compute, never materialized in the tree.
+- **One way to write: the upload.** A POST to /upload/ saves one new file, with the
+  folders it needs, or replaces a file when the request says the user agreed to it. It
+  cannot delete, rename, move or edit, and it saves nothing under a name the Reader does
+  not show. A file is written beside its place under a name of its own and gets its real
+  name only when it is whole (_save). Every other address takes GET and HEAD alone; any
+  other method → 405. Previews are cached compute, never materialized in the tree.
 - **Rendered previews are cached, invalidated by mtime.** A `stat()` on each
   request IS the freshness check (no inotify watcher, no watch descriptors over
   thousands of worker files) — a changed file re-renders lazily on next read. The
@@ -47,7 +51,9 @@ Design (settled with the PI):
   that lists a folder (_entries), so it finds nothing a folder's page does not show.
 - **Isolation.** Notebook outputs can embed arbitrary HTML/JS; this server runs on
   its own per-project origin port (the webui origin-isolation lane), so embedded
-  scripts are contained to that origin and can't reach the webui/vault origin.
+  scripts are contained to that origin and can't reach the webui/vault origin. Within
+  it they can do what the page can: read what the Reader shows, and upload (accepted by
+  the PI; the user guide says not to open an HTML file or a notebook one does not trust).
 
 nbconvert, markdown and Pygments are imported lazily on the first file that needs
 them, so the idle footprint is a bare stdlib process. Pygments is a dependency of
@@ -56,6 +62,7 @@ nbconvert: it is in the reader dist or, as the conda base already carries it, th
 from __future__ import annotations
 
 import csv
+import errno
 import functools
 import html
 import http.server
@@ -73,6 +80,7 @@ import stat
 import threading
 import time
 import urllib.parse
+import uuid
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -85,7 +93,7 @@ from typing import NamedTuple
 # override exists only for the harness. Mirrors CODE_SERVER_STUB_PORT's shape.
 READER_PORT = int(os.environ.get("READER_PORT", "8445"))
 
-# The project root, bind-mounted read-only in practice (this server never writes).
+# The project root. Only an upload writes in it (_upload_place, _save).
 WORKSPACE = Path(os.environ.get("READER_WORKSPACE", "/workspace")).resolve()
 
 # Rendered-preview cache budget (total bytes across all entries). Rendered
@@ -679,8 +687,19 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-panev iframe { flex: 1; min-width: 0; border: 0; border-radius: 4px; background: #fff; color-scheme: light; }
 
 .rd-toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 60;
-  max-width: 92%; padding: .45rem .9rem; border-radius: 8px; background: var(--rd-fg);
-  color: var(--rd-bg); font-size: 13.5px; overflow-wrap: anywhere; }
+  width: max-content; max-width: 92%; max-height: 60vh; overflow: auto; padding: .45rem .9rem; border-radius: 8px; background: var(--rd-fg);
+  color: var(--rd-bg); font-size: 13.5px; overflow-wrap: anywhere; white-space: pre-line; }
+
+/* Upload: where a drop would go, and the question about names that are taken. */
+.rd-into { outline: 2px solid var(--rd-link); outline-offset: -2px; } :is(.rd-tr, tr).rd-into { background: var(--rd-sel); }
+.rd-ask { width: min(32rem, 92vw); padding: 1.1rem 1.2rem; border: 1px solid var(--rd-rule); border-radius: 10px;
+  background: var(--rd-bg); color: var(--rd-fg); box-shadow: var(--rd-shadow); }
+.rd-ask::backdrop { background: rgba(0,0,0,.45); }
+.rd-ask h2 { margin: 0 0 .6rem; font-size: 16px; overflow-wrap: anywhere; } .rd-ask p { margin: 0 0 1rem; font-size: 14px; }
+.rd-ask ul { margin: 0 0 .8rem; padding: .5rem .8rem; max-height: 40vh; overflow: auto; list-style: none; font-size: 14px;
+  background: var(--rd-soft); border-radius: 6px; overflow-wrap: anywhere; }
+.rd-ask form > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+.rd-ask .rd-btn { padding: .4rem .9rem; font-size: 14px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
 /* ---- wide: the tree beside the page ---- */
@@ -770,7 +789,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   .rd-thead .rd-ib { width: 44px; height: 44px; } .rd-tlist { padding-top: .4rem; }
   .rd-tr { height: 42px; font-size: 15.5px; } .rd-tw { width: 34px; }
   .rd-note { padding: .4rem 1rem; }
-  .rd-fh { min-height: 46px; padding: .2rem .4rem .2rem 1rem; } .rd-fh h1, .rd-fold-h { display: none; }
+  .rd-fh { min-height: 46px; padding: .2rem .4rem .2rem 1rem; } .rd-fh h1 { display: none; }
+  .rd-fold-h .rd-btn { height: 36px; padding: 0 .8rem; }
   .rd-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rd-dots { width: 42px; height: 42px; }
   .rd-pop { right: 4px; top: 42px; } .rd-pop > * { min-height: 44px; padding: 0 1.2rem 0 .8rem; }
@@ -835,12 +855,18 @@ _CSS = _CSS.replace("@ANSI@", "\n".join(
 # origin can still make even a READ throw — in which case a control works for this
 # page and the next page starts from the defaults.
 #
+# @NEVER@ lets a drop leave a hidden folder out without reading what is in it; the server
+# refuses hidden names itself (_upload_place).
+#
 # What is kept, and where: the theme, the tree's width, whether it is hidden and
 # whether long lines wrap are preferences (localStorage). WHICH FOLDERS ARE OPEN and how far the tree is
 # scrolled belong to this visit (sessionStorage): every folder walked through stays
 # open, and each open one is a request at each page load, so a list kept for good
-# would grow for as long as the project lives.
+# would grow for as long as the project lives. What came of an upload is kept there too,
+# for the one page load that shows the new files.
 _THEME_KEY = "rs-reader-theme"
+
+_NAME_ROOT = "workspace"     # what the Reader calls the workspace folder itself
 
 _HEAD_JS = """
 (function () {
@@ -1118,6 +1144,193 @@ _HEAD_JS = """
       function () { toast('This browser did not allow the copy. The path is ' + path, true); });
   }
 
+  /* ---- upload: files and folders dropped on the page, or chosen with the Upload button.
+     A folder here is its address below /tree/, still quoted; data-into is the page's own. ---- */
+  var NEVER = @NEVER@, marked = null, own = false, waiting = 0, queue = Promise.resolve(), told = [];
+  function named(folder) { return '@ROOT@' + (folder && '/' + decodeURIComponent(folder)); }
+  function count(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+  function under(e) { return e.target.closest ? e.target : e.target.parentElement; }   /* some browsers name a text */
+  /* What a drop at this place goes into: [the element to mark, the folder]. */
+  function aim(e) {
+    var row = under(e).closest('.rd-tr, .rd-ft tbody tr'), link = row && one('a', row);
+    if (link && link.pathname === '/') return [row, ''];
+    if (link && link.pathname.indexOf('/tree/') === 0) return [row, link.pathname.slice('/tree/'.length)];
+    return [one('.rd-main'), root.dataset.into];
+  }
+  function mark(to) {
+    if ((to && to[0]) === marked) return;
+    if (marked) marked.classList.remove('rd-into');
+    marked = to && to[0];
+    if (marked) { marked.classList.add('rd-into'); toast('Save in ' + named(to[1]), true); }
+    else one('#rd-toast').hidden = true;
+  }
+  /* Only a drag that carries files, and not one that began on this page (a picture of
+     it, which some browsers offer as a file too). */
+  function carries(e) { return !framed && !own && Array.from(e.dataTransfer.types).indexOf('Files') >= 0; }
+  document.addEventListener('dragstart', function () { own = true; });
+  document.addEventListener('dragend', function () { own = false; });
+  ['dragenter', 'dragover'].forEach(function (kind) {
+    document.addEventListener(kind, function (e) {
+      if (!carries(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      mark(under(e).closest('.rd-panev') ? null : aim(e));
+    });
+  });
+  /* Off when the drag leaves the window or enters a frame, whose document gets the drop
+     itself. The browser's PDF viewer tells nothing of it, so the edge around a pane counts. */
+  document.addEventListener('dragleave', function (e) {
+    if (marked && (!e.relatedTarget || e.relatedTarget.tagName === 'IFRAME')) mark(null);
+  });
+  document.addEventListener('drop', function (e) {
+    if (!carries(e)) return;
+    e.preventDefault();
+    var to = aim(e)[1];
+    mark(null);
+    /* taken now: the browser empties the drop when this handler returns */
+    upload(Array.from(e.dataTransfer.items).filter(function (i) { return i.kind === 'file'; })
+      .map(function (i) { return i.webkitGetAsEntry() || i.getAsFile(); }).filter(Boolean), to);
+  });
+  document.addEventListener('change', function (e) {
+    if (e.target.id !== 'rd-files') return;
+    var files = Array.from(e.target.files);
+    e.target.value = '';                    /* so that the same file can be chosen again */
+    upload(files, root.dataset.into);
+  });
+
+  /* One after the other. When the last one is through and something was saved, the page is
+     loaded again, which shows the new files in the tree and the table; what came of it
+     is told there (rdTold). */
+  function upload(from, to) {
+    waiting++;
+    queue = queue.then(function () { return send(from, to); }).catch(function (e) {
+      return { text: 'The upload stopped: ' + e.message, stay: true };
+    }).then(function (now) {
+      told.push(now);
+      if (--waiting) return;
+      var all = { text: told.map(function (t) { return t.text; }).join('\\n'),
+                  stay: told.some(function (t) { return t.stay; }) };
+      if (told.some(function (t) { return t.saved; })) {
+        write('sessionStorage', 'rs-reader-told', JSON.stringify(all));
+        window.location.reload();
+      } else toast(all.text, all.stay);
+      told = [];
+    });
+  }
+  /* Called by the page right after the line at its bottom. */
+  window.rdTold = function () {
+    try {
+      var last = JSON.parse(read('sessionStorage', 'rs-reader-told'));
+      if (last) toast(String(last.text), last.stay);
+      window.sessionStorage.removeItem('rs-reader-told');
+    } catch (e) { /* junk, or no storage */ }
+  };
+  /* Everything in a dropped file or folder, into drop.items as { name, file }; a folder with
+     nothing to save in it as { name: 'its/name/' }. `item` is an entry of a drop or a File. */
+  async function gather(item, above, drop) {
+    if (item.name[0] === '.' || NEVER.indexOf(item.name) >= 0) { drop.left++; return; }
+    var name = above + item.name;
+    try {
+      if (item.isDirectory) {
+        var reader = item.createReader(), before = drop.items.length, batch;
+        do {                                /* a browser hands over a folder in batches */
+          batch = await new Promise(function (ok, no) { reader.readEntries(ok, no); });
+          for (var i = 0; i < batch.length; i++) await gather(batch[i], name + '/', drop);
+        } while (batch.length);
+        if (drop.items.length === before) drop.items.push({ name: name + '/' });
+      } else {
+        drop.items.push({ name: name, file: item.isFile ? await new Promise(function (ok, no) { item.file(ok, no); }) : item });
+      }
+    } catch (e) { drop.failed.push(name + ': the browser could not read it.'); }
+  }
+  /* One request to the Reader's upload address. `why` says what went wrong; `stop` is set when
+     the next request would end the same way. */
+  function post(to, query, body, moved) {
+    return new Promise(function (done) {
+      var x = new XMLHttpRequest();
+      x.open('POST', '/upload/' + to + query);
+      x.responseType = 'json';
+      x.upload.onprogress = moved;
+      x.onloadend = function () {
+        var said = x.response, ok = x.status === 200 && !!said;
+        done({ said: said, why: ok ? '' : said && said.why || 'the connection to the project broke off. Reload the page and try again.',
+               stop: !ok && !(said && x.status < 500) });
+      };
+      x.send(body);
+    });
+  }
+  /* The one question of an upload. Its answer is 'replace', 'skip' or, for Cancel and for
+     Escape, something else: only the button that says so may replace a file. */
+  function ask(names, to) {
+    var box = one('#rd-ask'), list = one('ul', box);
+    one('h2', box).textContent = count(names.length, 'file') + (names.length === 1 ? ' is' : ' are') + ' already in ' + named(to);
+    list.textContent = '';
+    names.forEach(function (name) { list.appendChild(document.createElement('li')).textContent = name; });
+    one('#rd-toast').hidden = true;
+    return new Promise(function (done) {
+      box.returnValue = '';                 /* an Escape leaves what the last question set */
+      box.addEventListener('close', function () { done(box.returnValue); }, { once: true });
+      box.showModal();
+      one('[value=cancel]', box).focus();
+    });
+  }
+  async function send(from, to) {
+    var drop = { items: [], left: 0, failed: [] }, skipped = 0, files = 0, folders = 0, rest = 0, i, item, r;
+    toast('Reading the files\u2026', true);
+    for (i = 0; i < from.length; i++) await gather(from[i], '', drop);
+    var items = drop.items;
+    if (items.length) {
+      r = await post(to, '', items.map(function (item) { return item.name; }).join('\\0'));
+      if (r.why) return { text: 'Nothing was saved: ' + r.why, stay: true };
+      items = items.filter(function (item, n) {
+        var state = r.said[n];
+        item.there = state === 'exists';
+        if (state === 'hidden') drop.left++;
+        else if (state && !item.there) drop.failed.push(item.name + ': ' + state);
+        return !state || item.there;
+      });
+      var there = items.filter(function (item) { return item.there; });
+      if (there.length) {
+        var answer = await ask(there.map(function (item) { return item.name; }), to);
+        if (answer !== 'replace' && answer !== 'skip') return { text: 'Nothing was uploaded.' };
+        if (answer === 'skip') {
+          skipped = there.length;
+          items = items.filter(function (item) { return !item.there; });
+        }
+      }
+    }
+    for (i = 0; i < items.length; i++) {
+      item = items[i];
+      var part = 'Uploading ' + (i + 1) + ' of ' + items.length + ': ' + item.name, last = '';
+      function progress(e) {
+        var text = part + (e.total ? ', ' + Math.floor(100 * e.loaded / e.total) + '%' : '');
+        if (marked || text === last) return;        /* a drag shows its target there */
+        toast(last = text, true);
+      }
+      progress({});
+      if (item.file) {
+        /* tells a file this computer cannot read from a connection that broke */
+        try { await item.file.slice(0, 1).arrayBuffer(); }
+        catch (e) { drop.failed.push(item.name + ': the browser could not read it.'); continue; }
+      }
+      r = await post(to, '?' + new URLSearchParams(Object.assign({ name: item.name }, item.file && { size: item.file.size },
+        item.there && { replace: 1 })), item.file, progress);
+      if (!r.why) { if (item.file) files++; else folders++; }
+      else drop.failed.push(item.name + ': ' + r.why);
+      if (r.stop) { rest = items.length - i - 1; break; }
+    }
+    var saved = [files && count(files, 'file'), folders && count(folders, 'empty folder')].filter(Boolean).join(' and ');
+    if (saved && to) {                      /* the tree opens down to them */
+      to.split('/').forEach(function (part, n, parts) { open.add(parts.slice(0, n + 1).join('/')); });
+      keepOpen();
+    }
+    return { saved: !!saved, stay: !saved || !!(skipped + drop.left + drop.failed.length), text: [
+      saved ? 'Saved ' + saved + ' in ' + named(to) + '.' : 'Nothing was saved.',
+      skipped && count(skipped, 'file') + ' already there: skipped.',
+      drop.left && count(drop.left, 'name') + ' left out: the Reader never shows such names.'
+    ].concat(drop.failed.length && 'Not saved:', drop.failed, rest && 'Not sent: ' + count(rest, 'more file') + '.').filter(Boolean).join('\\n') };
+  }
+
   /* ---- clicks, keys, the pane's edge ---- */
   document.addEventListener('click', function (e) {
     function by(s) { return e.target.closest(s); }
@@ -1178,6 +1391,8 @@ _HEAD_JS = """
       if (b && b.dataset.p) toggle(b);
     } else if ((b = by('.rd-ft th button'))) {
       sort(b);
+    } else if (by('#rd-upload')) {
+      one('#rd-files').click();
     } else if (by('[data-wraps]')) {
       wrap = root.hasAttribute('data-wrap') ? 'off' : 'on';
       write('localStorage', 'rs-reader-wrap', wrap);
@@ -1233,7 +1448,8 @@ _HEAD_JS = """
 for _token, _value in (("@PHONE@", _PHONE_MAX_PX), ("@THEME@", _THEME_KEY),
                        ("@TREE_MIN@", _TREE_MIN_PX), ("@TREE_MAX@", _TREE_MAX_PX),
                        ("@TREE_STEP@", _TREE_STEP_PX), ("@TOAST@", _TOAST_MS),
-                       ("@TYPE@", _TYPE_MS), ("@BUSY@", _BUSY_MS)):
+                       ("@TYPE@", _TYPE_MS), ("@BUSY@", _BUSY_MS),
+                       ("@NEVER@", json.dumps(sorted(_DENY_DIRS))), ("@ROOT@", _NAME_ROOT)):
     _HEAD_JS = _HEAD_JS.replace(_token, str(_value))
 
 _VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -1266,6 +1482,7 @@ _ICONS = {
            '1.1M11.6 11.6l1.1 1.1M12.7 3.3l-1.1 1.1M4.4 11.6l-1.1 1.1"/>',
     "dots": '<path d="M3.2 8h.01M8 8h.01M12.8 8h.01" stroke-width="2.4"/>',
     "raw": '<path d="M9 2.5h4.5V7M13.2 2.8 7.5 8.5M11.5 9.5v3.8H2.7V4.5h3.8"/>',
+    "up": '<path d="M8 10.3V2.3M4.7 5.3 8 2l3.3 3.3M2.5 13.5h11"/>',
     "down": '<path d="M8 2v8M4.7 7 8 10.3 11.3 7M2.5 13.5h11"/>',
     "copy": '<rect x="5.5" y="5.5" width="8.2" height="8.7" rx="1.2"/>'
             '<path d="M10.5 5.5V2.8a1 1 0 0 0-1-1H3.3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2.2"/>',
@@ -1365,9 +1582,6 @@ def _plural(n: int, word: str, many: str = "") -> str:
     return f"{n:,} {word if n == 1 else many or word + 's'}"
 
 
-_NAME_ROOT = "workspace"     # what the Reader calls the workspace folder itself
-
-
 def _frame(title: str, rel: str | None, main: str, base: str | None = None,
            wraps_bytes: bool = False, back: str = "") -> bytes:
     """Every document this server draws itself: the top bar, the tree and `main`
@@ -1381,7 +1595,10 @@ def _frame(title: str, rel: str | None, main: str, base: str | None = None,
     author's relative links. `wraps_bytes` marks a page around a file the browser
     could have shown alone (see _HEAD_JS). `back` is given by a page of search results:
     the address of `rel`, the page the search was asked from, which is then not the page
-    on screen, so the tree marks nothing."""
+    on screen, so the tree marks nothing.
+
+    data-into is the folder an upload to this page goes to: the one it shows, the shown
+    file's, or the workspace itself where it shows neither."""
     parts = rel.split("/") if rel else []
     names = [_NAME_ROOT] + parts
     hrefs = ["/"] + ["/tree/" + urllib.parse.quote("/".join(parts[:i + 1]))
@@ -1394,9 +1611,11 @@ def _frame(title: str, rel: str | None, main: str, base: str | None = None,
     if len(names) > 1:
         up = f'<a href="{hrefs[-2]}" aria-label="Up to {esc[-2]}">{_icon("chev")}</a>'
         above = f'<small>{" / ".join(esc[:-1])}</small>'
+    into = "" if back or not rel else rel if (WORKSPACE / rel).is_dir() else rel.rpartition("/")[0]
     base_tag = f'<base href="{html.escape(base)}">' if base is not None else ""
     return (
-        f'<!doctype html><html lang="en"{" data-bytes" if wraps_bytes else ""}><head><meta charset="utf-8">'
+        f'<!doctype html><html lang="en" data-into="{urllib.parse.quote(into)}"{" data-bytes" if wraps_bytes else ""}>'
+        '<head><meta charset="utf-8">'
         f'{_VIEWPORT}{base_tag}<link rel="icon" href="data:,"><title>{html.escape(title)}</title>'
         f'<style>{_CSS}</style><script>{_HEAD_JS}</script></head><body>'
         '<header class="rd-top">'
@@ -1430,7 +1649,11 @@ def _frame(title: str, rel: str | None, main: str, base: str | None = None,
         f' aria-label="Width of the file tree" aria-valuemin="{_TREE_MIN_PX}" aria-valuemax="{_TREE_MAX_PX}"'
         ' tabindex="0"></div><script>rdTree()</script>'
         f'<main class="rd-main">{main}</main></div>'
-        '<div class="rd-toast" id="rd-toast" role="status" hidden></div></body></html>').encode("utf-8")
+        '<dialog class="rd-ask" id="rd-ask" aria-labelledby="rd-ask-h"><form method="dialog"><h2 id="rd-ask-h"></h2><ul></ul>'
+        '<p>A replaced file cannot be brought back from the Reader.</p><div><button class="rd-btn" value="replace">Replace</button>'
+        '<button class="rd-btn" value="skip">Skip those</button><button class="rd-btn" value="cancel">Cancel</button>'
+        '</div></form></dialog><div class="rd-toast" id="rd-toast" role="status" hidden></div><script>rdTold()</script>'
+        '</body></html>').encode("utf-8")
 
 
 def _empty(icon: str, head: str, text: str, action: str = "") -> str:
@@ -2067,7 +2290,9 @@ def _folder_page(real: Path, rel: str) -> bytes:
     counts = ", ".join(_plural(n, w) for n, w in ((folders, "folder"), (len(entries) - folders, "file")) if n)
     name = rel.rpartition("/")[2] or _NAME_ROOT
     main = (f'<div class="rd-fh rd-fold-h"><div class="rd-who"><h1>{_icon("dir")}{html.escape(name)}</h1>'
-            f'<span class="rd-meta">{counts or "Nothing here"}</span></div></div><div class="rd-view">')
+            f'<span class="rd-meta">{counts or "Nothing here"}</span></div><div class="rd-acts">'
+            f'<button type="button" class="rd-btn" id="rd-upload">{_icon("up")}Upload</button>'
+            '<input type="file" id="rd-files" multiple hidden></div></div><div class="rd-view">')
     base = None
     if entries:
         heads = "".join(f'<th{attrs}><button type="button">{t}<i></i></button></th>' for t, attrs in (
@@ -2387,6 +2612,115 @@ def _results(asked: str, inside: bool, search: _Search) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Upload: the one way the Reader writes (_Handler._upload is its address).
+# ---------------------------------------------------------------------------
+_NEVER_SHOWN = "the Reader never shows this name, so it does not save it."
+_NOT_WHOLE = "it did not arrive whole."
+_TAKEN = "a file of this name is already there."
+_NO_PERMISSION = "the project has no permission to write in this folder."
+
+
+class _Refused(Exception):
+    """An upload that is not carried out: the answer's status, and why in plain words."""
+    def __init__(self, code: int, why: str) -> None:
+        super().__init__(why)
+        self.code, self.why = code, why
+
+
+def _disk_refused(exc: OSError) -> _Refused:
+    if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        return _Refused(507, "the disk is full.")
+    if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return _Refused(403, _NO_PERMISSION)
+    if exc.errno == errno.ENAMETOOLONG:
+        return _Refused(400, "the name is too long.")
+    return _Refused(500, f"the file could not be written: {exc.strerror or exc}.")
+
+
+def _upload_place(folder: tuple[Path, str], name: str, make: bool = False) -> Path:
+    """Where `name`, a path below `folder` (an answer of _resolve), is saved: a file, or,
+    where the name ends in a slash, a folder. Raises _Refused for a name that cannot be.
+
+    Every folder on the way goes through _resolve, so a link is followed inside the
+    workspace only, and what it leads to is shown. With `make` the missing ones are made;
+    without it nothing is touched, so a refusal leaves nothing behind."""
+    real, rel = folder
+    *folders, last = name.split("/")
+    if any(p in ("", ".", "..") for p in folders) or last in (".", "..") or name == "" or "\0" in name:
+        raise _Refused(400, "a file cannot have this name.")
+    there = real                              # the last folder on the way that exists
+    for part in folders:
+        rel = f"{rel}/{part}" if rel else part
+        if _classify(rel) is None:
+            raise _Refused(403, _NEVER_SHOWN)
+        if make:
+            try:
+                os.mkdir(real / part)
+            except FileExistsError:
+                pass
+        taken, got = os.path.lexists(real / part), _resolve(urllib.parse.quote(rel))
+        if got is None:
+            raise _Refused(403, f"{part} is a link to a place the Reader does not show.")
+        real, rel = got
+        if real.is_dir():
+            there = real
+        elif taken:
+            raise _Refused(409, f"{part} is already there and is not a folder.")
+    if last and _classify(f"{rel}/{last}" if rel else last) is None:
+        raise _Refused(403, _NEVER_SHOWN)
+    if last and (real / last).is_dir():
+        raise _Refused(409, "a folder of this name is already there, and a file cannot replace it.")
+    if (last or there != real) and not os.access(there, os.W_OK | os.X_OK):
+        raise _Refused(403, _NO_PERMISSION)
+    return real / last
+
+
+def _upload_state(folder: tuple[Path, str], name: str) -> str:
+    """What stands in the way of saving `name` in `folder`: "" nothing, "exists" a file
+    the user can agree to replace, "hidden" a name the Reader never shows, else the words
+    that say why it cannot be saved."""
+    try:
+        path = _upload_place(folder, name)
+    except _Refused as exc:
+        return "hidden" if exc.why is _NEVER_SHOWN else exc.why
+    return "exists" if not name.endswith("/") and os.path.lexists(path) else ""
+
+
+def _save(path: Path, size: int, replace: bool, body: Iterator[bytes]) -> None:
+    """Writes `body`, which must be `size` bytes long, as the file `path`. It stands beside
+    its place under a dot name, which the Reader does not show, until it is whole, and is
+    then renamed. Without `replace` the name is claimed first with an empty file, which the
+    kernel refuses where one has appeared meanwhile; a hard link would do it in one step,
+    but not every disk or share has them. A `path` that is a link is replaced itself; what
+    it leads to stays as it is."""
+    part = path.with_name(f".rd-upload-{uuid.uuid4().hex}")
+    f = open(part, "xb")
+    try:
+        with f:
+            arrived = 0
+            for piece in body:
+                arrived += len(piece)
+                if arrived > size:
+                    break
+                f.write(piece)
+        if arrived != size:
+            raise _Refused(400, _NOT_WHOLE)
+        if not replace:
+            try:
+                open(path, "xb").close()
+            except FileExistsError:
+                raise _Refused(409, _TAKEN) from None
+        try:
+            os.replace(part, path)
+        except OSError:
+            if not replace:
+                path.unlink(missing_ok=True)     # the empty file that held the name
+            raise
+    finally:
+        part.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
 # HTTP handler.
 # ---------------------------------------------------------------------------
 _NOT_FOUND = "Nothing to show at this address: there is no such file or folder, or the Reader does not show it."
@@ -2502,14 +2836,87 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._route_tree("")
         self._fail(404, "not found")
 
-    # Any non-GET/HEAD method is refused — structural read-only guarantee.
+    def do_POST(self) -> None:
+        """The upload address; a POST to any other is refused like every other write."""
+        path = urllib.parse.urlparse(self.path).path
+        if not path.startswith("/upload/"):
+            return self._reject_write()
+        body = self._body()
+        try:
+            code, said = 200, self._upload(path.removeprefix("/upload/"), body)
+        except _Refused as exc:
+            code, said = exc.code, {"why": exc.why}
+        except ValueError:                   # a size that is no number, a text that is not UTF-8
+            code, said = 400, {"why": "the Reader does not understand this request."}
+        except OSError as exc:
+            refused = _disk_refused(exc)
+            code, said = refused.code, {"why": refused.why}
+        # A refusal is decided before the body is read, but told after the rest of it has
+        # come and been dropped. A browser reads the answer once it has sent everything, and
+        # a connection closed on bytes nobody read is reset, which loses the answer; the
+        # web interface in between gives up on a body it is still sending, too.
+        try:
+            for _ in body:
+                pass
+            self._send(code, json.dumps(said).encode("utf-8"), "application/json")
+        except (_Refused, OSError):
+            pass                             # the browser is gone: nobody is there to tell
+
+    def _body(self) -> Iterator[bytes]:
+        """The request's body in pieces, never whole in memory. The web interface passes one
+        on without its length, in chunks, which http.server does not decode; a page loaded
+        from here directly states a length; an empty file can come with neither. Raises
+        _Refused when the connection ends before the body does."""
+        def exactly(n: int) -> Iterator[bytes]:
+            while n > 0:
+                piece = self.rfile.read(min(n, shutil.COPY_BUFSIZE))
+                if not piece:
+                    raise _Refused(400, _NOT_WHOLE)
+                n -= len(piece)
+                yield piece
+
+        try:
+            if self.headers.get("Transfer-Encoding", "").lower() != "chunked":
+                yield from exactly(int(self.headers.get("Content-Length", 0)))
+                return
+            while size := int(self.rfile.readline().partition(b";")[0], 16):
+                yield from exactly(size)
+                self.rfile.readline()        # the line break that ends a chunk
+            while self.rfile.readline().strip():
+                pass                         # what may follow the last chunk, up to an empty line
+        except (ValueError, OSError):        # no chunk where one should begin, a broken connection
+            raise _Refused(400, _NOT_WHOLE) from None
+
+    def _upload(self, sub: str, body: Iterator[bytes]) -> dict | list[str]:
+        """The upload address, for the folder `sub`. Without a `name` the body is a list of
+        names, a NUL between them, and the answer says of each what stands in its way
+        (_upload_state). With one, the body is saved as that file: `size` is the number of
+        bytes it must have, `replace` is there when the user agreed to replace the file of
+        that name. A name is a path below the folder; with a slash at its end it is a folder."""
+        folder, query = _resolve(sub), self._query()
+        if folder is None or not folder[0].is_dir():
+            raise _Refused(404, "there is no such folder, or the Reader does not show it.")
+        name = query.get("name")
+        if name is None:
+            return [_upload_state(folder, n) for n in b"".join(body).decode("utf-8").split("\0")]
+        path, replace = _upload_place(folder, name), "replace" in query
+        if name.endswith("/"):
+            _upload_place(folder, name, make=True)
+            return {}
+        size = int(query.get("size", ""))
+        if os.path.lexists(path) and not replace:
+            raise _Refused(409, _TAKEN)
+        _save(_upload_place(folder, name, make=True), size, replace, body)
+        return {}
+
+    # Every other write is refused: the upload address is the only one that takes any.
     def _reject_write(self) -> None:
         self.send_response(405)
         self.send_header("Allow", "GET, HEAD")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_TRACE = _reject_write
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_TRACE = _reject_write
 
     def _route_tree(self, sub: str) -> None:
         got = _resolve(sub)
@@ -2698,6 +3105,9 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 def main() -> None:
+    # What an upload makes is the project's group's to write, as the agent's own files are:
+    # the containers set this umask, but a Reader switched on later is started without it.
+    os.umask(0o002)
     srv = _Server(("0.0.0.0", READER_PORT), _Handler)
     log.info("reader-server listening on 0.0.0.0:%d, workspace=%s",
              READER_PORT, WORKSPACE)

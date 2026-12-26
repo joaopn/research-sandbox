@@ -77,7 +77,7 @@ An open project shows its tabs in the top strip. Each web surface inside a proje
 | Shell (CLI) | byobu in the project container | SSH to the project container |
 | `<box> (CLI)` | A shell in the [box](Boxes.md) | SSH to the project, then into the box |
 | Editor, box editor | code-server | HTTP relay on an origin port |
-| Reader (opt-in) | Read-only viewer of the workspace | HTTP relay on an origin port |
+| Reader (opt-in) | Viewer of the workspace, which also saves files the user uploads | HTTP relay on an origin port |
 | Research (lab projects) | The project's [tracking service](Lab-workflow.md) | HTTP relay on an origin port |
 | App tabs | A web app inside the project, registered or detected | HTTP relay on an origin port |
 | Pass-through tabs | An app that needs raw TCP | Forwarded unchanged; no webui sign-in |

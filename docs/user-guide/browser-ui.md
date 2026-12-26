@@ -91,7 +91,7 @@ The left rail lists your projects, with New Project, Services, Host and Settings
 
 ## The Reader
 
-A project with the Reader on (⚙ → Extensions) has a **Reader** tab, which shows the files of its workspace. It only reads: nothing in the project can be changed from it. Names that start with a dot are never shown, nor are `__pycache__` and `node_modules` folders or links that lead out of the workspace.
+A project with the Reader on (⚙ → Extensions) has a **Reader** tab, which shows the files of its workspace. You can also add files to the project there, by dropping them on the page or with **Upload**; it does not edit, move, rename or delete files. Names that start with a dot are never shown, nor are `__pycache__` and `node_modules` folders or links that lead out of the workspace.
 
 The layout follows the width of the tab, not of the screen:
 
@@ -101,6 +101,18 @@ The layout follows the width of the tab, not of the screen:
 **The tree.** The arrow before a folder opens and closes it in place, and the open folder or file is marked. The folders you opened stay open while you move from page to page in the same browser tab. The button above the tree closes all of them.
 
 **A folder** is a table of its entries with name, kind, size and the date of the last change, folders first; click a column head to sort by it, and again to turn the order round. The size of a folder is the number of entries it shows. On a phone each entry is a row with its size and date below the name. The folder's `README.md` is shown below the entries. Dates are in the project's own time zone, as its terminal shows them.
+
+**Adding files.** Drag files or folders from your computer onto the page to save them in the project. A drop on a folder, in the tree or in the table, goes into that folder. A drop anywhere else goes into the open folder, or into the folder of the open file; on a page of search results or an error page, into the workspace itself. During the drag the target is marked and a line at the bottom names it. **Upload**, above a folder's entries, opens the browser's file chooser and saves the chosen files in the open folder.
+
+- A folder arrives with everything in it, empty folders too.
+- Names the Reader never shows are left out, and the line at the bottom says how many.
+- When names already exist, the Reader lists them and asks once, before anything is sent: **Replace** them, **Skip those** and save the rest, or **Cancel**. A replaced file cannot be brought back from the Reader. A file cannot replace a folder of the same name, nor a folder a file.
+- The line at the bottom shows the current file and how far it is, then what was saved and what was not, and why. The tree and the table then show the new files.
+- An upload stops when you leave or reload the page. The files that are complete stay; no half file is left under a file's name.
+
+The viewer inside the page that shows a PDF, HTML, video or sound file does not save what is dropped on it: drop beside it, or on a folder in the tree.
+
+**Files from others.** An HTML file or a notebook runs its own scripts when it is open in the Reader, and such a script can read, add and replace the project's files there. Do not open one in the Reader when you do not trust where it came from.
 
 **Search.** The box in the top bar looks for a text, whatever its case; on a phone the magnifier opens it. The two buttons in it say where to look:
 
