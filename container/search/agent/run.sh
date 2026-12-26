@@ -4,14 +4,18 @@
 # service lists for this search in RS_SEARCH_MCP_CONFIG (the plain tier's,
 # always, and the browser sidecars that came up), its instructions RS's with
 # only the tiers named in RS_SEARCH_TIERS (space-separated: browser, stealth)
-# kept. In a search through the VPN, every tool server is one exit's, named by
+# kept (and the parts marked `exits` in a search with exits). In a search
+# through the VPN, every tool server is one exit's, named by
 # the exit's position in the search: RS_SEARCH_SERVER_SUFFIX (`_<the first
 # exit's position>`) renames the servers the instructions name to the first
 # exit's, and RS_SEARCH_EXITS_NOTE (the service's text: the exits in order,
-# each with its servers, and how to go from one to the next) follows them.
+# each with its servers, which one this search starts with, and how to go from
+# one to the next) follows them.
 # RS_SEARCH_KEYS_NOTE (the service's text, when the operator stored provider
-# API keys: those providers by name and host, never a key) follows the
-# instructions too. The question arrives in RS_SEARCH_QUESTION; model and
+# API keys: those providers by name and host, never a key, which server asks
+# them, and their limits) follows the instructions too. RS_SEARCH_KEYED holds
+# the same providers' addresses for the tool servers and the hook (tools.py).
+# The question arrives in RS_SEARCH_QUESTION; model and
 # effort (pi: its thinking level) come from the searcher. Both agents get the
 # same instructions and tool servers; their JSON output is the container's
 # log, which the service follows.
@@ -93,7 +97,8 @@ mkdir -p /search/files /search/out
 
 # The instructions with each `<!-- tier: NAME -->` … `<!-- end tier -->`
 # block kept only when NAME is one of this search's tiers (a tier that is off
-# or did not come up is not mentioned to the agent).
+# or did not come up is not mentioned to the agent); `exits` is one of them
+# when the search has exits.
 SUFFIX=${RS_SEARCH_SERVER_SUFFIX:-}
 case "$SUFFIX" in
     '') ;;
@@ -104,7 +109,7 @@ if [ "$SUFFIX" = bad ]; then
     echo "rs-search-agent: the tool servers' exit is not one RS names" >&2
     exit 3
 fi
-INSTRUCTIONS=$(awk -v tiers=" ${RS_SEARCH_TIERS:-} " '
+INSTRUCTIONS=$(awk -v tiers=" ${RS_SEARCH_TIERS:-}${RS_SEARCH_EXITS_NOTE:+ exits} " '
     /^<!-- tier: [a-z]+ -->$/ { skip = index(tiers, " " $3 " ") == 0; next }
     /^<!-- end tier -->$/ { skip = 0; next }
     !skip' "$AGENT_DIR/instructions.md" \

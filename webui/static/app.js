@@ -11818,14 +11818,18 @@ const SEARCH_VPN_HINT =
     + "this machine's. WireGuard only; the keys are never shown again.";
 // Over the exit list: what its order means.
 const SEARCH_VPN_ORDER_HINT =
-    "Every VPN search starts on the first exit and moves down the list when a "
-    + "site blocks it.";
+    "VPN searches take turns: each one starts one exit further down the list than "
+    + "the one before. When a site refuses it, it goes on to the next exit, and after "
+    + "the last one to the first. The web search always uses the first exit, and "
+    + "providers with a stored API key are asked through the first exit that is up.";
 // The exit list when nothing is stored.
 const SEARCH_VPN_NO_EXIT = "no VPN exit is stored";
-// Shown on Exits tried per site's question mark (a mouseover title).
-const SEARCH_EXITS_PER_SITE_HINT =
-    "How many exits a VPN search may try on one site before it gives up on it: "
-    + "the first exit, then the next ones down the list. Normal searches use none.";
+// Shown on Tries per exit on one site's question mark (a mouseover title).
+const SEARCH_TRIES_PER_EXIT_HINT =
+    "How often a VPN search may try one site through each exit before it gives up on "
+    + "the site. A refused page is tried next through another exit, and every exit may "
+    + "be tried. A provider with a stored API key is asked through one exit only, and "
+    + "its limit is respected. Normal searches use no exits.";
 // An exit's tunnel state (its `tunnel`); "checking": no check has finished
 // since its configuration was applied.
 const SEARCH_VPN_TUNNEL_TEXT = {
@@ -12372,7 +12376,7 @@ function searchSavedFields(cur) {
         name: s.name, account: s.account, model: s.model, effort: s.effort,
         tiers: searchTiers(s), contact: (cur && cur.contact) || "",
         recent: cur ? cur.recent : undefined,
-        exits_per_site: cur ? cur.exits_per_site : undefined,
+        tries_per_exit: cur ? cur.tries_per_exit : undefined,
         file_kinds: searchFileKinds(cur),
         sidebar: !!(cur && cur.sidebar === true), vpn: !!(cur && cur.vpn === true),
     };
@@ -12381,7 +12385,7 @@ function searchSavedFields(cur) {
 // Searcher: the one searcher's name, its account and model (accountPicker; `a`
 // is the status read, which has the account's label), the contact address, the
 // browser tiers, the kinds of file handed to agents and (with the VPN version
-// on) the exits tried per site, saved together (the broker replaces
+// on) the tries per exit on one site, saved together (the broker replaces
 // the whole file, so the saved `sidebar` field and VPN box go with them). The
 // same settings serve both MCP servers, search and search-vpn.
 function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
@@ -12447,18 +12451,17 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
             el("span", { class: "mgmt-settings-note" }, [SEARCH_FILE_KINDS_HINT]),
         ]));
     fileKindCell.classList.add("searchsvc-tiers");
-    // Exits tried per site: a VPN search's cap, shown while the VPN version is
-    // on (its saved state: the box saves at once). Hidden, Save sends the saved
+    // Tries per exit on one site: a VPN search's cap, shown while the VPN version
+    // is on (its saved state: the box saves at once). Hidden, Save sends the saved
     // value unchanged. Its default is the service's (the reply's defaults).
     const vpnOn = cur.vpn === true;
-    const savedExits = cur.exits_per_site !== undefined && cur.exits_per_site !== null
-        ? cur.exits_per_site : (cfg.defaults || {}).exits_per_site;
-    const exitsPerSite = el("input", { type: "number", class: "searchsvc-input searchsvc-input-num",
+    const savedTries = cur.tries_per_exit !== undefined && cur.tries_per_exit !== null
+        ? cur.tries_per_exit : (cfg.defaults || {}).tries_per_exit;
+    const triesPerExit = el("input", { type: "number", class: "searchsvc-input searchsvc-input-num",
                                        min: "1", step: "1" });
-    exitsPerSite.value = savedExits !== undefined && savedExits !== null ? String(savedExits) : "";
-    const exitsCell = vpnOn
-        ? searchCell("exits tried per site", exitsPerSite, SEARCH_EXITS_PER_SITE_HINT) : null;
-    if (exitsCell) exitsCell.classList.add("searchsvc-exits-per-site");
+    triesPerExit.value = savedTries !== undefined && savedTries !== null ? String(savedTries) : "";
+    const triesCell = vpnOn
+        ? searchCell("tries per exit on one site", triesPerExit, SEARCH_TRIES_PER_EXIT_HINT) : null;
     // A damaged settings file: the broker's text (the form shows the defaults,
     // and Save replaces the file).
     const errEl = el("span", { class: "mgmt-reviewer-err" }, [cfg.error || ""]);
@@ -12472,12 +12475,12 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
             errEl.textContent = `Recent searches kept is a whole number from 0 to ${maxRecent}.`;
             return;
         }
-        let exits = cur.exits_per_site;
+        let tries = cur.tries_per_exit;
         if (vpnOn) {
-            const rawExits = exitsPerSite.value.trim();
-            exits = /^[0-9]+$/.test(rawExits) ? Number(rawExits) : NaN;
-            if (!Number.isSafeInteger(exits) || exits < 1) {
-                errEl.textContent = "Exits tried per site is a whole number of at least 1.";
+            const rawTries = triesPerExit.value.trim();
+            tries = /^[0-9]+$/.test(rawTries) ? Number(rawTries) : NaN;
+            if (!Number.isSafeInteger(tries) || tries < 1) {
+                errEl.textContent = "Tries per exit on one site is a whole number of at least 1.";
                 return;
             }
         }
@@ -12488,7 +12491,7 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
             name: name.value.trim(), ...picker.value(),
             contact: contact.value.trim(), recent: kept,
             tiers: { browser: tierBoxes.browser.checked, stealth: tierBoxes.stealth.checked },
-            exits_per_site: exits,
+            tries_per_exit: tries,
             file_kinds: Object.fromEntries(
                 SEARCH_FILE_KINDS.map(([key]) => [key, fileKindBoxes[key].checked])),
             // The VPN box saves at once, so the saved value is its state.
@@ -12516,7 +12519,7 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
         searchCell("contact address", contact, SEARCH_CONTACT_HINT),
         tierCell,
         fileKindCell,
-        exitsCell,
+        triesCell,
         save,
         errEl,
     ]));

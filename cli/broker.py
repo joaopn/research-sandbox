@@ -2015,11 +2015,11 @@ SEARCH_KEY_WEBUI_FIELDS = frozenset({"provider", "key"})
 SEARCH_KEY_NAME_WEBUI_FIELDS = frozenset({"provider"})
 # The one searcher (its account, model and effort, held to the reviewer's rule),
 # the contact address, the recent list, the sidebar switch,
-# the VPN version's tick, how many exits a VPN search tries on one site and the
-# kinds of file handed to agents, saved whole.
+# the VPN version's tick, how often a VPN search tries one site through each
+# exit and the kinds of file handed to agents, saved whole.
 SEARCH_SETTINGS_WEBUI_FIELDS = frozenset({"name", "account", "model", "effort",
                                           "contact", "recent", "sidebar",
-                                          "tiers", "vpn", "exits_per_site",
+                                          "tiers", "vpn", "tries_per_exit",
                                           "file_kinds"})
 # One VPN exit: its name, and its configuration as the provider's file as
 # text, OR its fields typed by hand (an object). Both hold the tunnel's

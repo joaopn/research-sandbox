@@ -1853,7 +1853,7 @@ def cmd_search_settings(args: argparse.Namespace) -> None:
                  effort=sr["effort"] if args.effort is None else args.effort,
                  contact=base["contact"] if args.contact is None else args.contact,
                  recent=base["recent"], sidebar=base["sidebar"], tiers=sr["tiers"],
-                 vpn=base["vpn"], exits_per_site=base["exits_per_site"],
+                 vpn=base["vpn"], tries_per_exit=base["tries_per_exit"],
                  file_kinds=file_kinds)
     out = _call(rscore.search_settings_set, req)
     print(json.dumps(out["settings"], indent=2, sort_keys=True))

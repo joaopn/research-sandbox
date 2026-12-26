@@ -27,21 +27,25 @@ Stdlib only (the image's Python). The contact address (RS_SEARCH_CONTACT) goes
 to the APIs that ask for one (OpenAlex and Crossref's polite pools, Unpaywall's
 required email parameter). The operator's provider API keys (RS_SEARCH_PROVIDERS)
 go only to their providers' hosts, over https, and never into anything a tool
-returns or the trace.
+returns or the trace. One server of a search asks those providers, and stops
+asking one that answers that its limit is reached (RS_SEARCH_KEYED, _may_ask).
 """
 
 from __future__ import annotations
 
+import email.utils
 import html.parser
 import http.cookiejar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 import re
 import secrets
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -175,6 +179,11 @@ BLOCK_MARKERS = ("just a moment...", "cf-chl", "attention required! | cloudflare
                  "client challenge", "enable javascript and cookies", "access denied",
                  "request unsuccessful. incapsula")
 BLOCK_STATUSES = (401, 403, 418, 429, 503)
+TOO_MANY_REQUESTS = 429
+
+# The outcome of a call that would have asked a keyed provider and was not sent
+# (service.py NOT_SENT — MIRROR).
+NOT_SENT = "not_sent"
 
 TIER_API = "scholarly-api"
 TIER_WEB = "web-search"
@@ -205,6 +214,10 @@ def trace(tool: str, tier: str, target: str, outcome: str, **extra) -> None:
 
 class Refusal(Exception):
     pass
+
+
+class NotSent(Refusal):
+    """A request to a keyed provider that RS did not send (_may_ask)."""
 
 
 # --- the operator's provider API keys -------------------------------------------------
@@ -263,6 +276,32 @@ PROVIDERS = read_providers(os.environ.get(PROVIDERS_ENV, ""))
 _KEYS = tuple(p["key"] for p in PROVIDERS)
 
 
+def read_keyed(raw: str) -> tuple:
+    """(the server that asks the keyed providers, the providers as {"name",
+    "hosts", "paths"}) from `raw` (KEYED_ENV's value); ("", ()) when no key is
+    stored."""
+    if not raw:
+        return "", ()
+    data = json.loads(raw)
+    return data["server"], tuple(
+        {"name": p["name"], "hosts": frozenset(h.lower() for h in p["hosts"]),
+         "paths": tuple(p["paths"])} for p in data["providers"])
+
+
+# The keyed providers' addresses, which every plain server and the hook
+# (kb_hook.py) get, without a key: {"server", "providers": [{"name", "hosts",
+# "paths"}]} (service.py keyed_addresses — MIRROR). `server` is the one plain
+# server that has the keys and asks these providers: `plain`, or in a VPN
+# search the first exit's; "" when that one did not come up (no server does).
+KEYED_ENV = "RS_SEARCH_KEYED"
+KEYED_SERVER, KEYED = read_keyed(os.environ.get(KEYED_ENV, ""))
+# The keyed providers that answered HTTP 429 in this search: {name: when they
+# may be asked again, in seconds since the epoch, or math.inf for the rest of
+# the search}. The HTTP server runs calls side by side.
+_STOPS: dict = {}
+_STOPS_LOCK = threading.Lock()
+
+
 def _origin(url: str) -> tuple:
     """(scheme, host, port) of an address, the default port filled in."""
     try:
@@ -274,19 +313,79 @@ def _origin(url: str) -> tuple:
     return scheme, (p.hostname or "").lower(), port or {"http": 80, "https": 443}.get(scheme)
 
 
-def _provider_of(url: str) -> dict | None:
-    """The keyed provider whose host `url` is on, over https, and under one of
-    whose paths it is when the provider has paths; else None."""
-    scheme, host, _port = _origin(url)
-    if scheme != "https":
+def _under(url: str, providers: tuple) -> dict | None:
+    """The one of `providers` whose host `url` is on, and under one of whose
+    paths it is when the provider has paths; else None."""
+    host = _origin(url)[1].rstrip(".")
+    if not host:
         return None
-    try:
-        path = urllib.parse.urlsplit(url).path or "/"
-    except ValueError:
-        return None
-    return next((p for p in PROVIDERS if host in p["hosts"]
+    path = urllib.parse.urlsplit(url).path or "/"
+    return next((p for p in providers if host in p["hosts"]
                  and (not p["paths"] or any(path.startswith(x) for x in p["paths"]))),
                 None)
+
+
+def _provider_of(url: str) -> dict | None:
+    """The provider whose key goes to `url`: a keyed one's address (_under),
+    over https; else None."""
+    return _under(url, PROVIDERS) if _origin(url)[0] == "https" else None
+
+
+def keyed_at(url: str) -> dict | None:
+    """The keyed provider whose address `url` is, over https or not, whether
+    this server has its key or not; else None."""
+    return _under(url, KEYED)
+
+
+def _may_ask(url: str) -> None:
+    """Raises NotSent when `url` is a keyed provider's address and this request
+    may not go out: another server asks that provider, the request would go
+    without the key (plain http), or the provider said that its limit is
+    reached."""
+    p = keyed_at(url)
+    if p is None:
+        return
+    name = p["name"]
+    if KEYED_SERVER != SERVER:
+        raise NotSent(f"not sent: {name} is asked with the operator's API key, through one "
+                      "exit only")
+    if _origin(url)[0] != "https":
+        raise NotSent(f"not sent: {name} is asked only over https, with the operator's API "
+                      "key; ask for the https:// address")
+    now = time.time()
+    with _STOPS_LOCK:
+        until = _STOPS.get(name, now)
+    if until > now:
+        when = ("for the rest of this search (it named no time)" if until == math.inf else
+                time.strftime("until %Y-%m-%d %H:%M:%S UTC", time.gmtime(math.ceil(until)))
+                + f" ({math.ceil(until - now)} seconds from now), the time it named")
+        raise NotSent(f"not sent: {name} answered HTTP {TOO_MANY_REQUESTS} (too many "
+                      "requests), so the limit of the operator's API key is reached and RS "
+                      f"does not ask it {when}. There is no other way to ask it: go on with "
+                      "other sources, and name this limit in your report's `tiers`")
+
+
+def _retry_at(value: str | None) -> float:
+    """When a Retry-After header (seconds, or an HTTP date) allows the next
+    request, in seconds since the epoch; math.inf when it names no time."""
+    v = (value or "").strip()
+    try:
+        at = (time.time() + int(v) if re.fullmatch(r"[0-9]+", v)
+              else email.utils.parsedate_to_datetime(v).timestamp())
+        time.gmtime(at)                         # a time that can be written
+    except (ValueError, TypeError, OverflowError, OSError):
+        return math.inf
+    return at
+
+
+def _note_limit(url: str, retry_after: str | None) -> None:
+    """Stop asking the keyed provider that answered `url` with HTTP 429 (of
+    two such answers, the later time holds)."""
+    p = keyed_at(url)
+    if p is not None:
+        at = _retry_at(retry_after)
+        with _STOPS_LOCK:
+            _STOPS[p["name"]] = max(at, _STOPS.get(p["name"], at))
 
 
 def _query_without(query: str, drop) -> str:
@@ -350,7 +449,8 @@ class _KeyedRedirects(urllib.request.HTTPRedirectHandler):
     not key (outside its paths): the redirect is answered as it is (its
     target recorded on the first request as `rs_unfollowed`), so the model
     can fetch the target without the key. A followed redirect gets the key
-    again only when its own address is a keyed provider's."""
+    again only when its own address is a keyed provider's, and is not sent
+    there when that provider may not be asked (_may_ask)."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         root = getattr(req, "rs_root", req)
@@ -359,6 +459,7 @@ class _KeyedRedirects(urllib.request.HTTPRedirectHandler):
                 or _provider_of(newurl) is not _provider_of(req.full_url)):
             root.rs_unfollowed = newurl
             return None
+        _may_ask(newurl)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is None:
             return None
@@ -374,11 +475,13 @@ def http_get(url: str, *, accept: str = "*/*", cap: int = FETCH_MAX_BYTES,
              headers: dict | None = None) -> tuple[int, dict, bytes, str]:
     """(status, headers, body, final url). An HTTP error status is returned,
     not raised (its body is read too: a block page is evidence). A body past
-    `cap` raises Refusal. Network failures raise OSError. A request to a
+    `cap` raises Refusal; a request to a keyed provider that may not be asked
+    raises NotSent (_may_ask). Network failures raise OSError. A request to a
     keyed provider's host carries its key (_keyed); a redirect away from it
     is not followed: its status comes back with its target as the final url.
     No key is in anything returned or raised (the url, the headers, the
     body, an error's text)."""
+    _may_ask(url)
     h = {"User-Agent": USER_AGENT, "Accept": accept}
     h.update(headers or {})
     req = _keyed(urllib.request.Request(url, headers=h))
@@ -391,13 +494,15 @@ def http_get(url: str, *, accept: str = "*/*", cap: int = FETCH_MAX_BYTES,
         if any(k in text for k in _KEYS):
             raise OSError(_scrub(str(e))) from None
         raise
+    status = resp.status if hasattr(resp, "status") and resp.status else resp.code
+    if status == TOO_MANY_REQUESTS:
+        _note_limit(resp.geturl() or url, resp.headers.get("Retry-After"))
     try:
         body = resp.read(cap + 1)
     except Exception:  # noqa: BLE001 — a torn body is an empty one
         body = b""
     if len(body) > cap:
         raise Refusal(f"the answer is larger than {cap} bytes")
-    status = resp.status if hasattr(resp, "status") and resp.status else resp.code
     final = getattr(req, "rs_unfollowed", None) or resp.geturl() or url
     for k in _KEYS:
         body = body.replace(k.encode(), KEY_MASK.encode())
@@ -721,6 +826,39 @@ def unpaywall(args: dict):
 
 # --- web search (SearXNG) ----------------------------------------------------------------
 
+# The engines of RS's SearXNG (service.py SEARXNG_ENGINES — MIRROR), each with
+# the address it asks and its categories (both from the engine's own file in
+# SearXNG). SearXNG asks an engine only when the request names its token, which
+# is the engine's name: one that is missing here is never asked. To add an
+# engine, add it in both places, with the address it really asks: that address
+# decides whether it is a keyed provider's.
+_GENERAL, _SCIENCE = ("general", "web"), ("science", "scientific publications")
+SEARXNG_ENGINES = {
+    "duckduckgo": ("https://html.duckduckgo.com/html/", _GENERAL),
+    "google cse": ("https://www.google.com/cse/cse.js", _GENERAL),
+    "bing": ("https://www.bing.com/search", _GENERAL),
+    "openalex": ("https://api.openalex.org/works", _SCIENCE),
+    "crossref": ("https://api.crossref.org/works", _SCIENCE),
+    "pubmed": ("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi", _SCIENCE)}
+# A keyed provider is asked only with its key, which SearXNG does not have: its
+# engine is left out of every web search.
+ENGINES_LEFT_OUT = tuple(e for e, (address, _c) in SEARXNG_ENGINES.items() if keyed_at(address))
+ENGINES_ASKED = tuple(e for e in SEARXNG_ENGINES if e not in ENGINES_LEFT_OUT)
+LEFT_OUT_NOTE = (f"not asked by the web search: {', '.join(ENGINES_LEFT_OUT)}. An "
+                 "engine whose provider has a stored API key is asked only with that key: "
+                 f"use the scholarly tools (`{tool_name('openalex_search')}` for OpenAlex) or "
+                 f"`{tool_name('fetch_page')}` on the provider's own API address"
+                 if ENGINES_LEFT_OUT else "")
+
+
+def _engines_of(categories: str) -> set:
+    """The engines SearXNG selects for a `categories` value: those of every
+    category it knows there, or of `general` when it knows none."""
+    asked = {c.strip() for c in categories.split(",")}
+    return ({e for e, (_a, cats) in SEARXNG_ENGINES.items() if asked & set(cats)}
+            or {e for e, (_a, cats) in SEARXNG_ENGINES.items() if "general" in cats})
+
+
 def web_search(args: dict):
     q = str(args.get("query") or "").strip()
     if not q:
@@ -729,7 +867,10 @@ def web_search(args: dict):
         trace("web_search", TIER_WEB, q, "unavailable")
         raise Refusal("the web search (SearXNG) is not running in the search service "
                       "for this search; use the scholarly databases and fetch_page")
-    params = {"q": q, "format": "json"}
+    if _engines_of(str(args.get("categories") or "")) <= set(ENGINES_LEFT_OUT):
+        trace("web_search", TIER_WEB, q, NOT_SENT, detail=LEFT_OUT_NOTE)
+        raise Refusal(f"not sent: no engine is left for this search ({LEFT_OUT_NOTE})")
+    params = {"q": q, "format": "json", "tokens": ",".join(ENGINES_ASKED)}
     if args.get("categories"):
         params["categories"] = str(args["categories"])
     if isinstance(args.get("page"), int) and not isinstance(args.get("page"), bool):
@@ -751,7 +892,8 @@ def web_search(args: dict):
                for r in (data.get("results") or [])[:_limit(args.get("limit"))]]
     trace("web_search", TIER_WEB, q, "ok" if results else "empty",
           results=len(results), unresponsive=unresponsive)
-    return {"results": results, "unresponsive_engines": unresponsive}
+    return {"results": results, "unresponsive_engines": unresponsive,
+            **({"note": LEFT_OUT_NOTE} if LEFT_OUT_NOTE else {})}
 
 
 # --- page fetch -------------------------------------------------------------------------
@@ -840,6 +982,8 @@ def fetch_page(args: dict):
     try:
         status, headers, body, final = http_get(
             url, accept="text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8")
+    except NotSent:
+        raise                                   # traced in handle()
     except Refusal:
         trace("fetch_page", TIER_FETCH, url, "too_large")
         raise
@@ -1129,8 +1273,9 @@ TOOLS = {
     "unpaywall": (unpaywall, "Legal open-access copies of one DOI (Unpaywall): the best "
                   "location and its PDF address.", {"doi": _Q}, ["doi"]),
     "web_search": (web_search, "A web search through SearXNG (several engines at once: "
-                   "duckduckgo, google cse, bing, openalex, crossref, pubmed). "
-                   "`categories` e.g. general or science. The answer lists the engines "
+                   f"{', '.join(ENGINES_ASKED)}). "
+                   + (f"{LEFT_OUT_NOTE[:1].upper()}{LEFT_OUT_NOTE[1:]}. " if LEFT_OUT_NOTE else "")
+                   + "`categories` e.g. general or science. The answer lists the engines "
                    "that did not answer and why: report them.",
                    {"query": _Q, "limit": _LIMIT, "categories": _Q,
                     "page": {"type": "integer"}}, ["query"]),
@@ -1221,6 +1366,16 @@ def _schema(props: dict, required: list) -> dict:
     return {"type": "object", "properties": props, "required": required}
 
 
+def _trace_unanswered(tool: str, args: dict, outcome: str, detail: str) -> None:
+    """The trace line of a call that ended without an answer: still a try."""
+    target = next((str(args[k]) for k in ("query", "id", "ids", "doi", "url", "site", "file")
+                   if args.get(k)), "")
+    try:
+        trace(tool, _TIERS.get(tool, "?"), target, outcome, detail=detail)
+    except OSError:
+        pass
+
+
 def handle(msg: dict) -> dict | None:
     rid, method = msg.get("id"), msg.get("method")
     if "id" not in msg:
@@ -1250,19 +1405,20 @@ def handle(msg: dict) -> dict | None:
         try:
             out = TOOLS[name][0](args)
             text, err = json.dumps(out, ensure_ascii=False, indent=1), False
+        except NotSent as e:
+            text, err = str(e), True
+            if KEYED_SERVER != SERVER:
+                text += (f". Call `mcp__{KEYED_SERVER}__{name}` instead; when you have no such "
+                         "tool, that exit did not come up and this search does not ask this "
+                         "provider: go on with other sources")
+            _trace_unanswered(name, args, NOT_SENT, str(e))
         except Refusal as e:
             text, err = str(e), True
         except Exception as e:  # noqa: BLE001 — a tool never kills the server
             # A network failure (or anything unforeseen) is still a try: it
             # goes into the trace like every other outcome.
             text, err = f"the request failed ({type(e).__name__})", True
-            target = next((str(args[k]) for k in ("query", "id", "ids", "doi", "url", "site",
-                                                  "file")
-                           if args.get(k)), "")
-            try:
-                trace(name, _TIERS.get(name, "?"), target, "error", detail=type(e).__name__)
-            except OSError:
-                pass
+            _trace_unanswered(name, args, "error", type(e).__name__)
         return {"jsonrpc": "2.0", "id": rid,
                 "result": {"content": [{"type": "text", "text": text}], "isError": err}}
     return {"jsonrpc": "2.0", "id": rid,

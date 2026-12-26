@@ -20,6 +20,12 @@ learned start for this search's kind):
   - otherwise the call goes ahead, with the site's rules and start added for
     the model (nothing when the site has neither).
 
+A call that opens a keyed provider's address (tools.KEYED: the operator stored
+an API key for it) in a browser is denied every time, with the plain server
+that asks that provider: a browser carries no key, and the limit of the key is
+not gone round. On the plain tier such a call is never moved to a browser by
+the site's start.
+
 Every later call to that site goes ahead with nothing added. The sites
 already given are listed in the search's volume (GIVEN_PATH, in its out
 folder: the agent's own user writes it, and nothing of the search reads it
@@ -45,7 +51,7 @@ import sys
 
 AGENT_DIR = "/opt/rs-search-agent"
 sys.path.insert(0, AGENT_DIR)
-import tools  # noqa: E402  — site_of, KNOWLEDGE_PATH, OUT_DIR (the plain tier's own)
+import tools  # noqa: E402  — site_of, KNOWLEDGE_PATH, OUT_DIR, keyed_at (the plain tier's own)
 
 GIVEN_PATH = os.path.join(tools.OUT_DIR, "kb-given.txt")
 # A tool the hook is called for, as the agent names it: the server (a tier,
@@ -53,6 +59,7 @@ GIVEN_PATH = os.path.join(tools.OUT_DIR, "kb-given.txt")
 # settings' matcher and pi_tool_hooks.ts OPENS_A_PAGE — MIRRORS).
 CALL_RE = re.compile(r"^mcp__(plain|browser|stealth)(?:_([1-9][0-9]*))?__"
                      r"(fetch_page|browser_navigate|browser_tabs)$")
+SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 TIER_RANK = {"plain": 0, "browser": 1, "stealth": 2}
 # The tool that opens a page on each tier.
 OPENER = {"plain": "fetch_page", "browser": "browser_navigate", "stealth": "browser_navigate"}
@@ -120,19 +127,43 @@ def notes_text(site: str, entry: dict) -> str:
     return "\n".join(lines)
 
 
+def _deny(reason: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
+
+
+def keyed_text(provider: dict) -> str:
+    """Why a browser does not open a keyed provider's address, and what does."""
+    name = provider["name"]
+    return (f"This call was not run: {name} is asked only with the operator's API key, which a "
+            "browser does not carry, and a browser is no way round the key's limit. "
+            + (f"Use `mcp__{tools.KEYED_SERVER}__{OPENER['plain']}` for this address."
+               if tools.KEYED_SERVER else
+               "The exit that asks it did not come up, so this search does not ask it: go on "
+               "with other sources."))
+
+
 def decide(call: dict) -> dict | None:
     """The hook's answer for one PreToolUse call (its stdout JSON), or None
     (nothing: the call goes ahead as it is)."""
     m = CALL_RE.match(str(call.get("tool_name") or ""))
     args = call.get("tool_input") if isinstance(call.get("tool_input"), dict) else {}
     url = args.get("url")
-    if m is None or not isinstance(url, str) or not url.strip().lower().startswith(("http://",
-                                                                                    "https://")):
+    if m is None or not isinstance(url, str):
+        return None
+    # A browser takes an address without its scheme as an https one.
+    keyed = tools.keyed_at(url.strip() if SCHEME_RE.match(url.strip())
+                           else "https://" + url.strip())
+    if keyed and m.group(1) != "plain":
+        return _deny(keyed_text(keyed))
+    if not url.strip().lower().startswith(("http://", "https://")):
         return None
     site = tools.site_of(url)
     if site is None or _given(site):
         return None
     entry = _entry(site)
+    if entry is not None and keyed:
+        entry = {"rules": entry["rules"]} if entry.get("rules") else None
     if entry is None:
         return None
     tier, lane = m.group(1), m.group(2)
@@ -145,11 +176,8 @@ def decide(call: dict) -> dict | None:
         n = LANES.get(start.get("exit")) if lane else None
         n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else lane
         server = want + (f"_{n}" if lane else "")
-        return {"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny",
-            "permissionDecisionReason": (text + f"\nThis call was not run: open {site}'s first page "
-                                         f"on {TIER_SHOWN[want]} instead, with "
-                                         f"`mcp__{server}__{OPENER[want]}`.")}}
+        return _deny(text + f"\nThis call was not run: open {site}'s first page on "
+                     f"{TIER_SHOWN[want]} instead, with `mcp__{server}__{OPENER[want]}`.")
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                    "permissionDecisionReason": "what earlier searches learned",
                                    "additionalContext": text}}

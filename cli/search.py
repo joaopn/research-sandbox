@@ -291,13 +291,13 @@ MAX_AT_ONCE = 32
 #     rows nobody scrolls to.
 DEFAULT_RECENT = 20
 RECENT_MAX = 100
-# How many of the VPN's exits a VPN search tries on one site (counted by the
-# page's host name) before it reports the site blocked: the first exit, then
-# the next one for a page the first was refused, and so on. The maintainer's
-# default: one retry through a second exit. It is said to the searcher in its
-# instructions only (prose: nothing counts or refuses in the service), and
-# has no upper bound of its own (it is never more than the exits there are).
-DEFAULT_EXITS_PER_SITE = 2
+# How often a VPN search tries one site (counted by the page's host name)
+# through each of its exits before it reports the site blocked. The exits are
+# there to get past the limits a site keeps per address, so a repeated try goes
+# through another exit; the maintainer's default: one try on each. It is said
+# to the searcher in its instructions only (prose: nothing counts or refuses
+# in the service), and has no upper bound.
+DEFAULT_TRIES_PER_EXIT = 1
 # Unpaywall requires an email address and Crossref's polite pool asks for
 # one. When the operator leaves the contact empty, the requests carry this
 # generic address (a reserved documentation domain: no person behind it).
@@ -495,7 +495,7 @@ def default_settings() -> dict[str, Any]:
                          "model": DEFAULT_MODEL, "effort": DEFAULT_EFFORT,
                          "tiers": default_tiers()},
             "contact": "", "recent": DEFAULT_RECENT, "sidebar": False, "vpn": False,
-            "exits_per_site": DEFAULT_EXITS_PER_SITE,
+            "tries_per_exit": DEFAULT_TRIES_PER_EXIT,
             "file_kinds": default_file_kinds()}
 
 
@@ -541,9 +541,9 @@ def vpn_problem(value: Any) -> str | None:
     return None
 
 
-def exits_per_site_problem(value: Any) -> str | None:
+def tries_per_exit_problem(value: Any) -> str | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        return "the exits tried on one site is a whole number of at least 1"
+        return "the tries per exit on one site is a whole number of at least 1"
     return None
 
 
@@ -613,11 +613,11 @@ def settings_problem(data: Any, choice_problem) -> str | None:
     `choice_problem(account, model, effort)` is the rule of a setting that names
     an account (rscore passes it in: this module imports neither the catalog nor
     the accounts). A record without `recent`, `sidebar`, `vpn`,
-    `exits_per_site` or `file_kinds`, or a searcher without `tiers`, is valid:
+    `tries_per_exit` or `file_kinds`, or a searcher without `tiers`, is valid:
     it was saved before that setting existed (read_settings fills the
     default)."""
     if not isinstance(data, dict) \
-            or set(data) - {"recent", "sidebar", "vpn", "exits_per_site", "file_kinds"} \
+            or set(data) - {"recent", "sidebar", "vpn", "tries_per_exit", "file_kinds"} \
             != {"version", "searcher", "contact"}:
         return "it does not have the expected shape"
     if data["version"] != SETTINGS_VERSION or isinstance(data["version"], bool):
@@ -632,8 +632,8 @@ def settings_problem(data: Any, choice_problem) -> str | None:
                     recent_problem(data["recent"]) if "recent" in data else None,
                     sidebar_problem(data["sidebar"]) if "sidebar" in data else None,
                     vpn_problem(data["vpn"]) if "vpn" in data else None,
-                    exits_per_site_problem(data["exits_per_site"])
-                    if "exits_per_site" in data else None,
+                    tries_per_exit_problem(data["tries_per_exit"])
+                    if "tries_per_exit" in data else None,
                     file_kinds_problem(data["file_kinds"]) if "file_kinds" in data else None):
         if problem:
             return problem
@@ -663,13 +663,16 @@ def read_settings(choice_problem, account_for, path: Path | None = None) -> dict
         raise SearchError(SETTINGS_DAMAGED.format(why="it is not valid JSON")) from None
     if isinstance(data, dict) and "searcher" in data:
         data["searcher"] = _with_account(data["searcher"], account_for)
+        # What an earlier RS saved in place of the tries per exit: how many
+        # exits a search tried on one site. It says nothing about the tries.
+        data.pop("exits_per_site", None)
     problem = settings_problem(data, choice_problem)
     if problem:
         raise SearchError(SETTINGS_DAMAGED.format(why=problem))
     data.setdefault("recent", DEFAULT_RECENT)       # saved before the setting existed
     data.setdefault("sidebar", False)               # likewise
     data.setdefault("vpn", False)                   # likewise
-    data.setdefault("exits_per_site", DEFAULT_EXITS_PER_SITE)     # likewise
+    data.setdefault("tries_per_exit", DEFAULT_TRIES_PER_EXIT)     # likewise
     data.setdefault("file_kinds", default_file_kinds())           # likewise
     data["searcher"].setdefault("tiers", default_tiers())     # likewise
     return data
@@ -677,8 +680,8 @@ def read_settings(choice_problem, account_for, path: Path | None = None) -> dict
 
 def service_settings(data: dict[str, Any], agent: str) -> dict[str, Any]:
     """What the service is handed: the settings with the contact filled, whether
-    the VPN version is on, how many exits a VPN search tries on one site and
-    which kinds of file a search hands over. The searcher goes in the form the
+    the VPN version is on, how often a VPN search tries one site through each exit
+    and which kinds of file a search hands over. The searcher goes in the form the
     service reads: the `agent` (the harness of its account), with `model` and
     `effort` Claude's and `pi_model` and `pi_thinking` pi's, the other agent's
     empty."""
@@ -691,7 +694,7 @@ def service_settings(data: dict[str, Any], agent: str) -> dict[str, Any]:
                          "pi_model": pi_model, "pi_thinking": pi_thinking,
                          "tiers": dict(s["tiers"])},
             "contact": data["contact"] or GENERIC_CONTACT, "recent": data["recent"],
-            "vpn": data["vpn"], "exits_per_site": data["exits_per_site"],
+            "vpn": data["vpn"], "tries_per_exit": data["tries_per_exit"],
             "file_kinds": dict(data["file_kinds"])}
 
 

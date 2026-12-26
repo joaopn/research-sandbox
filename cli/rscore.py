@@ -30814,8 +30814,9 @@ class SearchSettingsRequest:
     tiers: dict
     # The VPN version (the `search-vpn` server) on or off.
     vpn: bool
-    # How many exits a VPN search tries on one site (said to the searcher).
-    exits_per_site: int
+    # How often a VPN search tries one site through each exit (said to the
+    # searcher).
+    tries_per_exit: int
     # {kind: bool} (search.FILE_KINDS): the kinds of file handed to agents, a
     # fresh copy.
     file_kinds: dict
@@ -30824,7 +30825,7 @@ class SearchSettingsRequest:
     def from_kwargs(cls, **kw: Any) -> "SearchSettingsRequest":
         missing = [k for k in ("name", "account", "model", "effort", "contact",
                                "recent", "sidebar", "tiers", "vpn",
-                               "exits_per_site", "file_kinds") if k not in kw]
+                               "tries_per_exit", "file_kinds") if k not in kw]
         if missing:
             raise ValidationError(f"the searcher needs {', '.join(missing)}")
         for problem in (search.searcher_name_problem(kw["name"]),
@@ -30833,7 +30834,7 @@ class SearchSettingsRequest:
                         search.sidebar_problem(kw["sidebar"]),
                         search.tiers_problem(kw["tiers"]),
                         search.vpn_problem(kw["vpn"]),
-                        search.exits_per_site_problem(kw["exits_per_site"]),
+                        search.tries_per_exit_problem(kw["tries_per_exit"]),
                         search.file_kinds_problem(kw["file_kinds"]),
                         _account_choice_problem(kw["account"], kw["model"], kw["effort"])):
             if problem:
@@ -30842,7 +30843,7 @@ class SearchSettingsRequest:
                    effort=kw["effort"], contact=kw["contact"].strip(), recent=kw["recent"],
                    sidebar=kw["sidebar"],
                    tiers={t: kw["tiers"][t] for t in search.TIER_NAMES}, vpn=kw["vpn"],
-                   exits_per_site=kw["exits_per_site"],
+                   tries_per_exit=kw["tries_per_exit"],
                    file_kinds={k: kw["file_kinds"][k] for k in search.FILE_KINDS})
 
 
@@ -30963,7 +30964,7 @@ def search_settings_set(req: SearchSettingsRequest, *, blocking: bool = True,
             "searcher": {"name": req.name, "account": req.account, "model": req.model,
                          "effort": req.effort, "tiers": dict(req.tiers)},
             "contact": req.contact, "recent": req.recent, "sidebar": req.sidebar,
-            "vpn": req.vpn, "exits_per_site": req.exits_per_site,
+            "vpn": req.vpn, "tries_per_exit": req.tries_per_exit,
             "file_kinds": dict(req.file_kinds)}
     try:
         if _search_harness(data) == "pi":
@@ -31016,8 +31017,9 @@ def search_clear(deadline: float | None = None) -> dict:
 # normalized and checked in cli/search.py, stored on the host (0600,
 # paths.search_vpn_file) with each VPN server's name resolved once here, and handed to the
 # running service over stdin; the service hands each exit's configuration to
-# that exit's VPN gateway the same way. The first exit is where every VPN
-# search starts. No reply, log or command line carries a key.
+# that exit's VPN gateway the same way. VPN searches take turns over
+# which exit they start with; the web search and the providers with a stored
+# API key use the first one. No reply, log or command line carries a key.
 
 SEARCH_VPN_ONE_FORM = ("give the exit's configuration either as the configuration file or "
                        "as its fields, not both")

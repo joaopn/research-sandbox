@@ -90,6 +90,7 @@ import copy
 import errno
 import hashlib
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -260,9 +261,12 @@ FINGERPRINT_RE = re.compile(r"^[0-9a-f]{%d}$" % (2 * hashlib.sha256().digest_siz
 # EXIT_LABEL); gateways_present finds it and the sweep removes it by name.
 OLD_EXIT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 VPN_SCRIPTS = "/opt/rs-search-vpn"        # Dockerfile.vpn — MIRROR
-# How many exits a VPN search tries on one site, when the host sent none
-# (search.DEFAULT_EXITS_PER_SITE — MIRROR).
-DEFAULT_EXITS_PER_SITE = 2
+# How often a VPN search tries one site through each exit, when the host sent
+# none (search.DEFAULT_TRIES_PER_EXIT — MIRROR).
+DEFAULT_TRIES_PER_EXIT = 1
+# The VPN searches started since the service did: each one takes the next
+# number, which says which of its exits it starts with (run_search).
+VPN_TURNS = itertools.count()
 # The kinds of file a search may hand over to its asker (the names are
 # search.FILE_KINDS — MIRROR), each as the answers name it. A PDF is known by
 # its first bytes, whatever its name (a page saved as .pdf is not one); the
@@ -845,9 +849,9 @@ def first_line(r: subprocess.CompletedProcess) -> str:
 def read_settings() -> dict | None:
     """The settings the host delivered, or None (not delivered, or unusable:
     the host writes only valid ones). `vpn`: whether the VPN version is
-    ticked (an older host sends none: off); `exits_per_site`: how many exits
-    a VPN search tries on one site (an older host sends none: the default);
-    `file_kinds`: which FILE_KINDS a search hands over (an older host sends
+    ticked (an older host sends none: off); `tries_per_exit`: how often a VPN
+    search tries one site through each exit (an older host sends none: the
+    default); `file_kinds`: which FILE_KINDS a search hands over (an older host sends
     none: the default). The searcher's `agent` (an older host sends none:
     Claude), with `model` and `effort` Claude's and `pi_model` and
     `pi_thinking` pi's."""
@@ -876,9 +880,9 @@ def read_settings() -> dict | None:
             return None
         if not isinstance(data.setdefault("vpn", False), bool):
             return None
-        n = data.get("exits_per_site")
+        n = data.get("tries_per_exit")
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
-            data["exits_per_site"] = DEFAULT_EXITS_PER_SITE  # missing (an older host) or bad
+            data["tries_per_exit"] = DEFAULT_TRIES_PER_EXIT  # missing (an older host) or bad
         k = data.get("file_kinds")
         if not (isinstance(k, dict) and set(k) == set(FILE_KINDS)
                 and all(isinstance(v, bool) for v in k.values())):
@@ -946,21 +950,47 @@ def keyed_providers() -> list | None:
         return None
 
 
-def keys_note(providers: list) -> str:
+def keyed_addresses(providers: list, server: str) -> str:
+    """The keyed providers' names and addresses, never a key, for every plain
+    server and the agent's hook (agent/tools.py KEYED_ENV — MIRROR): `server`
+    is the one plain server that asks them, "" when it did not come up."""
+    return json.dumps({"server": server, "providers": [
+        {"name": name, "hosts": hosts, "paths": paths} for name, hosts, paths, _ in providers]},
+        separators=(",", ":"))
+
+
+def keys_note(providers: list, server: str) -> str:
     """What the searcher is told about the providers with a key (by name and
-    address only, never the key), then each one's own note (its free plan),
-    appended to its instructions by run.sh."""
+    address only, never the key), each one's own note (its free plan), and how
+    their limits are respected, appended to its instructions by run.sh.
+    `server`: as keyed_addresses takes it."""
     def where(hosts, paths):
         return ", ".join(h + x for h in hosts for x in paths) if paths else ", ".join(hosts)
     names = "; ".join(f"{name} ({where(hosts, paths)})" for name, hosts, paths, _ in providers)
     abouts = "".join(f" {name}: {about}" for name, _, _, about in providers if about)
-    return ("Provider API keys: the operator stored an API key for each of these "
-            "providers: " + names + ". Every https request the plain tier's tools make "
+    head = ("Provider API keys: the operator stored an API key for each of these "
+            "providers: " + names + ". ")
+    if not server:
+        return (head + "One exit alone asks them, and it did not come up, so this search does "
+                "not ask them: the tools of every other exit and every browser refuse their "
+                "addresses. Do not look for another way to them. Go on with other sources, and "
+                "say in your report's `tiers` that they were not asked, and why.")
+    return (head + f"Every https request the tools of `{server}` make "
             "to an address under these (the scholarly database tools and the page fetch) "
             "carries the key stored for it (RS adds it; you never see it or send it "
             "yourself), so they get the keyed budget instead of the small one shared by "
-            "every keyless caller; a page opened in a browser carries no key. Prefer "
-            "these providers, through the plain tier, where they serve the question."
+            f"every keyless caller. Prefer these providers, through `{server}`, where they "
+            "serve the question. No other server asks them: "
+            + ("every browser refuses their addresses. " if server == PLAIN_TIER else
+               "the other exits' tools and every browser refuse their addresses. ")
+            + "The web search leaves out the engines of these providers. "
+            + "Their limits are respected, never gone round: when one answers HTTP 429 (too many "
+            "requests), RS does not ask it again until the time it named, or for the rest of "
+            "the search when it named none, and a call until then is refused and says until "
+            "when. Do not try it another way ("
+            + ("" if server == PLAIN_TIER else "another exit, ")
+            + "a browser, an address without the key): go on with other sources. Name that "
+            "provider's limit in your report's `tiers`, without `blocked_by_address`: another address does not lift it."
             + abouts)
 
 
@@ -1226,6 +1256,12 @@ def list_volume_files(root: str, reported: set[str], kinds: set[str]) -> list[di
 # answered reliably; google, google scholar, qwant, brave, arxiv (through
 # SearXNG) and semantic scholar were blocked, suspended or degraded and are
 # not kept. arXiv itself is a tool of the plain tier (its own API).
+# Each engine takes its own name as its access token (searxng_settings), and
+# SearXNG asks one, however a request selects it, only when the request names
+# its token. The web search tool names them, except those whose provider has a
+# stored API key: it knows each engine's address (agent/tools.py
+# SEARXNG_ENGINES — MIRROR). An engine added here is asked by no search until
+# it is added there with its address and its categories.
 SEARXNG_ENGINES = ("duckduckgo", "google cse", "bing", "openalex", "crossref", "pubmed")
 # bing, openalex and crossref are off in SearXNG's defaults.
 SEARXNG_ENABLE = ("bing", "openalex", "crossref")
@@ -1233,12 +1269,15 @@ SEARXNG_PORT = 8080
 
 
 def searxng_settings() -> str:
-    """SearXNG's settings: JSON output on, the engines above only, no rate
-    limiter (it is reached only by this service's own search agents), and a
-    fresh secret at every (re)creation (it signs SearXNG's own cookies and
-    image proxy; it guards nothing of RS)."""
+    """SearXNG's settings: JSON output on, the engines above only, each behind
+    its token (its name: it guards no secret, it lets one request leave an
+    engine out), no rate limiter (it is reached only by this service's own
+    search agents), and a fresh secret at every (re)creation (it signs
+    SearXNG's own cookies and image proxy; it guards nothing of RS)."""
     keep = "\n".join(f"      - {e}" for e in SEARXNG_ENGINES)
-    enable = "\n".join(f"  - name: {e}\n    disabled: false" for e in SEARXNG_ENABLE)
+    engines = "\n".join(f"  - name: {e}\n    tokens: [\"{e}\"]"
+                        + ("\n    disabled: false" if e in SEARXNG_ENABLE else "")
+                        for e in SEARXNG_ENGINES)
     return ("use_default_settings:\n  engines:\n    keep_only:\n" + keep + "\n"
             "server:\n"
             f"  secret_key: \"{secrets.token_hex(32)}\"\n"
@@ -1246,7 +1285,7 @@ def searxng_settings() -> str:
             "  image_proxy: false\n"
             "  public_instance: false\n"
             "search:\n  formats:\n    - html\n    - json\n"
-            "engines:\n" + enable + "\n")
+            "engines:\n" + engines + "\n")
 
 
 _searxng_lock = threading.Lock()
@@ -2496,7 +2535,7 @@ class Searches:
         self._enqueue(sid, "search", project, s["agent"], model, effort, consumer=consumer,
                       question=question, prompt=prompt, conversation=conversation,
                       searcher=s["name"], tiers=dict(s["tiers"]), vpn=vpn,
-                      contact=settings["contact"], exits_per_site=settings["exits_per_site"])
+                      contact=settings["contact"], tries_per_exit=settings["tries_per_exit"])
         log(f"submit {sid} for {project}/{consumer}")
 
     # --- the host's security reviews ---
@@ -3873,7 +3912,8 @@ def site_calls(trace_raw: bytes | None, stream_calls: list[dict], exits) -> list
     exit, target, outcome): the plain tier's page fetches from its trace (an
     `exit` kept only when it names one of the search's `exits`) and the
     browser tiers' calls with an address, from the agent's stream
-    (AgentStream.site_calls, which names its exit itself)."""
+    (AgentStream.site_calls, which names its exit itself). A fetch that was
+    not sent touched no site."""
     calls = []
     for line in (trace_raw or b"").decode("utf-8", "replace").splitlines():
         try:
@@ -3881,7 +3921,8 @@ def site_calls(trace_raw: bytes | None, stream_calls: list[dict], exits) -> list
         except (ValueError, RecursionError):
             continue
         if not (isinstance(ev, dict) and ev.get("tool") == "fetch_page"
-                and _is_num(ev.get("ts")) and isinstance(ev.get("target"), str)):
+                and _is_num(ev.get("ts")) and isinstance(ev.get("target"), str)
+                and ev.get("outcome") != NOT_SENT):
             continue
         calls.append((ev["ts"], PLAIN_TIER, _trace_exit(ev, exits).get("exit"),
                       ev["target"], str(ev.get("outcome", ""))))
@@ -3892,6 +3933,9 @@ def site_calls(trace_raw: bytes | None, stream_calls: list[dict], exits) -> list
     return calls
 
 
+# The trace's outcome of a call to a keyed provider that was not sent
+# (agent/tools.py NOT_SENT — MIRROR).
+NOT_SENT = "not_sent"
 # The HTTP status of "too many requests": a site's refusal that a provider API
 # key lifts when the site is one of cli/search.py PROVIDERS' hosts.
 TOO_MANY_REQUESTS = 429
@@ -4369,9 +4413,11 @@ def start_sidecars(rec: dict, labels: list[str], lanes: list[dict],
     exit, "gateway":
     the exit's gateway's address on it, "dns": the exit's resolvers, "env":
     the plain tier's settings, "web": whether its plain sidecar joins the
-    search's SearXNG network}): each lane also has the plain tier as a sidecar
-    (agent/tools.py over HTTP, the whole search volume at /search, the
-    provider API keys through `keys_env`, run_search's `--env-file`), every
+    search's SearXNG network, "keys": whether its plain sidecar gets the
+    provider API keys}): each lane also has the plain tier as a sidecar
+    (agent/tools.py over HTTP, the whole search volume at /search; on the one
+    lane with "keys" the provider API keys through `keys_env`, run_search's
+    `--env-file`), every
     sidecar of the lane is created on the lane's `--internal` network,
     resolves names through the exit's tunnel, and gets its default route
     through the exit's gateway (route_through_gateway) before anything uses it
@@ -4403,7 +4449,7 @@ def start_sidecars(rec: dict, labels: list[str], lanes: list[dict],
             if tier == PLAIN_TIER:
                 mount = ["-v", f"{SEARCH_PREFIX}{sid}:{AGENT_VOLUME_MOUNT}",
                          *(a for k, v in lane["env"].items() for a in ("-e", f"{k}={v}")),
-                         *keys_env,
+                         *(keys_env if lane["keys"] else []),
                          "--entrypoint", PLAIN_SIDECAR_CMD[0], image, *PLAIN_SIDECAR_CMD[1:]]
             else:
                 mount = ["--mount", f"type=volume,src={SEARCH_PREFIX}{sid},"
@@ -4503,19 +4549,28 @@ def exit_text(name: str) -> str:
     return json.dumps(name, ensure_ascii=False).replace("`", "\\u0060")
 
 
-def exits_instructions(ran: list[dict], left_out: list[tuple[str, str]], per_site: int,
-                       web: bool) -> str:
+def exits_instructions(ran: list[dict], left_out: list[tuple[str, str]], tries: int,
+                       start: int, web: bool, keyed: bool) -> str:
     """The part of a VPN search agent's instructions about its exits (the
     agent's run.sh appends it to RS's instructions, whose tool names it has
     renamed for the first exit): the exits it has, in order, each with its
     tool servers (named by its position in this search); the ones left out and
-    why; and how to use them: every site starts on the first exit, a page
-    refused by the search's address is tried again through the next exit, at
-    most `per_site` exits per site (by the page's host name), and every source
-    names its exit (by its name, each written by exit_text). `ran`: [{"exit",
-    "n", "servers"}] in order; `web`: the first exit's plain server has the web
-    search."""
+    why; and how to use them: every site starts on the exit this search starts
+    with, a page refused by the search's address or by a rate limit is tried
+    next through the next exit, at most `tries` times per exit on one site (by
+    the page's host name), and every source names its exit (by its name, each
+    written by exit_text). `ran`: [{"exit", "n", "servers"}] in order;
+    `start`: which of them this search starts with (searches take turns, so
+    that one exit does not meet every site first); `web`: the first exit's
+    plain server has the web search; `keyed`: the operator stored a provider
+    API key (keys_note, which follows, says how those providers are asked)."""
     first, first_n = exit_text(ran[0]["exit"]), ran[0]["n"]
+    plain1 = server_name(PLAIN_TIER, first_n)
+    order = ran[start:] + ran[:start]
+    begin, begin_plain = exit_text(order[0]["exit"]), server_name(PLAIN_TIER, order[0]["n"])
+    browsers = [t for t in TIER_NAMES
+                if any(server_name(t, r["n"]) in r["servers"] for r in ran)]
+    shown = {"browser": "the browser", "stealth": "the stealth browser"}
     lines = ["## The exits", "",
              "This search reaches every site through a VPN, from one of its exits, never "
              "from the address of the computer it runs on. Each exit has its own tool "
@@ -4531,41 +4586,57 @@ def exits_instructions(ran: list[dict], left_out: list[tuple[str, str]], per_sit
     if left_out:
         lines += ["", "Left out of this search: "
                   + "; ".join(f"{exit_text(n)} ({why})" for n, why in left_out) + "."]
-    signs = ("refused because of where the request comes from (the signs under Your "
-             "report: a page or an error that names your address or your network, \"not "
-             "available in your region\", a block that names the address)")
-    if per_site == 1:
-        how = [f"- Try at most one exit on a site: a page {signs} on the first exit is not "
-               "tried again through another exit; report it as blocked."]
-    else:
-        how = [f"- When a page is {signs}, call the same tool for the same page through the "
-               "next exit in the order, on that exit's server."
-               + ("" if len(ran) > 1 else " This search has no other exit: such a page "
-                  "stays blocked."),
-               f"- Try at most {per_site} exits on one site, counted by the host name in the "
-               f"page's address (the first exit counts as one): once {per_site} exits were "
-               "refused there, stop trying that site and report it as blocked."]
-    plain1 = server_name(PLAIN_TIER, first_n)
     lines += ["", "How to use them:", "",
-              f"- Start every site on the first exit ({first}), unless what RS adds at the site's "
+              f"- Start every site on the exit {begin} (`mcp__{begin_plain}__fetch_page`), unless "
+              "what RS adds at the site's "
               "first page names a start through another exit of this search: then open it on "
               "that exit's server of the start's tier (a start through an exit this search does "
-              "not have is not used).",
-              f"- `site_notes` and `suggest_rule` are on the first exit's server only "
+              "not have is not used). A scholarly database is a site too: start it on the same "
+              f"exit (as in `mcp__{begin_plain}__crossref_search`)."
+              + (" The providers under Provider API keys, below, are the exception: they are "
+                 "asked only as said there." if keyed else "")]
+    if len(ran) > 1:
+        lines.append("- The next exit is the next one in this order: "
+                     + ", ".join(exit_text(r["exit"]) for r in order)
+                     + "; after the last comes the first again. Open the other pages of a site "
+                       "through the exit that last got through there.")
+    lines += [f"- `site_notes` and `suggest_rule` are on the first exit's server only "
               f"(`mcp__{plain1}__site_notes`, `mcp__{plain1}__suggest_rule`); they answer for "
               "every exit.",
-              "- Tell an address block from a bot check before you move. A page refused "
-              "because of where the request comes from is an address block: another tier "
-              "on the same exit leaves from the same address, so only another exit can help "
-              "(within the limit below). A "
-              "page that checks whether you are a person (a captcha, a \"Verifying…\" or "
+              "- Tell an address block and a rate limit from a bot check before you move. A "
+              "page refused because of where the request comes from (the signs under Your "
+              "report: a page or an error that names your address or your network, \"not "
+              "available in your region\", a block that names the address) is an address block; "
+              "HTTP 429, or a page that says too many requests, is a rate limit. In both "
+              "cases another tier on the same exit leaves from the same address, so only "
+              "another exit can help: "
+              + ("call the same tool for the same page through the next exit, on that exit's "
+                 "server." if len(ran) > 1 else "this search has no other exit."),
+              "- A page that checks whether you are a person (a captcha, a \"Verifying…\" or "
               "\"checking your browser\" page, a page that stays empty without a browser) "
-              "is a bot check: climb the tiers you have on the current exit first (the "
-              "browser, then the stealth browser), and try another exit only when every "
-              "tier there was refused (within the same limit).",
-              *how,
-              (f"- The web search runs only on the first exit (`mcp__"
-               f"{server_name(PLAIN_TIER, first_n)}__web_search`); the other exits' "
+              "is a bot check: "
+              + ("climb the tiers you have on the current exit first ("
+                 + ", then ".join(shown[t] for t in browsers) + ")."
+                 if browsers else "this search has no browser to open it with.")
+              + ("" if len(ran) == 1 else
+                 " When every tier there was refused, go on to the next exit, and open the "
+                 "page there at once with the strongest browser that exit has"
+                 + (" (the stealth browser, else the browser)" if len(browsers) > 1 else "")
+                 + ": do not climb its tiers again." if browsers else
+                 " Try it through the next exit."),
+              "- A site that refuses you gets "
+              + ("one try" if tries == 1 else f"at most {tries} tries")
+              + " through each exit, counted by the host name in the page's address: a way "
+                "through the tiers of one exit that ends in a refusal is one try. "
+              + ("After a refusal, never go back to the same exit for that site. "
+                 if tries == 1 else
+                 "After a refusal, go on to the next exit, and come back to one only after the "
+                 "others had their turn. " if len(ran) > 1 else "")
+              + (f"You may use all {len(ran)} exits. When every exit was refused"
+                 if len(ran) > 1 else "When it was refused that often")
+              + ", stop trying the site and report it as blocked.",
+              (f"- The web search runs only on the first exit (`mcp__{plain1}__web_search`); "
+               "the other exits' "
                "`web_search` answers that it is unavailable." if web else
                "- The web search is not available in this search (its SearXNG goes out "
                "through the VPN's first exit, which this search does not have, or it is "
@@ -4900,14 +4971,15 @@ def _run_search(rec: dict, start: Start, started, stopped) -> tuple[str, dict]:
     if problem:
         return "failed", {"reason": problem}
     # The provider API keys reach only the plain tier (a normal search's
-    # agent container, where it runs over stdio; each VPN exit's plain
-    # sidecar), through the env file the docker client reads; the searcher is
-    # told the providers' names in its instructions (RS_SEARCH_KEYS_NOTE).
+    # agent container, where it runs over stdio; in a VPN search the plain
+    # sidecar of the first exit that is up, alone, so that no key is used from
+    # two addresses), through the env file the docker client reads; the
+    # searcher is told the providers' names in its instructions
+    # (RS_SEARCH_KEYS_NOTE).
     providers = keyed_providers()
     if providers is None:
         return "failed", {"reason": PROVIDERS_UNREADABLE}
     keys_env = ["--env-file", PROVIDERS_PATH] if providers else []
-    note_env = ["-e", f"RS_SEARCH_KEYS_NOTE={keys_note(providers)}"] if providers else []
     vpn = bool(rec["vpn"])
     ups: list = []              # a VPN search's exits whose tunnel is up: [cfg]
     left_out: list = []         # the others: [(name, why)]
@@ -4985,7 +5057,7 @@ def _run_search(rec: dict, start: Start, started, stopped) -> tuple[str, dict]:
                 continue
             web_lane = i == 1 and searxng_problem is None
             lanes.append({"exit": cfg["name"], "n": i, "net": net, "gateway": gw, "dns": cfg["dns"],
-                          "web": web_lane,
+                          "web": web_lane, "keys": i == 1,
                           "env": {"RS_SEARCH_CONTACT": rec["contact"],
                                   "RS_SEARCH_SEARXNG": "on" if web_lane else "",
                                   "RS_SEARCH_EXIT": cfg["name"],
@@ -4995,7 +5067,10 @@ def _run_search(rec: dict, start: Start, started, stopped) -> tuple[str, dict]:
                                   "RS_SEARCH_SERVER": server_name(PLAIN_TIER, i),
                                   # site_notes and suggest_rule: the first
                                   # exit's plain server only.
-                                  "RS_SEARCH_KB": "on" if i == 1 else ""}})
+                                  "RS_SEARCH_KB": "on" if i == 1 else "",
+                                  **({"RS_SEARCH_KEYED": keyed_addresses(
+                                      providers, server_name(PLAIN_TIER, 1))}
+                                     if providers else {})}})
         if not lanes:
             return "failed", {"reason": VPN_NOT_UP + "; ".join(f"{n}: {why}"
                                                                for n, why in left_out)}
@@ -5041,14 +5116,24 @@ def _run_search(rec: dict, start: Start, started, stopped) -> tuple[str, dict]:
     tiers_up = [t for t in TIER_NAMES if server_name(t, first_n) in up]
     env_vpn = []
     if vpn:
-        note = exits_instructions(ran, left_out, rec["exits_per_site"],
-                                  web=ran[0]["exit"] == stored_first and searxng_problem is None)
+        note = exits_instructions(ran, left_out, rec["tries_per_exit"],
+                                  start=next(VPN_TURNS) % len(ran),
+                                  web=ran[0]["exit"] == stored_first and searxng_problem is None,
+                                  keyed=bool(providers))
         env_vpn = ["-e", f"RS_SEARCH_SERVER_SUFFIX=_{first_n}", "-e",
                    f"RS_SEARCH_EXITS_NOTE={note}",
                    # Each exit's position in this search, which names its
                    # servers (agent/kb_hook.py LANES — MIRROR).
                    "-e", "RS_SEARCH_LANES=" + json.dumps({r["exit"]: r["n"] for r in ran},
                                                          ensure_ascii=False)]
+    note_env = []
+    if providers:
+        # The plain server that has the keys: none when that exit is not among
+        # the ones this search runs on.
+        keyed = (PLAIN_TIER if not vpn else
+                 server_name(PLAIN_TIER, 1) if first_n == 1 else "")
+        note_env = ["-e", f"RS_SEARCH_KEYS_NOTE={keys_note(providers, keyed)}",
+                    "-e", f"RS_SEARCH_KEYED={keyed_addresses(providers, keyed)}"]
     # No capability at all, no privilege gain, the agent's own user; its
     # networks reach the internet and its own sidecars (the search's network,
     # its default route) and SearXNG (the internal one, which has no route
@@ -5343,7 +5428,7 @@ def tools_listed(vpn: bool) -> list[dict]:
     search-vpn server does."""
     if vpn:
         extra = (" This server's searches reach every site from the VPN's exits' addresses "
-                 "(the first exit first, the next one for a page refused by its address), "
+                 "(another exit for a page refused by its address or by a rate limit), "
                  "never this installation's; its tools see only the searches asked through "
                  "it.")
     elif vpn_on():
