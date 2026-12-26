@@ -1602,7 +1602,10 @@ BOX_ADD_WEBUI_FIELDS = frozenset({"project", "name", "preset", "agent", "editor"
                                   # The block on a Claude box's links to the
                                   # Anthropic account (a bool; in-box: Claude's
                                   # own settings).
-                                  "block_account_links"})
+                                  "block_account_links",
+                                  # The block on Claude Code's auto mode in a
+                                  # Claude box: likewise.
+                                  "block_auto_mode"})
 BOX_TARGET_WEBUI_FIELDS = frozenset({"project", "name"})
 # The ⚙ Box folders change: the whole new set for one box (same boundary
 # argument as `folders` above). Inline like port_add's box arm — it re-runs one
@@ -1624,7 +1627,9 @@ BOX_SETTINGS_WEBUI_FIELDS = frozenset({
     "status_bar",
     # The box's switch for Claude's links to the Anthropic account (a bool,
     # in-box).
-    "block_account_links"})
+    "block_account_links",
+    # The box's switch for Claude Code's auto mode: likewise.
+    "block_auto_mode"})
 # box_remove additionally accepts keep_workspace (a bool, not host-shaped): when
 # set the box is removed but its artifacts stay on disk. The step-up `proof`
 # stays OUT of the set (verified + consumed in dispatch, never forwarded).
@@ -1885,7 +1890,10 @@ DEV_BOX_WEBUI_FIELDS = frozenset({"project", "url", "pat", "name", "agent",
                                   "status_bar",
                                   # The block on Claude's links to the
                                   # Anthropic account (a bool, in-box).
-                                  "block_account_links"})
+                                  "block_account_links",
+                                  # The block on Claude Code's auto mode (a
+                                  # bool, in-box).
+                                  "block_auto_mode"})
 # The dev-project provision boundary (the New Project box's dev card): minimal
 # and deliberate. Adding a field here is a boundary edit — never open a
 # path/host-shaped one. `workflow` threads the manifest the dialog was opened

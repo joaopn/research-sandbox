@@ -30,7 +30,7 @@ The PI runs an LLM agent (Claude Code or pi) with `bypassPermissions` against po
 
 The same Claude Code switch also drops the per-site approval of Claude in Chrome. RS blocks Chrome integration in every project and box by default (a separate switch, "Block links to the Anthropic account"), so this matters only in a project where the operator turned that block off. While the block is on, RS also keeps Claude Code's Chrome safety check on, so the start of Claude Code in a tab shows only the line about `rm`. Where the operator allowed the links, Chrome works as Claude Code's bypass mode leaves it, without the per-site approval, and each start also prints a line about Chrome.
 
-Bypass is the mode RS keeps. Claude Code's own auto mode is blocked in every project by default (the switch "Block auto mode"), and each start of the project sets a saved auto mode back to bypass. Allowing auto mode changes what Claude Code asks about, not what the container can reach.
+Bypass is the mode RS keeps. Claude Code's own auto mode is blocked in every project and box by default (the switch "Block auto mode"), and each start of the project or box sets a saved auto mode back to bypass. Allowing auto mode changes what Claude Code asks about, not what the container can reach.
 
 What we *do* defend, in plain language:
 

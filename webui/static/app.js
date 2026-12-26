@@ -20302,8 +20302,10 @@ async function mgmtBoxAddDialog(project) {
         syncBoxHarness();
         // So does the status bar: no agent, no status bar.
         boxStatusBarCard.style.display = agentS.value && agentS.value !== "none" ? "" : "none";
-        // And the block on links to the Anthropic account: Claude boxes only.
-        boxLinksGroup.style.display = boxLinksOn() ? "" : "none";
+        // And the blocks on links to the Anthropic account and on auto mode:
+        // Claude boxes only.
+        boxLinksGroup.style.display = boxClaudeOn() ? "" : "none";
+        boxAutoGroup.style.display = boxClaudeOn() ? "" : "none";
     }
 
     const editorCb = el("input", { type: "checkbox" });   // box-level toggle, default off
@@ -20333,7 +20335,7 @@ async function mgmtBoxAddDialog(project) {
     // default; shown and sent
     // only while the box's agent is Claude (markAgent keeps it in step).
     // Changed later in the project's ⚙ window.
-    const boxLinksOn = () => agentS.value === "claude";
+    const boxClaudeOn = () => agentS.value === "claude";
     const boxLinksCb = el("input", { type: "checkbox" });
     boxLinksCb.checked = true;
     const boxLinksCard = el("div", { class: "box-opt-card selected" },
@@ -20348,6 +20350,24 @@ async function mgmtBoxAddDialog(project) {
             "Claude sessions in this box get no claude.ai connectors, no Remote " +
             "Control, no Claude in Chrome and no claude.ai artifacts. Switch it off " +
             "to allow all four.",
+        ]),
+    ]);
+    // Claude Code's auto mode, blocked by default; shown, sent and changed
+    // later like the links' card above it.
+    const boxAutoCb = el("input", { type: "checkbox" });
+    boxAutoCb.checked = true;
+    const boxAutoCard = el("div", { class: "box-opt-card selected" },
+        [el("span", { class: "box-opt-name" }, ["Block auto mode"])]);
+    boxAutoCard.onclick = () => {
+        boxAutoCb.checked = !boxAutoCb.checked;
+        boxAutoCard.classList.toggle("selected", boxAutoCb.checked);
+    };
+    const boxAutoGroup = el("div", { class: "box-opt-group" }, [
+        el("div", { class: "box-opt-cards" }, [boxAutoCard]),
+        el("div", { class: "hint" }, [
+            "Claude Code in this box does not offer auto mode, and each start of the " +
+            "box sets a saved auto mode back to bypass. Switch it off to allow auto " +
+            "mode.",
         ]),
     ]);
 
@@ -20686,6 +20706,7 @@ async function mgmtBoxAddDialog(project) {
                     ]),
                 ]),
                 boxLinksGroup,
+                boxAutoGroup,
                 boxHarnessGroup,
                 boxStyleGroup,
                 el("div", { class: "box-opt-group" }, [
@@ -20779,9 +20800,12 @@ async function mgmtBoxAddDialog(project) {
                 };
                 if (agentS.value) payload.agent = agentS.value;
                 if (agentS.value && agentS.value !== "none") payload.status_bar = boxStatusBarCb.checked;
-                // The block on links to the Anthropic account, for a Claude box
-                // only (lockstep: DEV_BOX_WEBUI_FIELDS).
-                if (boxLinksOn()) payload.block_account_links = boxLinksCb.checked;
+                // The blocks on links to the Anthropic account and on auto
+                // mode, for a Claude box only (lockstep: DEV_BOX_WEBUI_FIELDS).
+                if (boxClaudeOn()) {
+                    payload.block_account_links = boxLinksCb.checked;
+                    payload.block_auto_mode = boxAutoCb.checked;
+                }
                 // The dev preset posts to a DIFFERENT route (the detached
                 // provision lane), so the model must be threaded here too — it is
                 // the box type where the choice matters most, and a field missing
@@ -20839,9 +20863,12 @@ async function mgmtBoxAddDialog(project) {
             if (agentS.value) payload.agent = agentS.value;
             // RS's status bar, only for an agent box (where its card shows).
             if (agentS.value && agentS.value !== "none") payload.status_bar = boxStatusBarCb.checked;
-            // The block on links to the Anthropic account, for a Claude box only
-            // (lockstep: BOX_ADD_WEBUI_FIELDS).
-            if (boxLinksOn()) payload.block_account_links = boxLinksCb.checked;
+            // The blocks on links to the Anthropic account and on auto mode, for
+            // a Claude box only (lockstep: BOX_ADD_WEBUI_FIELDS).
+            if (boxClaudeOn()) {
+                payload.block_account_links = boxLinksCb.checked;
+                payload.block_auto_mode = boxAutoCb.checked;
+            }
             // Gated on the agent, exactly like the control's visibility — a blank
             // box (agent "none") runs no agent, so it sends no model.
             if (agentModelOn()) {
@@ -24336,22 +24363,69 @@ function boxAgentsSection(name, d, cat) {
             "change restarts it — " +
             "so a model picked inside the box with /model lasts until then — unless " +
             "you save it here, which keeps what this section shows."]),
-        // One row per Claude box (the read carries it only there).
-        ...boxes.filter((b) => b.agent === "claude" && b.account_links)
-            .map((b) => boxAccountLinksRow(name, b)));
+        // Two rows per Claude box (the read carries them only there; a box of
+        // a project not updated since the second came has only the first).
+        ...boxes.filter((b) => b.agent === "claude").flatMap((b) => [
+            b.account_links ? boxAccountLinksRow(name, b) : null,
+            b.auto_mode ? boxAutoModeRow(name, b) : null,
+        ]).filter((n) => n));
     return section;
 }
 
 // A Claude box's block on its links to the operator's Anthropic account
 // (claude.ai connectors, Remote Control, Claude in Chrome, claude.ai
-// artifacts): the saved choice, whether it is still to be written, a note when
-// Claude's own settings in the box say something else now, and the switch,
-// which repaints the row in place like a box's status-bar switch.
+// artifacts).
 function boxAccountLinksRow(name, b) {
-    const al = b.account_links;
-    let blocked = al.blocked !== false;
-    let pending = Array.isArray(al.pending) && al.pending.length > 0;
-    let now = b.running && !pending ? (al.state || "") : "";
+    return boxClaudeSwitchRow(name, b, {
+        key: "account_links",
+        what: "Links to the Anthropic account",
+        hint: "Blocked: Claude in the box gets no claude.ai connectors, no Remote Control, " +
+              "no Claude in Chrome and no claude.ai artifacts. A change applies to Claude " +
+              "sessions started afterwards.",
+        note: (now, blocked) => now === "partial"
+            ? "⚠ Claude's settings in the box now block only some of these links."
+            : now === "allowed" && blocked
+                // A saved block is written again at every start.
+                ? "⚠ Claude's settings in the box now allow these links; the block " +
+                  "is written again at the box's next start."
+                : now === "blocked" && !blocked
+                    ? "⚠ Claude's settings in the box now block these links; switching " +
+                      "writes the choice again."
+                    : "",
+    });
+}
+
+// A Claude box's block on Claude Code's auto mode. "partial": auto mode is off
+// there, but the saved mode is auto or missing.
+function boxAutoModeRow(name, b) {
+    return boxClaudeSwitchRow(name, b, {
+        key: "auto_mode",
+        what: "Auto mode",
+        hint: "Blocked: Claude Code in the box does not offer auto mode, and each start of " +
+              "the box sets a saved auto mode back to bypass. A change applies to Claude " +
+              "sessions started afterwards.",
+        note: (now, blocked) => now === "allowed" && blocked
+            ? "⚠ Claude's settings in the box now allow auto mode; the block is " +
+              "written again at the box's next start."
+            : now === "partial" && blocked
+                ? "⚠ Claude's settings in the box no longer start sessions in bypass, so " +
+                  "Claude asks for permission; bypass is set again at the box's next start."
+                : now && now !== "allowed" && !blocked
+                    ? "⚠ Claude's settings in the box now block auto mode; switching writes " +
+                      "the choice again."
+                    : "",
+    });
+}
+
+// One of a Claude box's blocks: the saved choice, whether it is still to be
+// written, a note when Claude's own settings in the box say something else now
+// (`sw.note`), and the switch, which repaints the row in place like a box's
+// status-bar switch.
+function boxClaudeSwitchRow(name, b, sw) {
+    const row = b[sw.key];
+    let blocked = row.blocked !== false;
+    let pending = Array.isArray(row.pending) && row.pending.length > 0;
+    let now = b.running && !pending ? (row.state || "") : "";
     const metaEl = el("span", { class: "config-box-meta" });
     const btn = el("button", { class: "btn btn-secondary" });
     const warnEl = el("div", {});
@@ -24361,23 +24435,8 @@ function boxAccountLinksRow(name, b) {
         if (pending) meta.push("applied at its next start");
         metaEl.textContent = meta.join(" · ");
         btn.textContent = blocked ? "Allow" : "Block";
-        // What Claude's own settings in the box say now, when it is not the
-        // saved choice.
-        const differs = now === "partial" || (now === "blocked" && !blocked)
-            || (now === "allowed" && blocked);
-        let warn = "";
-        if (differs) {
-            warn = now === "partial"
-                ? "⚠ Claude's settings in the box now block only some of these links."
-                : now === "allowed"
-                    // A saved block is written again at every start.
-                    ? "⚠ Claude's settings in the box now allow these links; the block " +
-                      "is written again at the box's next start."
-                    : "⚠ Claude's settings in the box now block these links; switching " +
-                      "writes the choice again.";
-        } else if (now === "absent" || now === "failed") {
-            warn = "⚠ Claude's settings in the box could not be read.";
-        }
+        const warn = now === "absent" || now === "failed"
+            ? "⚠ Claude's settings in the box could not be read." : sw.note(now, blocked);
         warnEl.replaceChildren(...(warn ? [el("div", { class: "config-box-warn" }, [warn])] : []));
     };
     paint();
@@ -24388,7 +24447,7 @@ function boxAccountLinksRow(name, b) {
         try {
             const r = await fetch(`/broker/project/${encodeURIComponent(name)}/box-settings`, {
                 method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name: b.name, block_account_links: want }),
+                body: JSON.stringify({ name: b.name, ["block_" + sw.key]: want }),
             });
             let rb; try { rb = await r.json(); } catch (e) { rb = {}; }
             if (!r.ok || !rb.ok || !rb.result) {
@@ -24397,13 +24456,13 @@ function boxAccountLinksRow(name, b) {
                 return;
             }
             const out = rb.result;
-            const live = out.account_links && typeof out.account_links === "object";
+            const live = out[sw.key] && typeof out[sw.key] === "object";
             blocked = want;
             pending = !live && !out.restarted;
-            now = live ? (out.account_links.state || "") : "";
+            now = live ? (out[sw.key].state || "") : "";
             paint();
             const lines = [el("div", {}, [live
-                ? `Links to the Anthropic account ${want ? "blocked" : "allowed"} — Claude ` +
+                ? `${sw.what} ${want ? "blocked" : "allowed"} — Claude ` +
                   "sessions started in the box from now on follow it."
                 : "Saved — the box takes it when it next starts."])];
             for (const w of (Array.isArray(out.warnings) ? out.warnings : [])) {
@@ -24419,15 +24478,11 @@ function boxAccountLinksRow(name, b) {
     };
     return el("div", {}, [
         el("div", { class: "config-box-row" }, [
-            el("span", { class: "config-box-name" }, [`Links to the Anthropic account — box ${b.name}`]),
+            el("span", { class: "config-box-name" }, [`${sw.what} — box ${b.name}`]),
             metaEl,
             btn,
         ]),
-        el("div", { class: "config-hint" }, [
-            "Blocked: Claude in the box gets no claude.ai connectors, no Remote Control, " +
-            "no Claude in Chrome and no claude.ai artifacts. A change applies to Claude " +
-            "sessions started afterwards.",
-        ]),
+        el("div", { class: "config-hint" }, [sw.hint]),
         warnEl,
         status,
     ]);

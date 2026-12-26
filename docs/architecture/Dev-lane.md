@@ -85,7 +85,7 @@ Destroying the project archives the repository: it is kept, read-only. The name 
 |---|---|---|
 | Create a dev project | New Project window, dev card (GitHub URL); under Agent settings, [what its agent may do](Projects.md#what-a-projects-agent-may-do) | Mirror added if needed; the project's agent gets a fork |
 | Create a local dev project | New Project window, dev-local card | No fork: the agent gets [its own repository](#local-projects), archived when the project is destroyed |
-| Add a dev box | Box window, dev preset (GitHub URL); a Claude dev box has the same switch for links to the Anthropic account as any Claude box | Mirror added if needed; the box gets its own fork |
+| Add a dev box | Box window, dev preset (GitHub URL); a Claude dev box has the same switches for links to the Anthropic account and for auto mode as any Claude box | Mirror added if needed; the box gets its own fork |
 | Destroy a project, remove a box | Project or box controls | Fork archived: kept, read-only |
 | Remove the repository | Services page | Mirror and every fork deleted; refused while any fork is still live |
 | Purge an identity | Services page, archived forks | The Gitea account and its archived fork deleted; the name can be reused |

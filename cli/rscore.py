@@ -446,14 +446,15 @@ _BOX_STATUS_BAR_REASONS = {
     "added": ("the agent just added shows no status bar yet; it gets it at the "
               "project's next Update"),
 }
-# The box tool's account-links warnings, by reason; texts reach the browser.
-_BOX_ACCOUNT_LINKS_REASONS = {
-    "failed": ("the block on links to the Anthropic account could not be written yet; "
+# The box tool's warnings about Claude's switches (CLAUDE_SWITCHES), by reason;
+# texts reach the browser.
+_BOX_CLAUDE_SWITCH_REASONS = {
+    "failed": ("the block on {what} could not be written yet; "
                "it is applied at the box's next start"),
-    "booting": ("the box is still starting; the block on links to the Anthropic "
-                "account is saved and applied at its next start"),
-    "absent": ("Claude has no settings file in the box yet; the block on links to the "
-               "Anthropic account is applied at its next start"),
+    "booting": ("the box is still starting; the block on {what} "
+                "is saved and applied at its next start"),
+    "absent": ("Claude has no settings file in the box yet; the block on {what} "
+               "is applied at its next start"),
 }
 # The box tool's fetch-staging warnings: the part it names (written inside the
 # project, so only these are read) → what the box started without, and the
@@ -520,10 +521,11 @@ def _box_folder_warnings(raw: Any, box: Any) -> list[str]:
             out.append(f"{who}: " + _BOX_STATUS_BAR_REASONS.get(
                 reason, _BOX_STATUS_BAR_REASONS["failed"]).format(agent=agent))
             continue
-        if w.get("kind") == "account-links":
+        sw = next((x for x in CLAUDE_SWITCHES if x.box_group == w.get("kind")), None)
+        if sw is not None:
             reason = w.get("reason") if isinstance(w.get("reason"), str) else ""
-            out.append(f"{who}: " + _BOX_ACCOUNT_LINKS_REASONS.get(
-                reason, _BOX_ACCOUNT_LINKS_REASONS["failed"]))
+            out.append(f"{who}: " + _BOX_CLAUDE_SWITCH_REASONS.get(
+                reason, _BOX_CLAUDE_SWITCH_REASONS["failed"]).format(what=sw.what))
             continue
         if w.get("kind") == "fetch":
             part, reason = w.get("part"), w.get("reason")
@@ -731,12 +733,11 @@ _OLD_BOX_TOOL_FILES_MSG = ("this project's box tool predates RS keeping its file
                            "then retry")
 _OLD_BOX_TOOL_TRUSTED_MSG = ("this project's box tool predates trusted browsers — "
                              "Update the project, then retry")
-# A box tool from before the switch on Claude's links to the Anthropic account
-# adds a box with the default (the flag is passed only when allowed); allowing
-# them, at add or later, is refused with this line.
-_OLD_BOX_TOOL_ACCOUNT_LINKS_MSG = ("this project's box tool predates the switch for links "
-                                   "to the Anthropic account — Update the project, then "
-                                   "retry")
+# A box tool from before one of Claude's switches (the links to the Anthropic
+# account, auto mode) adds a box with the default (the flag is passed only when
+# allowed); allowing it at add, or switching it later, is refused with this line.
+_OLD_BOX_TOOL_CLAUDE_SWITCH_MSG = ("this project's box tool predates the switch for {what} "
+                                   "— Update the project, then retry")
 # A box tool from before RS's status bar adds a box with it on (the flag is
 # passed only when off); adding one with the bar off is refused with this line.
 _OLD_BOX_TOOL_STATUS_BAR_MSG = ("this project's box tool predates RS's status bar — "
@@ -783,6 +784,7 @@ def _is_old_box_tool(r: "subprocess.CompletedProcess") -> bool:
                                     "--history-repo", "--share", "--no-share",
                                     "--trusted-browser", "--status-bar", "--no-status-bar",
                                     "--block-account-links", "--no-block-account-links",
+                                    "--block-auto-mode", "--no-block-auto-mode",
                                     *(f"--{f.replace('_', '-')}" for f in HARNESS_FIELDS))))
         or ("invalid choice" in err
             and any(c in err for c in ("'folders'", "'history-heal'", "'settings'",
@@ -3506,6 +3508,8 @@ class BoxAddRequest:
     # Remote Control, Claude in Chrome, claude.ai artifacts) blocked in a
     # Claude box: on by default, the Add box window's switch. In-box.
     block_account_links: bool = True
+    # Claude Code's auto mode blocked in a Claude box: likewise.
+    block_auto_mode: bool = True
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "BoxAddRequest":
@@ -3621,12 +3625,13 @@ class BoxAddRequest:
         if any(harness.values()) and agent == "none":
             raise ValidationError("a box without an agent has no working mode, test policy "
                                   "or writing style")
-        # Allowing the links is Claude's alone: refused on an explicitly
-        # non-Claude box (a defaulted agent is re-checked in box_add).
-        block_account_links = _claude_switch_arg(ACCOUNT_LINKS, kw.get("block_account_links"),
-                                                 default=True)
-        if not block_account_links and agent not in (None, DEFAULT_AGENT):
-            raise ValidationError(BOX_ACCOUNT_LINKS_NOT_CLAUDE)
+        # Allowing the links or auto mode is Claude's alone: refused on an
+        # explicitly non-Claude box (a defaulted agent is re-checked in box_add).
+        blocks = {sw.field: _claude_switch_arg(sw, kw.get(sw.field), default=True)
+                  for sw in CLAUDE_SWITCHES}
+        for sw in CLAUDE_SWITCHES:
+            if not blocks[sw.field] and agent not in (None, DEFAULT_AGENT):
+                raise ValidationError(BOX_CLAUDE_SWITCH_NOT_CLAUDE.format(what=sw.what))
         return cls(
             project=_require_name(kw.get("project")), name=name, preset=preset,
             agent=agent, editor=bool(kw.get("editor", False)), browser=browser,
@@ -3639,7 +3644,7 @@ class BoxAddRequest:
             history=_coerce_history_flag(kw.get("history")),
             share=share, trusted_browser=trusted_browser,
             status_bar=_status_bar_arg(kw.get("status_bar"), default=True),
-            block_account_links=block_account_links, **harness)
+            **blocks, **harness)
 
 
 @dataclass(frozen=True)
@@ -3690,6 +3695,8 @@ class BoxSettingsRequest:
     # unchanged. Written live into a running box, owed to a stopped one's next
     # start.
     block_account_links: bool | None = None
+    # The block on Claude Code's auto mode in a Claude box: likewise.
+    block_auto_mode: bool | None = None
 
     @classmethod
     def from_kwargs(cls, **kw: Any) -> "BoxSettingsRequest":
@@ -3734,8 +3741,8 @@ class BoxSettingsRequest:
             raise ValidationError(f"{', '.join(both)} cannot be both set and reset in one change")
         return cls(project=_require_name(kw.get("project")), name=name, reset=tuple(reset),
                    status_bar=_status_bar_arg(kw.get("status_bar")),
-                   block_account_links=_claude_switch_arg(ACCOUNT_LINKS,
-                                                          kw.get("block_account_links")),
+                   **{sw.field: _claude_switch_arg(sw, kw.get(sw.field))
+                      for sw in CLAUDE_SWITCHES},
                    **vals, **harness)
 
 
@@ -5280,8 +5287,10 @@ class DevBoxProvisionRequest:
     share: bool | None = None                   # share files with the project (None ⇒ the dev type's default: off)
     mcps: tuple[str, ...] = ()                  # MCP servers (Services → MCP) the box is wired to
     status_bar: bool = True                     # RS's status bar in the box's agents (#524)
-    # The block on Claude's links to the Anthropic account (BoxAddRequest's).
+    # The blocks on Claude's links to the Anthropic account and on Claude
+    # Code's auto mode (BoxAddRequest's).
     block_account_links: bool = True
+    block_auto_mode: bool = True
     # The box's working mode and doer/checker models (HARNESS_FIELDS),
     # validated by the same BoxAddRequest delegation.
     harness_mode: str = ""
@@ -5333,6 +5342,7 @@ class DevBoxProvisionRequest:
             share=kw.get("share"), mcps=kw.get("mcps"),
             status_bar=kw.get("status_bar"),
             block_account_links=kw.get("block_account_links"),
+            block_auto_mode=kw.get("block_auto_mode"),
             **{f: kw.get(f) for f in HARNESS_FIELDS})
         return cls(project=box.project, url=url, repo=repo,
                    pat=(pat or "").strip(), name=box.name, agent=box.agent,
@@ -5341,6 +5351,7 @@ class DevBoxProvisionRequest:
                    mcps=box.mcps,
                    status_bar=box.status_bar,
                    block_account_links=box.block_account_links,
+                   block_auto_mode=box.block_auto_mode,
                    **{f: getattr(box, f) for f in HARNESS_FIELDS})
 
 
@@ -5739,6 +5750,8 @@ class BoxSettingsResult:
     # A switch of the block on links to the Anthropic account: {state, blocked}
     # as Claude's file in the box now reads, None when not written live.
     account_links: "dict | None" = None
+    # Likewise, a switch of the block on Claude Code's auto mode.
+    auto_mode: "dict | None" = None
 
 
 @dataclass
@@ -24359,7 +24372,10 @@ ACCOUNT_LINKS_SCRIPT = (
 # Allowing takes the first key out, once, and leaves the default mode as it
 # is. A default, not a wall: the agent is root in its container. A record
 # without the block (a project from before the switch) reads as blocked.
-# Claude only: nothing is ever written for pi.
+# Claude only: nothing is ever written for pi. AUTO_MODE_JQ,
+# AUTO_MODE_STATE_JQ and AUTO_MODE_SCRIPT are a MIRROR PAIR with rs_sandbox's
+# BOX_AUTO_MODE_*, to be kept equal, byte for byte; boxes have the switch
+# exactly as they have the one above.
 # ---------------------------------------------------------------------------
 # Block ("on") or allow ("off": the key removed only when it is "disable").
 # Any other default mode, and every other key, is left as it is; a
@@ -24415,6 +24431,16 @@ class ClaudeSwitch:
     what: str       # what it blocks, as the texts name it
     script: str
 
+    @property
+    def box_group(self) -> str:
+        """The box tool's name for it: its --write group, its warnings' kind."""
+        return self.key.replace("_", "-")
+
+    @property
+    def box_flags(self) -> "tuple[str, str]":
+        """The box tool's options that block and allow it."""
+        return f"--block-{self.box_group}", f"--no-block-{self.box_group}"
+
 
 ACCOUNT_LINKS = ClaudeSwitch("account_links", "block_account_links",
                              "links to the Anthropic account", ACCOUNT_LINKS_SCRIPT)
@@ -24436,7 +24462,7 @@ CLAUDE_SWITCH_HOME_NOT_READY = (
 CLAUDE_SWITCH_NO_CLAUDE = (
     "Claude is not an agent of the project's own container, so it has no {what} "
     "to block")
-BOX_ACCOUNT_LINKS_NOT_CLAUDE = "only a Claude box has links to the Anthropic account"
+BOX_CLAUDE_SWITCH_NOT_CLAUDE = "only a Claude box has {what}"
 
 
 def _claude_switch_exec(sw: ClaudeSwitch, container: str, op: str, agents: "Sequence[str]",
@@ -25630,16 +25656,18 @@ def _project_agent_boxes(container: str, running: bool,
                else {"on": recorded, "own": [], "agents": {}}),
             "recorded": recorded, "pending": b.get("status_bar_pending") is True,
             "source": "settings" if states is not None and row["running"] else "saved"}
-        # The block on Claude's links to the Anthropic account, for a Claude
-        # box: the recorded choice (what the switch shows), whether it is owed
-        # to the box's next start and, when it runs, what Claude's file says.
-        # A box tool from before the switch sends none: no row.
-        if agent == "claude" and isinstance(b.get("account_links_blocked"), bool):
-            st = b.get("account_links_state")
-            row["account_links"] = {
-                "blocked": b["account_links_blocked"],
-                "pending": ["claude"] if b.get("account_links_pending") is True else [],
-                "state": st if row["running"] and st in CLAUDE_SWITCH_STATES else ""}
+        # The blocks on Claude's links to the Anthropic account and on auto
+        # mode, for a Claude box: the recorded choice (what the switch shows),
+        # whether it is owed to the box's next start and, when it runs, what
+        # Claude's file says. A box tool from before a switch sends none of it:
+        # no row.
+        for sw in CLAUDE_SWITCHES if agent == "claude" else ():
+            if isinstance(b.get(f"{sw.key}_blocked"), bool):
+                st = b.get(f"{sw.key}_state")
+                row[sw.key] = {
+                    "blocked": b[f"{sw.key}_blocked"],
+                    "pending": ["claude"] if b.get(f"{sw.key}_pending") is True else [],
+                    "state": st if row["running"] and st in CLAUDE_SWITCH_STATES else ""}
         if agent == "claude":
             env = b.get("env") if isinstance(b.get("env"), dict) else {}
             env = {k: v for k, v in env.items() if isinstance(v, str)}
@@ -33865,14 +33893,15 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         _require_harness_aware_box_tool(container, harness.get("harness_mode", ""),
                                         harness.get("test_policy", ""),
                                         harness.get("style", ""))
-    # Allowing the links to the Anthropic account is a Claude box's choice
-    # alone (the effective agent: a preset default may be no agent). A pure
-    # check, before any Gitea work.
-    if not req.block_account_links and (
-            req.agent if req.agent is not None else
-            (DEFAULT_AGENT if catalog.get(req.preset, {}).get("agent_default") else "none")
-    ) != DEFAULT_AGENT:
-        raise ValidationError(BOX_ACCOUNT_LINKS_NOT_CLAUDE)
+    # Allowing the links to the Anthropic account or auto mode is a Claude box's
+    # choice alone (the effective agent: a preset default may be no agent). A
+    # pure check, before any Gitea work.
+    for sw in CLAUDE_SWITCHES:
+        if not getattr(req, sw.field) and (
+                req.agent if req.agent is not None else
+                (DEFAULT_AGENT if catalog.get(req.preset, {}).get("agent_default") else "none")
+        ) != DEFAULT_AGENT:
+            raise ValidationError(BOX_CLAUDE_SWITCH_NOT_CLAUDE.format(what=sw.what))
     # Dev preset (STAGE_DEV_GITEA S2): mirror the project container's rs-sandbox gates
     # host-side for a clean pre-exec ValidationError (the two-gate lockstep).
     # `repo` carries NAME semantics here (an attached gitea repo), not the byo
@@ -34217,10 +34246,10 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
     # it still adds a box with the default (its next run brings the bar).
     if not req.status_bar:
         argv.append("--no-status-bar")
-    # The block on Claude's links to the Anthropic account: passed only when
-    # allowed, so a box tool from before it still adds a box with the default.
-    if not req.block_account_links:
-        argv.append("--no-block-account-links")
+    # The blocks on Claude's links to the Anthropic account and on auto mode:
+    # passed only when allowed, so a box tool from before either still adds a
+    # box with the default.
+    argv += [sw.box_flags[1] for sw in CLAUDE_SWITCHES if not getattr(req, sw.field)]
     argv += history_args
     # Only the set ones: a box without them keeps today's exact argv. One argv
     # word each (`--x=value`): a pi model may start with "-" (the --folders case).
@@ -34264,8 +34293,9 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
                 die(_OLD_BOX_TOOL_HARNESS_MSG)
             if req.trusted_browser and "--trusted-browser" in err:
                 die(_OLD_BOX_TOOL_TRUSTED_MSG)
-            if not req.block_account_links and "--no-block-account-links" in err:
-                die(_OLD_BOX_TOOL_ACCOUNT_LINKS_MSG)
+            for sw in CLAUDE_SWITCHES:
+                if not getattr(req, sw.field) and sw.box_flags[1] in err:
+                    die(_OLD_BOX_TOOL_CLAUDE_SWITCH_MSG.format(what=sw.what))
             if not req.status_bar and "--no-status-bar" in err:
                 die(_OLD_BOX_TOOL_STATUS_BAR_MSG)
             die(_OLD_BOX_TOOL_SHARE_MSG)
@@ -34675,13 +34705,13 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
     model_asked = bool(req.model or req.effort or reset & {"model", "effort"})
     harness_asked = any(getattr(req, f) for f in HARNESS_FIELDS) or bool(reset & set(HARNESS_FIELDS))
     bar_asked = req.status_bar is not None
-    links_asked = req.block_account_links is not None
-    if not (model_asked or harness_asked or bar_asked or links_asked):
+    switches = [sw for sw in CLAUDE_SWITCHES if getattr(req, sw.field) is not None]
+    if not (model_asked or harness_asked or bar_asked or switches):
         raise ValidationError("nothing to change")
     if bar_asked and agent == "none":
         raise ValidationError("a box without an agent has no status bar")
-    if links_asked and agent != DEFAULT_AGENT:
-        raise ValidationError(BOX_ACCOUNT_LINKS_NOT_CLAUDE)
+    if switches and agent != DEFAULT_AGENT:
+        raise ValidationError(BOX_CLAUDE_SWITCH_NOT_CLAUDE.format(what=switches[0].what))
     if model_asked and agent != "claude":
         raise ValidationError("only a box running Claude takes a model here; "
                               "pi picks its model inside pi")
@@ -34743,8 +34773,8 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
     write = [g for g, asked in (
         ("model", req.model or "model" in reset),
         ("effort", req.effort or "effort" in reset or dropped),
-        ("harness", harness_asked), ("status-bar", bar_asked),
-        ("account-links", links_asked)) if asked]
+        ("harness", harness_asked), ("status-bar", bar_asked)) if asked]
+    write += [sw.box_group for sw in switches]
     argv = ["docker", "exec", "-u", "research", container, "rs-sandbox", "settings", req.name,
             f"--write={','.join(write)}",
             f"--model={model if agent == 'claude' else ''}",
@@ -34756,15 +34786,15 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
                if f not in ("test_policy", "style") or harness.get(f))
               if harness_asked else ()),
             *((("--status-bar" if req.status_bar else "--no-status-bar"),) if bar_asked else ()),
-            *((("--block-account-links" if req.block_account_links
-                else "--no-block-account-links"),) if links_asked else ())]
+            *(sw.box_flags[0 if getattr(req, sw.field) else 1] for sw in switches)]
     r = run(argv, capture_output=True)
     if r.returncode != 0:
         _die_on_box_app_pins(r, req.name)
         if _is_old_box_tool(r):
             err = (r.stderr or "") + (r.stdout or "")
-            if links_asked and "block-account-links" in err:
-                die(_OLD_BOX_TOOL_ACCOUNT_LINKS_MSG)
+            for sw in switches:
+                if f"block-{sw.box_group}" in err:
+                    die(_OLD_BOX_TOOL_CLAUDE_SWITCH_MSG.format(what=sw.what))
             die(_OLD_BOX_TOOL_SETTINGS_MSG)
         die(f"failed to change the box's settings: {(r.stderr or r.stdout).strip()}")
     info = _parse_box_tool_json(r.stdout)
@@ -34793,16 +34823,15 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
     raw = info.get("status_bar")
     states = ({a: v for a, v in raw.items() if a in STATUS_BAR_AGENTS and v in STATUS_BAR_STATES}
               if isinstance(raw, dict) else None)
-    links_state = info.get("account_links")
     return BoxSettingsResult(project=req.project, name=req.name,
                              changed=info.get("changed") is not False,
                              restarted=info.get("restarted") is True,
                              effort_dropped=dropped, warnings=warnings,
                              status_bar=_status_bar_view(states) if states is not None else None,
-                             account_links=(
-                                 {"state": links_state, "blocked": bool(req.block_account_links)}
-                                 if links_asked and links_state in CLAUDE_SWITCH_STATES
-                                 else None))
+                             **{sw.key: {"state": info[sw.key],
+                                         "blocked": bool(getattr(req, sw.field))}
+                                for sw in switches
+                                if info.get(sw.key) in CLAUDE_SWITCH_STATES})
 
 
 def box_presets(req: "BoxPresetsRequest", _progress=None) -> BoxPresetsResult:  # type: ignore[name-defined]
@@ -39086,6 +39115,7 @@ def dev_box_provision(req: "DevBoxProvisionRequest", progress=None) -> dict:  # 
         editor=req.editor, repo=req.repo, branch=req.branch,
         model=req.model, effort=req.effort, share=req.share, mcps=req.mcps,
         status_bar=req.status_bar, block_account_links=req.block_account_links,
+        block_auto_mode=req.block_auto_mode,
         **{f: getattr(req, f) for f in HARNESS_FIELDS}), progress)
     return {"project": req.project, "repo": req.repo, "box": box.name,
             "container": box.container}

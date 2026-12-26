@@ -38,7 +38,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 
 WORKSPACE = Path(os.environ.get("RS_WORKSPACE", "/workspace"))
 ORCH = WORKSPACE / ".orchestrator"
@@ -2106,9 +2106,10 @@ def _warning_text(name: str, w: dict) -> str:
         return f"warning: box {name!r}: " + _STATUS_BAR_REASON_TEXT.get(
             w.get("reason"), _STATUS_BAR_REASON_TEXT["failed"]).format(
             agent="Claude" if w.get("agent") == "claude" else "pi")
-    if w.get("kind") == "account-links":
-        return f"warning: box {name!r}: " + _ACCOUNT_LINKS_REASON_TEXT.get(
-            w.get("reason"), _ACCOUNT_LINKS_REASON_TEXT["failed"])
+    for sw in BOX_CLAUDE_SWITCHES:
+        if w.get("kind") == sw.group:
+            return f"warning: box {name!r}: " + _CLAUDE_SWITCH_REASON_TEXT.get(
+                w.get("reason"), _CLAUDE_SWITCH_REASON_TEXT["failed"]).format(what=sw.what)
     if w.get("kind") == "mailbox":
         why = _MAILBOX_REASON_TEXT.get(w.get("reason"), "its mailbox could not be mounted")
         if w.get("reason") == "agent":
@@ -2641,21 +2642,21 @@ def _box_model_ops(new: dict, old: "dict | None" = None,
 
 
 def _write_box_model_detached(cname: str, ops: list[str], status_bar: bool = False,
-                              activity: bool = False, account_links: bool = False,
+                              activity: bool = False,
+                              claude_blocks: "tuple[BoxClaudeSwitch, ...]" = (),
                               harness_env: "list[str] | None" = None) -> None:
     """After the box's boot (its role marker AND its settings file — the
     entrypoint's fallback settings write comes after the marker), merge the pair
     (`ops`; none: no model write) into the box agent's settings and, with
     `status_bar`, turn RS's status bar on in its agents — as the box user, in
     ONE exec, so the two never merge into Claude's file at once; with
-    `activity`, the activity recorder's hooks too (#560), and with
-    `account_links`, the block on Claude's links to the Anthropic account, in
-    the same exec; with `harness_env` (_harness_installer_env), last, the
-    working-mode installer, which merges the subagents' model into the same
-    files. DETACHED, after the box's own boot: the entrypoint copies the agents
-    into ~/.local while it boots, and pi's agent dir lives under ~/.local, so a
-    write running alongside that copy makes the copy fail (measured: the
-    entrypoint died on `cannot create directory … File exists` and the box
+    `activity`, the activity recorder's hooks too (#560), and the blocks of
+    `claude_blocks` into Claude's file, in the same exec; with `harness_env`
+    (_harness_installer_env), last, the working-mode installer, which merges
+    the subagents' model into the same files. DETACHED, after the box's own
+    boot: the entrypoint copies the agents into ~/.local while it boots, and
+    pi's agent dir lives under ~/.local, so a write running alongside that copy
+    makes the copy fail (measured: the entrypoint died on `cannot create directory … File exists` and the box
     restarted). No time bound is needed: a pending exec dies with the box's
     process when it stops or restarts. Never fatal; what did not land is
     written at the next refresh or re-run."""
@@ -2664,15 +2665,15 @@ def _write_box_model_detached(cname: str, ops: list[str], status_bar: bool = Fal
            f" ) >/dev/null; " if status_bar else "")
     act = (f"( set -- on {' '.join(BOX_STATUS_BAR_AGENTS)}; {BOX_ACTIVITY_SCRIPT}"
            f" ) >/dev/null 2>&1; " if activity else "")
-    links = (f"( set -- on claude; {BOX_ACCOUNT_LINKS_SCRIPT} ) >/dev/null 2>&1; "
-             if account_links else "")
+    blocks = "".join(f"( set -- on claude; {sw.script} ) >/dev/null 2>&1; "
+                     for sw in claude_blocks)
     suite = f"sh {HARNESS_INSTALLER}; " if harness_env else ""
     r = _docker("exec", "-d", "-u", "worker", "-e", "HOME=/home/worker", *(harness_env or ()),
                 cname, "sh", "-c",
                 f"touch {BOX_MODEL_PENDING}; "
                 # one-second poll: the boot copy takes seconds; finer buys nothing
                 "until [ -e /home/worker/.rs-role ] && [ -f \"$1\" ]; do sleep 1; done; "
-                f"{model}{bar}{act}{links}{suite}rm -f {BOX_MODEL_PENDING}",
+                f"{model}{bar}{act}{blocks}{suite}rm -f {BOX_MODEL_PENDING}",
                 "sh", BOX_CLAUDE_SETTINGS, *ops)
     if r.returncode != 0:
         print(f"warning: the agent settings{' and the working-mode files' if suite else ''} "
@@ -2888,8 +2889,6 @@ def _status_bar_warnings(states: "dict | str", on: bool) -> list[dict]:
 # runs standalone in the project container and cannot import rscore): the two
 # sides must be kept equal, byte for byte.
 # ---------------------------------------------------------------------------
-BOX_ACCOUNT_LINKS_KEY = "account_links_blocked"
-BOX_ACCOUNT_LINKS_PENDING = "account_links_pending"
 BOX_ACCOUNT_LINKS_DENIED_SERVER = "claude-in-chrome"
 BOX_ACCOUNT_LINKS_JQ = (
     '{"serverName": $srv} as $e'
@@ -2948,48 +2947,133 @@ BOX_ACCOUNT_LINKS_SCRIPT = (
     'fi\n'
     'echo "claude=${s:-failed}"\n'
     'done\n')
-BOX_ACCOUNT_LINKS_STATES = ("blocked", "allowed", "partial", "absent", "failed")
+
+
+# ---------------------------------------------------------------------------
+# Claude Code's auto mode in a Claude box: RS runs Claude Code in bypass mode,
+# and an auto mode accepted once is saved as the default of every later
+# session and takes bypass away. One switch per box, blocked by default, held
+# in the box record (`auto_mode_blocked`, `auto_mode_pending`) and written,
+# owed and reported exactly like the block on the account links above:
+# `permissions.disableAutoMode` = "disable", and a `permissions.defaultMode`
+# that is `auto` or missing set to bypass. So an auto mode saved inside a
+# blocked box is gone at its next start; allowing takes the first key out,
+# once, and leaves the default mode as it is. MIRROR PAIR with rscore's
+# AUTO_MODE_JQ, AUTO_MODE_STATE_JQ and AUTO_MODE_SCRIPT: the two sides must be
+# kept equal, byte for byte.
+# ---------------------------------------------------------------------------
+BOX_AUTO_MODE_JQ = (
+    'if has("permissions") and (.permissions | type) != "object"'
+    ' then error("permissions is not an object")'
+    ' elif $op == "on" then .permissions.disableAutoMode = "disable"'
+    ' | if (.permissions.defaultMode // "auto") == "auto"'
+    ' then .permissions.defaultMode = "bypassPermissions" else . end'
+    ' elif $op == "off" and .permissions.disableAutoMode == "disable"'
+    ' then del(.permissions.disableAutoMode)'
+    ' else . end')
+# "partial": the key is set, but the default is `auto` or missing, so sessions
+# start in manual mode.
+BOX_AUTO_MODE_STATE_JQ = (
+    '.permissions.disableAutoMode as $k'
+    ' | if $k == null then "allowed"'
+    ' elif $k == "disable" and (.permissions.defaultMode // "auto") != "auto" then "blocked"'
+    ' else "partial" end')
+_BOX_AUTO_MODE_READ = (
+    f's=$(head -c {BOX_AGENT_SETTINGS_MAX_BYTES} "$cs" | jq -r '
+    f"'{BOX_AUTO_MODE_STATE_JQ}' 2>/dev/null) || s=failed\n")
+BOX_AUTO_MODE_SCRIPT = (
+    'op="$1"; shift\n'
+    'cs="$HOME/.claude/settings.json"\n'
+    'for a in "$@"; do\n'
+    '[ "$a" = claude ] || continue\n'
+    '[ -f "$cs" ] || { echo claude=absent; continue; }\n'
+    + _BOX_AUTO_MODE_READ +
+    'if { [ "$op" = on ] && [ "$s" != blocked ]; } '
+    '|| { [ "$op" = off ] && [ "$s" != allowed ]; }; then\n'
+    f'  if [ "$(wc -c < "$cs")" -le {BOX_AGENT_SETTINGS_MAX_BYTES} ] && jq --arg op "$op" '
+    f"'{BOX_AUTO_MODE_JQ}' \"$cs\" > \"$cs.rs-tmp\" && [ -s \"$cs.rs-tmp\" ] "
+    '&& mv "$cs.rs-tmp" "$cs"; then :; else rm -f "$cs.rs-tmp"; echo claude=failed; continue; fi\n'
+    '  ' + _BOX_AUTO_MODE_READ +
+    'fi\n'
+    'echo "claude=${s:-failed}"\n'
+    'done\n')
+
+
+class BoxClaudeSwitch(NamedTuple):
+    """A block RS writes into Claude's own settings in a box; everything
+    below serves each of them alike."""
+    key: str        # its state in the answers to the host; the other names follow from it
+    what: str       # what it blocks, as the texts name it
+    script: str
+
+    @property
+    def field(self) -> str:             # the option's name on create and settings
+        return f"block_{self.key}"
+
+    @property
+    def group(self) -> str:             # its --write group and its warnings' kind
+        return self.key.replace("_", "-")
+
+    @property
+    def blocked_key(self) -> str:       # the box record
+        return f"{self.key}_blocked"
+
+    @property
+    def pending_key(self) -> str:
+        return f"{self.key}_pending"
+
+    @property
+    def marker(self) -> str:            # the line before its state in cmd_agents' exec
+        return f"RS_{self.key.upper()}"
+
+
+BOX_CLAUDE_SWITCHES = (
+    BoxClaudeSwitch("account_links", "links to the Anthropic account", BOX_ACCOUNT_LINKS_SCRIPT),
+    BoxClaudeSwitch("auto_mode", "auto mode", BOX_AUTO_MODE_SCRIPT))
+BOX_CLAUDE_SWITCH_STATES = ("blocked", "allowed", "partial", "absent", "failed")
 # The states after which the recorded choice counts as written.
-BOX_ACCOUNT_LINKS_WRITTEN = ("blocked", "allowed", "partial")
-_ACCOUNT_LINKS_REASON_TEXT = {
-    "failed": ("the block on links to the Anthropic account could not be written "
+BOX_CLAUDE_SWITCH_WRITTEN = ("blocked", "allowed", "partial")
+_CLAUDE_SWITCH_REASON_TEXT = {
+    "failed": ("the block on {what} could not be written "
                "into its settings; it is applied at its next start"),
-    "booting": ("the box is still starting; the block on links to the Anthropic "
-                "account is saved and applied at its next start"),
-    "absent": ("Claude has no settings file in the box yet; the block on links to "
-               "the Anthropic account is applied at its next start"),
+    "booting": ("the box is still starting; the block on {what} "
+                "is saved and applied at its next start"),
+    "absent": ("Claude has no settings file in the box yet; the block on {what} "
+               "is applied at its next start"),
 }
+CLAUDE_SWITCH_NOT_CLAUDE = "only a Claude box has {what}"
 
 
-def _entry_account_links_blocked(entry: dict) -> bool:
+def _entry_switch_blocked(sw: BoxClaudeSwitch, entry: dict) -> bool:
     """The box's recorded switch: blocked unless the record says allowed (a
     box created before the switch is blocked)."""
-    return entry.get(BOX_ACCOUNT_LINKS_KEY) is not False
+    return entry.get(sw.blocked_key) is not False
 
 
-def _box_claude_blocked(agent: str, recorded_blocked: bool) -> bool:
-    """Whether Claude in an agent box is to be blocked: a Claude box as its
-    record says, any other agent box always (it has no switch)."""
-    return agent != "claude" or recorded_blocked
+def _box_claude_blocks(entry: dict) -> "tuple[BoxClaudeSwitch, ...]":
+    """The blocks to be on for Claude in an agent box: in a Claude box as its
+    record says, in any other agent box all of them (it has no switches)."""
+    return tuple(sw for sw in BOX_CLAUDE_SWITCHES
+                 if entry.get("agent") != "claude" or _entry_switch_blocked(sw, entry))
 
 
-def _parse_box_account_links(out: str) -> str:
+def _parse_box_claude_switch(out: str) -> str:
     """Claude's state from the script's output; "failed" when it gave none."""
     for line in (out or "").splitlines():
         a, sep, v = line.strip().partition("=")
-        if sep and a == "claude" and v in BOX_ACCOUNT_LINKS_STATES:
+        if sep and a == "claude" and v in BOX_CLAUDE_SWITCH_STATES:
             return v
     return "failed"
 
 
-def _box_account_links_now(cname: str, op: str) -> str:
-    """Run the account-links script for Claude in a box whose boot is done:
+def _box_claude_switch_now(sw: BoxClaudeSwitch, cname: str, op: str) -> str:
+    """Run the switch's script for Claude in a box whose boot is done:
     its state, or "booting" (as _write_box_model_now)."""
     gate = ('[ -e /home/worker/.rs-role ] || { echo RS_BOX_BOOTING; exit 0; }\n'
             f'[ ! -e {BOX_MODEL_PENDING} ] || {{ echo RS_BOX_BOOTING; exit 0; }}\n')
     try:
         r = subprocess.run(["docker", "exec", "-u", "worker", "-e", "HOME=/home/worker", cname,
-                            "sh", "-c", gate + BOX_ACCOUNT_LINKS_SCRIPT, "sh", op, "claude"],
+                            "sh", "-c", gate + sw.script, "sh", op, "claude"],
                            capture_output=True, text=True,
                            timeout=BOX_AGENT_SETTINGS_EXEC_TIMEOUT_S)
         out = r.stdout or ""
@@ -2997,16 +3081,16 @@ def _box_account_links_now(cname: str, op: str) -> str:
         out = ""
     if "RS_BOX_BOOTING" in out:
         return "booting"
-    return _parse_box_account_links(out)
+    return _parse_box_claude_switch(out)
 
 
-def _account_links_warnings(state: str) -> list[dict]:
-    """The box's account-links outcome as data for the host: a write that did
+def _claude_switch_warnings(sw: BoxClaudeSwitch, state: str) -> list[dict]:
+    """The switch's outcome as data for the host: a write that did
     not land (it is applied at the box's next start)."""
-    if state in BOX_ACCOUNT_LINKS_WRITTEN:
+    if state in BOX_CLAUDE_SWITCH_WRITTEN:
         return []
-    reason = state if state in _ACCOUNT_LINKS_REASON_TEXT else "failed"
-    return [{"kind": "account-links", "reason": reason}]
+    reason = state if state in _CLAUDE_SWITCH_REASON_TEXT else "failed"
+    return [{"kind": sw.group, "reason": reason}]
 
 
 def _preset_paper_check(preset: "dict | None") -> bool:
@@ -3264,7 +3348,8 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
              harness: dict | None = None, paper_check: bool = False,
              trusted_browser: bool = False, status_bar: bool = True,
              pinned_setup: bool = False,
-             account_links_blocked: bool = True) -> list[dict]:
+             claude_blocks: "tuple[BoxClaudeSwitch, ...]" = BOX_CLAUDE_SWITCHES,
+             ) -> list[dict]:
     """docker run a box in the local inner dockerd. ``browser`` selects the
     Chromium-equipped image; ``agent`` (any staged agent|none): any agent mounts
     the project's MERGED copy-source and exports RS_BOX_AGENT=claude (the baked
@@ -3594,16 +3679,15 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     # to remove.
     model_ops = (_box_model_ops({"model": model, "effort": effort})
                  if agent == "claude" and (model or effort) else [])
-    # The block on Claude's links to the Anthropic account, at every run, into
-    # a Claude box whose record says blocked and into every other agent box
-    # (Claude rides there too; it has no switch). The home is fresh: an
+    # The blocks on Claude's links to the Anthropic account and on auto mode
+    # (_box_claude_blocks), at every run of an agent box. The home is fresh: an
     # allowed box has nothing to remove.
-    links = bool(agent_mount) and _box_claude_blocked(agent, account_links_blocked)
+    blocks = claude_blocks if agent_mount else ()
     # The activity recorder's hooks (#560) into every agent box whose files are
     # staged, at every run (the home is fresh).
-    if agent_mount and (model_ops or status_bar or staged or links or harness_env):
+    if agent_mount and (model_ops or status_bar or staged or blocks or harness_env):
         _write_box_model_detached(cname, model_ops, status_bar=status_bar, activity=staged,
-                                  account_links=links, harness_env=harness_env)
+                                  claude_blocks=blocks, harness_env=harness_env)
     # F3 Slice 2b: launch the in-box loopback forwarders for the freshly-run box.
     _launch_box_forwarders(cname, lp_list)
     # The box's home is fresh: give its agents their wired MCP servers back.
@@ -3703,8 +3787,9 @@ def _rerun_box(name: str, entry: dict) -> list[dict]:
         _fill_pinned_setup(name, entry.get("preset_setup") or "")
     is_dev = bool(entry.get("dev"))
     if entry.get("model_pending") or entry.get("status_bar_pending") \
-            or entry.get(BOX_ACCOUNT_LINKS_PENDING) or entry.get("stopped"):
-        # This run lays the entry's pair, status bar and account-links choice
+            or any(entry.get(sw.pending_key) for sw in BOX_CLAUDE_SWITCHES) \
+            or entry.get("stopped"):
+        # This run lays the entry's pair, status bar and Claude's blocks
         # into the fresh home: nothing is owed. And the box runs: it is no
         # longer one stopped on purpose.
         entries = load()
@@ -3712,12 +3797,14 @@ def _rerun_box(name: str, entry: dict) -> list[dict]:
             entries[name].pop("stopped", None)
             entries[name].pop("model_pending", None)
             entries[name].pop("status_bar_pending", None)
-            entries[name].pop(BOX_ACCOUNT_LINKS_PENDING, None)
+            for sw in BOX_CLAUDE_SWITCHES:
+                entries[name].pop(sw.pending_key, None)
             save(entries)
         entry = dict(entry)
         entry.pop("model_pending", None)
         entry.pop("status_bar_pending", None)
-        entry.pop(BOX_ACCOUNT_LINKS_PENDING, None)
+        for sw in BOX_CLAUDE_SWITCHES:
+            entry.pop(sw.pending_key, None)
     return _run_box(name, entry["ip"], browser=bool(entry.get("browser")),
              agent=entry.get("agent", "none"), editor=bool(entry.get("editor")),
              editor_port=int(entry.get("editor_port") or 0),
@@ -3766,9 +3853,9 @@ def _rerun_box(name: str, entry: dict) -> list[dict]:
              # (the env and the policy mount are fixed at docker run).
              trusted_browser=_entry_browser_trusted(entry),
              status_bar=_entry_status_bar(entry),
-             # Blocked unless the record says allowed (a box from before the
+             # Blocked unless the record says allowed (a box from before a
              # switch is blocked from this run on).
-             account_links_blocked=_entry_account_links_blocked(entry),
+             claude_blocks=_box_claude_blocks(entry),
              # From the STORED entry: True only when its create recorded it
              # (an entry from before sharing was a choice does not share).
              share=_entry_share(entry))
@@ -3905,10 +3992,12 @@ def cmd_create(args: argparse.Namespace) -> None:
     # runs). LOCKSTEP with rscore.BoxAddRequest.from_kwargs's predicate.
     if agent not in ("claude", "none") and ((args.model or "").strip() or (args.effort or "").strip()):
         die(f"a model applies to a claude box; agent {agent!r} picks its model in-app")
-    # The block on links to the Anthropic account is Claude's: allowing them on
-    # any other box is refused rather than recorded for nothing.
-    if getattr(args, "block_account_links", True) is False and agent != "claude":
-        die("only a Claude box has links to the Anthropic account")
+    # The blocks on links to the Anthropic account and on auto mode are
+    # Claude's: allowing either on any other box is refused rather than recorded
+    # for nothing.
+    for sw in BOX_CLAUDE_SWITCHES:
+        if getattr(args, sw.field, True) is False and agent != "claude":
+            die(CLAUDE_SWITCH_NOT_CLAUDE.format(what=sw.what))
     # The working mode and doer/checker models: refused here, before any side
     # effect, like the model pair above.
     harness = _box_harness(args, agent)
@@ -4071,10 +4160,11 @@ def cmd_create(args: argparse.Namespace) -> None:
     # RS's status bar (#524); a box without an agent has none.
     status_bar = bool(getattr(args, "status_bar", True)) and agent != "none"
     entry["status_bar"] = status_bar
-    # The block on Claude's links to the Anthropic account: a Claude box only.
-    account_links_blocked = getattr(args, "block_account_links", True) is not False
+    # The blocks on Claude's links to the Anthropic account and on auto mode:
+    # a Claude box only.
     if agent == "claude":
-        entry[BOX_ACCOUNT_LINKS_KEY] = account_links_blocked
+        for sw in BOX_CLAUDE_SWITCHES:
+            entry[sw.blocked_key] = getattr(args, sw.field, True) is not False
     if history:
         # Names only — the token is re-read from the staged file at every run.
         entry["history"] = history
@@ -4114,7 +4204,7 @@ def cmd_create(args: argparse.Namespace) -> None:
                         paper_check=_preset_paper_check(preset),
                         status_bar=status_bar, trusted_browser=trusted_browser,
                         pinned_setup=pinned_setup,
-                        account_links_blocked=account_links_blocked)
+                        claude_blocks=_box_claude_blocks(entry))
     out = {"name": name, "ip": ip, "preset": args.preset,
            "browser": browser, "browser_trusted": trusted_browser,
            "agent": agent, "editor": editor,
@@ -4366,25 +4456,27 @@ def cmd_start(args: argparse.Namespace) -> None:
                 # counts reset for this run.
                 _box_activity_refresh(cname)
             _print_warnings(args.name, bar_w)
-        # The block on Claude's links to the Anthropic account: a blocked
-        # box's settings are written again at every start (a file that already
-        # blocks is left as it is); an allow saved while it was parked is
-        # written once, and cleared only once written. Any other agent box has
-        # Claude blocked always, and no word when it has no Claude settings
-        # file (nothing for the operator to do).
+        # The blocks on Claude's links to the Anthropic account and on auto
+        # mode: a blocked box's settings are written again at every start (a
+        # file that already blocks is left as it is); an allow saved while it
+        # was parked is written once, and cleared only once written. Any other
+        # agent box has Claude blocked always, and no word when it has no Claude
+        # settings file (nothing for the operator to do).
         box_agent = entry.get("agent", "none")
         if box_agent != "none":
             claude_box = box_agent == "claude"
-            blocked = _box_claude_blocked(box_agent, _entry_account_links_blocked(entry))
-            owed = claude_box and bool(entry.get(BOX_ACCOUNT_LINKS_PENDING))
-            if blocked or owed:
-                st = _box_account_links_now(cname, "on" if blocked else "off")
+            blocks = _box_claude_blocks(entry)
+            for sw in BOX_CLAUDE_SWITCHES:
+                owed = claude_box and bool(entry.get(sw.pending_key))
+                if sw not in blocks and not owed:
+                    continue
+                st = _box_claude_switch_now(sw, cname, "on" if sw in blocks else "off")
                 if claude_box or st != "absent":
-                    _print_warnings(args.name, _account_links_warnings(st))
-                if owed and st in BOX_ACCOUNT_LINKS_WRITTEN:
+                    _print_warnings(args.name, _claude_switch_warnings(sw, st))
+                if owed and st in BOX_CLAUDE_SWITCH_WRITTEN:
                     entries = load()
                     if isinstance(entries.get(args.name), dict):
-                        entries[args.name].pop(BOX_ACCOUNT_LINKS_PENDING, None)
+                        entries[args.name].pop(sw.pending_key, None)
                         save(entries)
         # A model changed while parked: the home was kept, so write it now —
         # only the halves that changed, and cleared only once written.
@@ -4735,19 +4827,22 @@ def cmd_settings(args: argparse.Namespace) -> None:
         die("invalid --status-bar-agents value")
     if bar is not None and agent == "none":
         die("a box without an agent has no status bar")
-    asked_links = getattr(args, "block_account_links", None)   # an older caller's namespace has none
-    links = None if asked_links is None or not named("account-links") else asked_links
-    if links is not None and agent != "claude":
-        die("only a Claude box has links to the Anthropic account")
-    if not harness_changed and not halves and bar is None and links is None:
+    # Claude's switches this change names, and what each is to be (an older
+    # caller's namespace has none).
+    switches = {sw: getattr(args, sw.field) for sw in BOX_CLAUDE_SWITCHES
+                if getattr(args, sw.field, None) is not None and named(sw.group)}
+    if agent != "claude":
+        for sw in switches:
+            die(CLAUDE_SWITCH_NOT_CLAUDE.format(what=sw.what))
+    if not harness_changed and not halves and bar is None and not switches:
         print(json.dumps({"name": args.name, "changed": False, "restarted": False,
                           "warnings": []}))
         return
     entry["model"], entry["effort"] = model, effort
     if bar is not None:
         entry["status_bar"] = bar       # a re-run below lays it into the fresh home
-    if links is not None:
-        entry[BOX_ACCOUNT_LINKS_KEY] = links    # likewise
+    for sw, block in switches.items():
+        entry[sw.blocked_key] = block   # likewise
     if new_h:
         entry["harness"] = new_h
     else:
@@ -4816,30 +4911,30 @@ def cmd_settings(args: argparse.Namespace) -> None:
                 entry["status_bar_pending"] = True
             entries[args.name] = entry
             save(entries)
-    links_state = None
-    if links is not None:
-        # The block on Claude's links to the Anthropic account: live into a
-        # running box (a re-run above laid the record into its fresh home
-        # already), else owed at its next start.
+    switch_states: "dict[BoxClaudeSwitch, str | None]" = {}
+    for sw, block in switches.items():
+        # A block on Claude's links to the Anthropic account or on auto mode:
+        # live into a running box (a re-run above laid the record into its
+        # fresh home already), else owed at its next start.
+        switch_states[sw] = None
         if running and not restarted:
-            links_state = _box_account_links_now(cname, "on" if links else "off")
-            warnings += _account_links_warnings(links_state)
-            if links_state in BOX_ACCOUNT_LINKS_WRITTEN:
-                entry.pop(BOX_ACCOUNT_LINKS_PENDING, None)
+            st = _box_claude_switch_now(sw, cname, "on" if block else "off")
+            warnings += _claude_switch_warnings(sw, st)
+            if st in BOX_CLAUDE_SWITCH_WRITTEN:
+                entry.pop(sw.pending_key, None)
+                switch_states[sw] = st
             else:
-                entry[BOX_ACCOUNT_LINKS_PENDING] = True
-                links_state = None
+                entry[sw.pending_key] = True
         elif not running:
-            entry[BOX_ACCOUNT_LINKS_PENDING] = True
+            entry[sw.pending_key] = True
         entries[args.name] = entry
         save(entries)
     out = {"name": args.name, "changed": True, "restarted": restarted, "warnings": warnings}
     if bar is not None:
         out["status_bar"] = states
-    if links is not None:
-        # Claude's state as the box's file now reads; None when not written
-        # live (a stopped box, or a write that did not land).
-        out["account_links"] = links_state
+    # Claude's state as the box's file now reads; None when not written live (a
+    # stopped box, or a write that did not land).
+    out.update({sw.key: st for sw, st in switch_states.items()})
     print(json.dumps(out))
 
 
@@ -4877,14 +4972,15 @@ def cmd_agents(args: argparse.Namespace) -> None:
             pass
         text = None
         bar = None
-        links_state = None
+        switch_states: "dict[str, str | None]" = {sw.key: None for sw in BOX_CLAUDE_SWITCHES}
         if running:
             # ONE exec per running box (the host bounds this call at two per
             # box): the status bar's state in each agent, then — for a Claude
-            # box — the account-links state after a marker line and its
-            # settings file after another.
-            read = ('[ "$3" = claude ] || exit 0; echo RS_ACCOUNT_LINKS; '
-                    f'( set -- read claude; {BOX_ACCOUNT_LINKS_SCRIPT} ); '
+            # box — each switch's state and its settings file, each after a
+            # marker line.
+            read = ('[ "$3" = claude ] || exit 0; '
+                    + "".join(f'echo {sw.marker}; ( set -- read claude; {sw.script} ); '
+                              for sw in BOX_CLAUDE_SWITCHES) +
                     'echo RS_SETTINGS_TEXT; '
                     '[ -f "$1" ] && head -c "$2" "$1" 2>/dev/null')
             try:
@@ -4897,10 +4993,11 @@ def cmd_agents(args: argparse.Namespace) -> None:
                                    capture_output=True, text=True,
                                    timeout=BOX_AGENT_SETTINGS_EXEC_TIMEOUT_S)
                 head, sep, body = (r.stdout or "").partition("RS_SETTINGS_TEXT\n")
-                head, lsep, links_out = head.partition("RS_ACCOUNT_LINKS\n")
+                for sw in reversed(BOX_CLAUDE_SWITCHES):
+                    head, found, state_out = head.partition(f"{sw.marker}\n")
+                    if found:
+                        switch_states[sw.key] = _parse_box_claude_switch(state_out)
                 bar = _parse_box_status_bar(head, list(BOX_STATUS_BAR_AGENTS))
-                if lsep:
-                    links_state = _parse_box_account_links(links_out)
                 if sep and r.returncode == 0 and len(body) <= BOX_AGENT_SETTINGS_MAX_BYTES:
                     text = body
             except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
@@ -4914,13 +5011,13 @@ def cmd_agents(args: argparse.Namespace) -> None:
                      "status_bar": _entry_status_bar(e),
                      "status_bar_pending": bool(e.get("status_bar_pending")),
                      "status_bar_agents": bar,
-                     # The block on Claude's links to the Anthropic account (a
-                     # Claude box only): the record, whether it is owed, and
-                     # what Claude's file says when the box runs.
-                     **({"account_links_blocked": _entry_account_links_blocked(e),
-                         "account_links_pending": bool(e.get(BOX_ACCOUNT_LINKS_PENDING)),
-                         "account_links_state": links_state}
-                        if agent == "claude" else {})})
+                     # The blocks on Claude's links to the Anthropic account
+                     # and on auto mode (a Claude box only): the record, whether
+                     # it is owed, and what Claude's file says when the box runs.
+                     **{k: v for sw in (BOX_CLAUDE_SWITCHES if agent == "claude" else ())
+                        for k, v in ((sw.blocked_key, _entry_switch_blocked(sw, e)),
+                                     (sw.pending_key, bool(e.get(sw.pending_key))),
+                                     (f"{sw.key}_state", switch_states[sw.key]))}})
     print(json.dumps(rows))
 
 
@@ -5349,6 +5446,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "Chrome and claude.ai artifacts (default on); changed later "
                         "with `settings "
                         "--block-account-links`")
+    c.add_argument("--block-auto-mode", dest="block_auto_mode",
+                   action=argparse.BooleanOptionalAction, default=True,
+                   help="take auto mode away from a Claude box, and set a saved auto "
+                        "mode back to bypass at every start (default on); changed "
+                        "later with `settings --block-auto-mode`")
     c.set_defaults(func=cmd_create)
 
     fo = sub.add_parser("folders",
@@ -5427,12 +5529,16 @@ def build_parser() -> argparse.ArgumentParser:
     st_.add_argument("--effort", default="", help="the Claude effort (empty: Claude's default)")
     st_.add_argument("--write", default=None,
                      help="the groups written (model,effort,harness,status-bar,"
-                          "account-links); the others keep the box's record "
+                          "account-links,auto-mode); the others keep the box's record "
                           "(default: all)")
     st_.add_argument("--block-account-links", dest="block_account_links",
                      action=argparse.BooleanOptionalAction, default=None,
                      help="block or allow a Claude box's links to the operator's "
                           "Anthropic account (absent: unchanged)")
+    st_.add_argument("--block-auto-mode", dest="block_auto_mode",
+                     action=argparse.BooleanOptionalAction, default=None,
+                     help="block or allow auto mode in a Claude box; blocking sets a "
+                          "saved auto mode back to bypass (absent: unchanged)")
     st_.add_argument("--status-bar", dest="status_bar",
                      action=argparse.BooleanOptionalAction, default=None,
                      help="RS's status bar in the box's agents (absent: unchanged)")

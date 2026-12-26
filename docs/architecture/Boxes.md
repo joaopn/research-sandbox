@@ -59,6 +59,7 @@ The box window takes a name (default `box-N`), a type, and the options below. Th
 |---|---|---|
 | Agent | None, or an agent the project carries (Claude, pi); model and effort for a Claude box | MCP tools need an agent |
 | Block links to the Anthropic account | On by default: Claude in the box gets no claude.ai connectors, no Remote Control, no Claude in Chrome and no claude.ai artifacts | Claude boxes; changeable later in ⚙ |
+| Block auto mode | On by default: Claude Code in the box does not offer its auto mode, and a saved auto mode is set back to bypass at every start | Claude boxes; changeable later in ⚙ |
 | Working mode | The dev box agent's working mode and Doer/Checker models | Dev boxes with an agent |
 | Test policy | Light (default) or Full, see [Dev lane](Dev-lane.md) | Same as the working mode |
 | Writing style | How the box's agent writes what you read: None (default), one of RS's styles or one of yours from Host → Writing styles, see [Working mode, test policy and writing style](../user-guide/working-mode.md); changeable later in ⚙ | Any box with an agent |
@@ -76,7 +77,7 @@ The box window takes a name (default `box-N`), a type, and the options below. Th
 
 Field values are stored in a private file on the host and copied into the box's home before it first starts. The box gets them as environment variables; they never appear in the workspace, a command line or a log. A dev box's PAT is kept by Gitea with the mirror; RS stores none.
 
-A box agent's model can be changed later in the project's ⚙ panel under Box agents, and so can a Claude box's block on links to the Anthropic account. Claude sessions started in the box afterwards follow it; a stopped box takes it when it next starts. A box added before this switch existed is blocked from its next start. A box whose agent is pi carries Claude Code too, and Claude there is always blocked, with no switch. A web app in a box that listens on its loopback address (`127.0.0.1` or `::1`) gets a tab through ⚙ → Ports, with that box as the target.
+A box agent's model can be changed later in the project's ⚙ panel under Box agents, and so can a Claude box's blocks on links to the Anthropic account and on auto mode. Claude sessions started in the box afterwards follow the change; a stopped box takes it when it next starts. A box added before one of these switches existed counts as blocked: it follows from its next start, once the project had the Update that brings the switch. A box whose agent is pi carries Claude Code too, and Claude there is always blocked, with no switches. A web app in a box that listens on its loopback address (`127.0.0.1` or `::1`) gets a tab through ⚙ → Ports, with that box as the target.
 
 ## What a box sees
 
@@ -104,7 +105,7 @@ Each box adds a terminal tab (`<box> (CLI)`). It can also add an editor tab, a `
 |---|---|
 | Add | Waits until the box has finished booting (clone, setup); a failed boot stops the box and shows its log |
 | Model change in ⚙ | Written into the running box at once |
-| Links to the Anthropic account changed in ⚙ | Written into the running box at once; a stopped box takes it at its next start. While the box is blocked, every start writes the block again |
+| Links to the Anthropic account, or auto mode, changed in ⚙ | Written into the running box at once, without a restart; a stopped box takes it at its next start. While the box is blocked, every start writes the block again |
 | Folders, working mode, test policy, writing style or ports changed in ⚙ | The box restarts fresh |
 | Project stop | The boxes stop with it |
 | Project start | Every box that was running runs again as it was: the same container, with its login and its installs. A stopped box stays stopped |

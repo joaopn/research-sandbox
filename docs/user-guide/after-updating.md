@@ -84,9 +84,9 @@ Each project and each Claude box now has a switch, **Block links to the Anthropi
 
 ## Once: the update that blocks auto mode
 
-Each project now has a switch, **Block auto mode**, on by default. Claude Code can offer to switch to its auto mode; accepting made auto mode the default of every later session, and bypass was no longer offered. While the switch is on, Claude Code does not offer auto mode, and a saved auto mode is set back to bypass.
+Each project and each Claude box now has a switch, **Block auto mode**, on by default. Claude Code can offer to switch to its auto mode; accepting made auto mode the default of every later session, and bypass was no longer offered. While the switch is on, Claude Code does not offer auto mode, and a saved auto mode is set back to bypass.
 
-Restart the broker once and rebuild the browser UI, as in the table above. A project created before this update follows at its next **Start**; it needs no Update for it. The change reaches Claude sessions started afterwards: close a session that is in auto mode and resume it. To use auto mode in a project, open its ⚙ window, Agents section, and choose **Allow** on the row **Auto mode**.
+Restart the broker once and rebuild the browser UI, as in the table above. A project created before this update follows at its next **Start**; it needs no Update for it. Its boxes follow only after the project's next **Update**, because the tool that starts boxes lives inside the project; until then a box has no row for auto mode in the ⚙ window, and adding a box with auto mode allowed is refused with a request to update the project. The change reaches Claude sessions started afterwards: close a session that is in auto mode and resume it. To use auto mode, open the project's ⚙ window, Agents section, and choose **Allow** on the row **Auto mode**, or on the box's row.
 
 ## Once: the update that makes the web block a choice
 

@@ -2933,6 +2933,8 @@ async def broker_box_add_handler(request: web.Request) -> web.Response:
             # absent means the default (blocked); the broker request refuses a
             # non-bool.
             "block_account_links": body.get("block_account_links"),
+            # The block on Claude Code's auto mode in a Claude box — likewise.
+            "block_auto_mode": body.get("block_auto_mode"),
             # Keep the notes' history on Gitea — RAW like `browser`: the broker
             # request refuses anything but a bool.
             "history": body.get("history")}
@@ -3005,7 +3007,9 @@ async def broker_box_settings_handler(request: web.Request) -> web.Response:
               "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
               "status_bar",
               # the box's switch for Claude's links to the Anthropic account
-              "block_account_links"):
+              "block_account_links",
+              # the box's switch for Claude Code's auto mode
+              "block_auto_mode"):
         if body.get(k) is not None:
             args[k] = body[k]
     status, reply = await _relay(request, "box_settings", args)
@@ -4140,7 +4144,9 @@ async def broker_dev_box_handler(request: web.Request) -> web.Response:
             "status_bar": body.get("status_bar"),
             # The block on Claude's links to the Anthropic account — RAW,
             # absent ⇒ blocked.
-            "block_account_links": body.get("block_account_links")}
+            "block_account_links": body.get("block_account_links"),
+            # The block on Claude Code's auto mode — RAW, absent ⇒ blocked.
+            "block_auto_mode": body.get("block_auto_mode")}
     op_id = _mint_op_id(project, "dev-box")
     try:
         reply = await broker_call("dev_box_provision", args,
