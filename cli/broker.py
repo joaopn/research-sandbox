@@ -418,6 +418,34 @@ def _verb_style_remove(args: dict, _progress=None) -> dict:
     return rscore.style_remove(req)
 
 
+# --- the skill collection ---------------------------------------------------
+# All inline and token-gated. The list and the defaults are file work; a
+# project's skills reach a running project under ONE deadline, like mcp_wire.
+
+def _verb_skill_list(args: dict, _progress=None) -> dict:
+    """The collection, its defaults and who has what on; with a project, that
+    project's own."""
+    safe = {k: v for k, v in args.items() if k in SKILL_LIST_WEBUI_FIELDS}
+    req = rscore.SkillListRequest.from_kwargs(**safe)
+    return rscore.skill_list(req)
+
+
+def _verb_skill_set(args: dict, _progress=None) -> dict:
+    """A project's whole list of skills; refused `busy` while that project is
+    in the lifecycle lane (_INLINE_PROJECT_KEY)."""
+    deadline = rscore._mcp_deadline()
+    safe = {k: v for k, v in args.items() if k in SKILL_SET_WEBUI_FIELDS}
+    req = rscore.SkillSetRequest.from_kwargs(**safe)
+    return rscore.skill_set(req, deadline=deadline)
+
+
+def _verb_skill_default(args: dict, _progress=None) -> dict:
+    """The project types whose new projects start with one skill on."""
+    safe = {k: v for k, v in args.items() if k in SKILL_DEFAULT_WEBUI_FIELDS}
+    req = rscore.SkillDefaultRequest.from_kwargs(**safe)
+    return rscore.skill_default(req)
+
+
 # --- the MCP gateway's server list (Services → MCP) -------------------------
 # All inline and token-gated. Each takes ONE deadline (rscore.MCP_INLINE_DEADLINE_S)
 # that every docker call inside it shares, and takes the list lock without
@@ -1374,6 +1402,9 @@ CREATE_WEBUI_FIELDS = frozenset({
     # files inside the container; tiers, pi ids and levels are shape-checked.
     "harness_mode", "doer_model", "checker_model", "pi_doer_model", "pi_doer_thinking",
     "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
+    # The skills of RS's collection that are on: IN-BOX, a list of ids checked
+    # against the catalog, each a file set of RS's own.
+    "skills",
     # The agent the doer and the checker run on (the same class; a project
     # only, never a box).
     "doer_agent", "checker_agent",
@@ -1918,6 +1949,10 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       "pi_doer_model", "pi_doer_thinking",
                                       "pi_checker_model", "pi_checker_thinking",
                                       "test_policy", "style",
+                                      # The skills that are on (ids of RS's
+                                      # catalog), validated by the same
+                                      # delegation.
+                                      "skills",
                                       "doer_agent", "checker_agent",
                                       # The project's agent SET (an enum list,
                                       # in-box): absent ⇒ the workflow preset;
@@ -1990,6 +2025,11 @@ HOST_SETTINGS_SET_WEBUI_FIELDS = frozenset({"pids_limit", "reset",
 # description and a text that are only ever stored as JSON values.
 STYLE_SET_WEBUI_FIELDS = frozenset({"name", "description", "text"})
 STYLE_NAME_WEBUI_FIELDS = frozenset({"name"})
+# The skill collection: a project's name, ids of RS's catalog and names of
+# project types, each checked against what there is.
+SKILL_LIST_WEBUI_FIELDS = frozenset({"project"})
+SKILL_SET_WEBUI_FIELDS = frozenset({"project", "skills"})
+SKILL_DEFAULT_WEBUI_FIELDS = frozenset({"name", "types"})
 
 # The MCP gateway's server list (Services → MCP). An address and header
 # NAMES are operator text; header VALUES are secrets that go only into the 0600
@@ -2433,6 +2473,9 @@ VERBS = {
     "style_list": _verb_style_list,
     "style_set": _verb_style_set,
     "style_remove": _verb_style_remove,
+    "skill_list": _verb_skill_list,
+    "skill_set": _verb_skill_set,
+    "skill_default": _verb_skill_default,
     "mcp_server_list": _verb_mcp_server_list,
     "aldine_off": _verb_aldine_off,
     "aldine_status": _verb_aldine_status,
@@ -3578,6 +3621,7 @@ _INLINE_PROJECT_KEY = {
     "port_add": "project", "port_remove": "project", "port_detect": "project",
     "box_web_address": "project",
     "mcp_wire": "project",
+    "skill_set": "project",
     "track_reader": "project",
 }
 # Inline verbs that take the host-wide lifecycle flock (non-blocking). Empty

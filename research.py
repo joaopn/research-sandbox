@@ -593,6 +593,8 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         status_bar=args.status_bar,
         block_account_links=args.block_account_links,
         block_auto_mode=args.block_auto_mode,
+        skills=(None if args.skills is None
+                else [n.strip() for n in args.skills.split(",") if n.strip()]),
         **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
         **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
     )
@@ -1117,6 +1119,39 @@ def cmd_style_remove(args: argparse.Namespace) -> None:
     req = _build(rscore.StyleNameRequest, name=args.name)
     _call(rscore.style_remove, req)
     print(f"removed writing style {req.name!r}")
+
+
+# --- the skill collection (`research skill ...`) -------------------------------
+
+def cmd_skill_list(_args: argparse.Namespace) -> None:
+    payload = _call(rscore.skill_list, _build(rscore.SkillListRequest))
+    for g in payload["groups"]:
+        rows = [s for s in payload["skills"] if s["group"] == g["id"]]
+        if rows:
+            print(g["label"])
+        for s in rows:
+            print(f"  {s['id']}  {s['description']}")
+            print(f"    new projects: {', '.join(s['default_types']) or '(none)'}")
+            print(f"    on in: {', '.join(s['projects']) or '(no project)'}")
+    print("Installed by RS")
+    for row in payload["installed"]:
+        print(f"  {row['command']}  ({row['when']})  {row['description']}")
+
+
+def cmd_skill_set(args: argparse.Namespace) -> None:
+    req = _build(rscore.SkillSetRequest, project=args.project, skills=args.skills)
+    out = _call(rscore.skill_set, req)
+    print(f"skills of {req.project}: {', '.join(req.skills) or '(none)'}; "
+          + ("sessions started from now on follow it" if out["state"] == "applied"
+             else "applied at the project's next start"))
+    rscore._report_warnings(out.get("warnings"))
+
+
+def cmd_skill_default(args: argparse.Namespace) -> None:
+    req = _build(rscore.SkillDefaultRequest, name=args.name, types=args.types)
+    _call(rscore.skill_default, req)
+    print(f"saved: {req.name!r} is on in new projects of type "
+          f"{', '.join(req.types) or '(none)'}; existing projects keep their skills")
 
 
 def cmd_project_destroy(args: argparse.Namespace) -> None:
@@ -3199,6 +3234,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "that RS did not install and that is not built into the agent "
                         "(unset = off)")
     _add_harness_args(c, "project")
+    c.add_argument("--skills", metavar="ID[,ID...]",
+                   help="the skills of RS's collection the project starts with (see "
+                        "`skill list`; \"\" = none; unset = the defaults of its type; only "
+                        "for a workflow with its own inner Docker)")
     c.add_argument("--dev-repo", dest="dev_repo", metavar="REPO",
                    help="REQUIRED with a dev workflow (--workflow dev; refused "
                         "with dev-local, whose repo is made for it): the name "
@@ -4012,6 +4051,25 @@ def build_parser() -> argparse.ArgumentParser:
                                              "(refused while a project or box is set to it)")
     str_.add_argument("name")
     str_.set_defaults(func=cmd_style_remove)
+
+    ski = sub.add_parser(
+        "skill",
+        help="the skills RS ships that a project can have switched on")
+    ski_sub = ski.add_subparsers(dest="skill_action", required=True)
+    ski_sub.add_parser("list", help="list the skills, the project types that start with "
+                                    "each and the projects that have it on, then the "
+                                    "skills RS installs by a project's type"
+                       ).set_defaults(func=cmd_skill_list)
+    sks = ski_sub.add_parser("set", help="set which skills a project has on: its whole list")
+    sks.add_argument("project")
+    sks.add_argument("skills", nargs="*", metavar="ID", help="no id switches every skill off")
+    sks.set_defaults(func=cmd_skill_set)
+    skd = ski_sub.add_parser("default", help="set the project types whose new projects start "
+                                             "with a skill on, in place of RS's defaults")
+    skd.add_argument("name")
+    skd.add_argument("types", nargs="*", metavar="TYPE",
+                     help="project types (`workflow list`); no type: off in every new project")
+    skd.set_defaults(func=cmd_skill_default)
 
     wu = sub.add_parser("webui", help="manage the optional browser UI container")
     wu_sub = wu.add_subparsers(dest="webui_action", required=True)

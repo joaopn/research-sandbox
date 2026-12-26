@@ -59,7 +59,7 @@
 #       writing style} — the writing-style switch
 #     ~/.claude/skills/<id>/ — each skill of RS's collection that is on
 #       (RS_HARNESS_SKILLS), with the files skills/LIST gives it. A folder of
-#       that name RS did not write is left alone, and the run fails.
+#       that name RS did not write is left alone and reported (skill_fault).
 #       ~/.claude/rs/skills is the record: a line a skill RS installed here, its
 #       id and then its files; without one there is no record
 #     ~/.claude/skills/rs-plan/SKILL.md, ~/.claude/skills/rs-work/SKILL.md —
@@ -249,6 +249,9 @@
 # neither. RS_HARNESS_PI_ANALYST_OLD says the same of pi's analyst alone.
 # RS_HARNESS_PI_LAB_OLD (RS_HARNESS_TRACKING only) says the deployed RS rules
 # extension for pi is older than a lab project's helpers need.
+# A collection skill that could not be brought to its switch prints one line,
+# `RS_HARNESS_SKILL <kind> <id> [<folder>]` (skill_fault), which the host turns
+# into a sentence of its own: the line above is for everything else.
 set -u
 
 SRC=$(cd "$(dirname "$0")" && pwd) || { echo RS_HARNESS_INSTALL_FAILED; exit 0; }
@@ -598,6 +601,14 @@ skill_files() {
     [ ! -f "$1" ] || sed -n "s/^$2 //p" "$1"
 }
 
+# skill_fault KIND ID [FOLDER] — one collection skill's fault, for the host
+# (parsed by rscore._harness_skill_faults): `foreign`, FOLDER has the skill's
+# name and RS did not write it; `left`, the skill is off and FOLDER holds files
+# RS did not write; `missing`, this suite does not carry the skill.
+skill_fault() {
+    echo "RS_HARNESS_SKILL $*"
+}
+
 # The collection's skills that are on, split the same way as the lists of
 # servers above. One this suite does not carry is reported here, once, and
 # stays in the list: an installed copy of it is not removed.
@@ -611,7 +622,7 @@ for s in ${RS_HARNESS_SKILLS:-}; do
     SKILLS_ON="$SKILLS_ON $s"
     if [ -z "$(skill_files "$SRC/skills/LIST" "$s")" ]; then
         warn "this project's copy of RS does not hold the skill $s, so it was not installed"
-        FAILED=1
+        skill_fault missing "$s"
     fi
 done
 set +f
@@ -648,18 +659,19 @@ skill_collection() {
             skill_clear "$1/$id" $files
             [ -d "$1/$id" ] || continue
             rmdir "$1/$id" 2>/dev/null && continue
-            FAILED=1
             if [ -n "$(ls -A "$1/$id")" ]; then
                 warn "the skill $id is off, but its folder $1/$id holds files RS did not write, so it was left in place"
+                skill_fault left "$id" "$1/$id"
             else
                 warn "could not remove $1/$id"
+                FAILED=1
             fi
         done < "$2"
     fi
     for id in $SKILLS_ON; do
         if { [ -e "$1/$id" ] || [ -L "$1/$id" ]; } && [ -z "$(skill_files "$2" "$id")" ]; then
             warn "the skill $id was not installed: RS did not write the folder $1/$id, which has its name. Rename or remove that folder and switch the skill on again"
-            FAILED=1
+            skill_fault foreign "$id" "$1/$id"
             continue
         fi
         old=$(skill_files "$2" "$id")

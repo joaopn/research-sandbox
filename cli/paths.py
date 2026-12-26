@@ -84,6 +84,10 @@ def model_defaults_file() -> Path:
     return node_dir() / "model-defaults.json"
 
 
+def skill_defaults_file() -> Path:
+    return node_dir() / "skill-defaults.json"
+
+
 def box_registry_file() -> Path:
     return node_dir() / "box-registry.json"
 
