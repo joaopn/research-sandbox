@@ -318,6 +318,12 @@ BOX_IMAGE_MISSING_MSG = ("box {name!r} cannot run: its box image is not in the "
                          "project (the project's last Update could not bring it up "
                          "to date); Update the project, and if that fails, "
                          "Rebuild all on Host → Software")
+# A browser box created here while the project does not hold the browser image,
+# which only a box add from the host brings in (browser-reachable: no command).
+BOX_IMAGE_BROWSER_ABSENT_MSG = ("box {name!r} cannot be created here yet: it runs on "
+                                "the browser box image, which this project does not "
+                                "hold — add the project's first box of this kind from "
+                                "its Add-box window; later ones can be created here")
 # Browser variant: + @playwright/mcp + Chromium, wired into the box's claude.
 BOX_IMAGE_BROWSER = "rs-sandbox-box-browser:latest"
 # The browser image's baked stdio MCP server name(s). ⚠ MIRROR of
@@ -3307,10 +3313,11 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
             mount = app_dist_mount(key)
             app_mounts += ["-v", f"{mount}:{mount}:ro"]
         preset_setup = _fill_pinned_setup(name, preset_setup)
-    # The box image must already be in the project: RS brings it in (a box add,
-    # a project's Update) and removes it when an Update could not bring it up to
-    # date. A run never fetches one (`--pull never` below), and the container
-    # is left as it is when the image is missing.
+    # The box image must already be in the project: RS brings it in (the ordinary
+    # one at the project's create, the browser one at the first browser box added
+    # from the host, both at a project's Update) and removes it when an Update
+    # could not bring it up to date. A run never fetches one (`--pull never`
+    # below), and the container is left as it is when the image is missing.
     if _docker("image", "inspect", image).returncode != 0:
         die(BOX_IMAGE_MISSING_MSG.format(name=name))
     _docker("rm", "-f", cname)  # idempotent
@@ -3920,6 +3927,12 @@ def cmd_create(args: argparse.Namespace) -> None:
     if clash:
         die(f"preset MCP server name(s) {', '.join(clash)} collide with the "
             f"browser image's baked tools; rename them or drop the browser")
+    # The browser image comes with the project's first browser box added from the
+    # host (box_add brings it in before it runs this). Asked before the
+    # trusted-browser gate, which would read a missing image as an old one, and
+    # before any state write.
+    if browser and _docker("image", "inspect", BOX_IMAGE_BROWSER).returncode != 0:
+        die(BOX_IMAGE_BROWSER_ABSENT_MSG.format(name=name))
     # Trusted browser: chosen here, recorded, fixed after. Two-gate lockstep
     # with box_add (which refuses the same three first, before any host side
     # effect); this gate covers the path inside the project's container. Before any state write.

@@ -5846,7 +5846,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
 
     Failure policy:
       • Missing prerequisites / bad inputs → die() (SystemExit), aborts.
-      • A box image that cannot be brought in → aborts the whole
+      • The ordinary box image cannot be brought in → aborts the whole
         create (fail-explicit; the partial project is left standing so it can
         be inspected or destroyed and retried).
 
@@ -6454,14 +6454,15 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
             _stage_node_dist(container_name,
                              deploy_local=service_flags.get("node", False))
         # Box harness (STAGE_DIND_UNIFY — a standing dind utility, no longer an
-        # opt-in): stage the rs-sandbox CLI (no longer baked) + bring both box
-        # images in and record them (the marker was written above).
+        # opt-in): stage the rs-sandbox CLI (no longer baked) + bring the
+        # ordinary box image in and record it (the marker was written above).
+        # The browser one comes with the first browser box added from the host
+        # (_ensure_box_harness).
         _stage_rs_sandbox(container_name)
-        for _host_base, _repo, _latest in _BOX_IMAGES:
-            _result = _bring_box_image(container_name, network, workspace_path,
-                                       _host_base)
-            if _result.reason:
-                die(_result.reason)
+        _result = _bring_box_image(container_name, network, workspace_path,
+                                   _BOX_IMAGES[0][0])
+        if _result.reason:
+            die(_result.reason)
         # Stage the resolved box-preset catalog so the project container's rs-sandbox
         # can resolve presets for a directly-invoked `rs-sandbox create`
         # (box_add refreshes it live; STAGE_BOX_EXT_UX). Best-effort.
@@ -20506,7 +20507,8 @@ def _write_box_image_record(workspace_path: "Path", repo: str, image_id: str,
 def _bring_box_image(container: str, network: str, workspace_path: "Path",
                      host_base: str) -> BoxImageResult:
     """Bring ONE box image into a project: the only way a box image enters a
-    project (create, a box add that finds it absent, every re-creation).
+    project (create, for the ordinary one; a box add that finds it absent;
+    every re-creation).
 
     The host's `rs-<base>:latest` is the current image. When the project's
     record holds that same id, it is pulled by the recorded digest and retagged
@@ -20648,9 +20650,10 @@ def _ensure_box_harness(container: str, network: str, workspace_path: "Path",
     """Make the box harness usable in a RUNNING dind project for a box add:
     stage the rs-sandbox CLI if absent, and bring the ONE box image this box
     needs (base, or browser when ``want_browser``) into the project when its
-    inner store does not hold it (a project whose Update could not bring it
-    up to date lost it). An image the
-    project holds is reused: it was brought up to date at the last start."""
+    inner store does not hold it: the browser image at the project's first
+    browser box (create brings the ordinary one only), or either one after an
+    Update that could not bring it up to date. An image the project holds is
+    reused; its Update is what brings it up to date."""
     if not run_quiet(["docker", "exec", "-u", "research", container, "test", "-e",
                       "/usr/local/bin/rs-sandbox"]):
         _stage_rs_sandbox(container)

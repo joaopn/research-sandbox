@@ -118,6 +118,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 - A box sees nothing of its project unless the operator gives it.
 - Box types are data over two images; new types need no image build.
 - A box is rebuilt from its saved settings at its project's Update, which only its workspace survives; a stop and start of the project keeps it as it is.
+- A project is created with the ordinary box image only; the browser image comes with its first browser box, added from the box window.
 - A project's boxes move to the current box image at its Update; a box image that cannot be brought in stops its boxes with an error.
 
 ### [Dev lane](Dev-lane.md)

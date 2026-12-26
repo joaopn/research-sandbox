@@ -64,7 +64,7 @@ The box window takes a name (default `box-N`), a type, and the options below. Th
 | Writing style | How the box's agent writes what you read: None (default), one of RS's styles or one of yours from Host → Writing styles, see [Working mode, test policy and writing style](../user-guide/working-mode.md); changeable later in ⚙ | Any box with an agent |
 | MCP tools | The servers under Services → MCP that the project's own agent has, none ticked; the gateway refuses the box every other one, see [MCP servers](MCP-servers.md#wiring) | Needs an agent; changeable later under Services → MCP |
 | Editor | A code-server editor tab for the box, also in a project whose own editor is off; adding the first such box then takes longer, since the editor's files are copied into the project | — |
-| Browser | Browser image with Playwright and headless Chromium | Not on dev boxes |
+| Browser | Browser image with Playwright and headless Chromium; adding a project's first browser box takes longer, since the image is copied into the project | Not on dev boxes |
 | Trusted browser | Every browser tool; without it nine risky actions are blocked | Needs Browser; fixed at create |
 | rs-fetch | Read-only fetch of dev-lane agent work into a clone in the box | Needs Gitea; not on dev boxes; not with Gitea history |
 | Gitea history | Notes pushed to a private Gitea repo; `main` can grow but never be rewritten | Types that offer it; needs Gitea and a box name |
@@ -127,6 +127,8 @@ Removing a box keeps its mailbox, so a sharing box added later under the same na
 **A box is rebuilt from its saved settings; only its workspace persists.** At a project's Update, and when a setting that needs it changes, RS runs a box again from its saved settings in a new container; a box that was stopped on purpose gets its new container at its next start. A box therefore gets the settings it was given, whatever happened inside it. The cost is a fresh login and a repeated setup each time. A project's stop and start keeps its boxes as they are.
 
 **A project's boxes run the current box image from its Update.** RS compares the image a project holds with the one Rebuild all last built, by the image itself rather than a version number, and brings the new one in at the project's Update. Start never switches image. If the image cannot be brought in, the boxes that use it are stopped rather than run on the old image, and the Update ends with an error naming the cause. The cost is a slower Update after each box image change.
+
+**A project gets the browser image with its first browser box.** Creating a project brings in the ordinary box image only. The browser image, which is much larger, comes in when the project's first browser box is added from the box window. From then on the project's agent can create browser boxes too, and the project's Update brings both images up to date. A project that never uses a browser box is created faster and takes less disk space. The cost is that a project's agent cannot create its first browser box by itself: `rs-sandbox create` refuses it with a message that names the Add-box window.
 
 **A browser box is restricted unless added as trusted.** Text on a web page can steer an agent, so nine risky browser actions are blocked by default. Trust is chosen when the box is added and cannot be granted from inside it; changing it means removing and re-adding the box.
 
