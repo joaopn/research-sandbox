@@ -15,6 +15,10 @@
 # Hardened by the service as the agent is (no capability, no privilege gain,
 # uid 1000); the container is the boundary.
 #
+# The image holds no browser and no fonts: RS downloads the pinned browser once,
+# when the operator switches the tier on (fetch-browser.py, run by
+# cli/rscore.py), and the service mounts it into each sidecar.
+#
 # Pins come from versions.env (build args passed by the host):
 #   NODE_VERSION                   the node seed's pin (the tool server's Node)
 #   SEARCH_PLAYWRIGHT_MCP_VERSION  the tool server, the browser tier's too
@@ -23,12 +27,12 @@
 #                                  a client of another Playwright version,
 #                                  "428 Precondition Required"), checked below
 #   CAMOUFOX_VERSION               the camoufox package
-#   CAMOUFOX_BROWSER_VERSION       the camoufox browser build its fetch step
+#   CAMOUFOX_BROWSER_VERSION       the camoufox browser build fetch-browser.py
 #                                  downloads (`camoufox fetch official/<it>`)
 #   CAMOUFOX_BROWSER_SHA256        that download's sha256 (camoufox checks the
 #                                  download against its release index's
-#                                  checksum; the build checks that checksum
-#                                  is this one)
+#                                  checksum; fetch-browser.py checks that
+#                                  checksum is this one)
 # The base is pinned by tag.
 FROM python:3.12.16-slim-bookworm
 
@@ -80,36 +84,25 @@ if mm(node) != mm(pip):
 print(f"Playwright versions agree: tool server {node}, pip {pip}")
 PYEOF
 
-# Firefox's GTK and X libraries (the list Playwright keeps for Firefox),
-# dumb-init (it reaps the browser's processes), and camoufox's browser at its
-# pin, into a cache folder every user reads. The fetch is checked: the build
-# fails when the installed browser is not the pinned one.
-ENV XDG_CACHE_HOME=/opt/camoufox-cache
+# Firefox's GTK and X libraries (the list Playwright keeps for Firefox) and
+# dumb-init (it reaps the browser's processes).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends dumb-init \
  && playwright install-deps firefox \
  && rm -rf /var/lib/apt/lists/*
-RUN camoufox fetch "official/${CAMOUFOX_BROWSER_VERSION}" \
- && camoufox list installed | grep -F "${CAMOUFOX_BROWSER_VERSION}" \
- && chmod -R a+rX "$XDG_CACHE_HOME"
-# The one folder camoufox writes when it starts a browser (the fontconfig
-# file of the fingerprint it picks) is the sidecar user's; the rest stays
-# root's, read-only.
-RUN python3 - <<'PYEOF'
-import glob, json, os, sys
-want = os.environ["CAMOUFOX_BROWSER_SHA256"]
-found = [json.load(open(p)).get("sha256") for p in
-         glob.glob(os.path.join(os.environ["XDG_CACHE_HOME"], "camoufox", "browsers", "official",
-                                os.environ["CAMOUFOX_BROWSER_VERSION"] + "-*", "version.json"))]
-if found != [want]:
-    sys.exit(f"rs-search-stealth: the camoufox browser {os.environ['CAMOUFOX_BROWSER_VERSION']} "
-             f"was downloaded with the checksum {found}, not the pinned CAMOUFOX_BROWSER_SHA256 "
-             f"{want}; the release or its index changed, so the pin in versions.env has to be "
-             f"checked and moved deliberately")
-print("camoufox browser checksum matches the pin")
-PYEOF
-RUN mkdir -p "$XDG_CACHE_HOME/camoufox/fontconfig" \
- && chown 1000:1000 "$XDG_CACHE_HOME/camoufox/fontconfig"
+
+# The fingerprint data camoufox starts a browser with (under 2 MB, in camoufox's
+# own Python packages, which the sidecar's user cannot write): camoufox installs
+# it at its pin, checked, and would otherwise try to at each start.
+RUN python3 -c "from camoufox.fpgen_model import ensure_fpgen_model; ensure_fpgen_model()"
+
+# The browser this image runs, which it does not hold: fetch-browser.py downloads
+# it, once, into a folder that is mounted here read-only in every sidecar. The
+# pin stays in the environment, for that program and for the service, which
+# checks the download against it (service.py stealth_browser_pin).
+ENV XDG_CACHE_HOME=/opt/camoufox-cache \
+    CAMOUFOX_BROWSER_VERSION=${CAMOUFOX_BROWSER_VERSION} \
+    CAMOUFOX_BROWSER_SHA256=${CAMOUFOX_BROWSER_SHA256}
 
 # The sidecar's user (uid 1000, what the service runs it as) and the output
 # folder's mount point.
@@ -118,8 +111,9 @@ RUN useradd -m -u 1000 -s /bin/sh browser \
  && chown browser:browser /output
 
 COPY container/search/stealth-start.py /opt/rs-search-stealth/start.py
+COPY container/search/stealth-fetch.py /opt/rs-search-stealth/fetch-browser.py
 COPY container/search/stealth-config.json /opt/rs-search-stealth/config.json
-RUN chmod 755 /opt/rs-search-stealth/start.py \
+RUN chmod 755 /opt/rs-search-stealth/start.py /opt/rs-search-stealth/fetch-browser.py \
  && chmod 644 /opt/rs-search-stealth/config.json
 
 USER browser

@@ -171,8 +171,22 @@ SEARXNG_IMAGE = os.environ.get("RS_SEARCH_SEARXNG_IMAGE", "")
 # The browser tiers (search.TIER_NAMES — MIRROR) and the image of each one's
 # sidecar (search.BROWSER_IMAGE / STEALTH_IMAGE, handed over by the host).
 TIER_NAMES = ("browser", "stealth")
+DEFAULT_TIERS = {"browser": True, "stealth": False}      # search.default_tiers — MIRROR
 SIDECAR_IMAGES = {"browser": os.environ.get("RS_SEARCH_BROWSER_IMAGE", ""),
                   "stealth": os.environ.get("RS_SEARCH_STEALTH_IMAGE", "")}
+# The stealth browser's download, mounted read-only here by the host
+# (search.SERVICE_STEALTH_BROWSER_DIR — MIRROR), and where a stealth sidecar
+# reads it (Dockerfile.stealth XDG_CACHE_HOME — MIRROR): camoufox's own folder
+# is STEALTH_FOLDER in it. FONTCONFIG_DIR is the one folder in that a start of
+# the browser writes to; the download makes it last (stealth-fetch.py), so a
+# download that has it is complete.
+STEALTH_BROWSER_DIR = "/var/lib/rs-search-stealth-browser"
+SIDECAR_BROWSER = "/opt/camoufox-cache"
+STEALTH_FOLDER = "camoufox"
+FONTCONFIG_DIR = "fontconfig"
+# The file without which camoufox deletes its folder as an older version's
+# (camoufox's multiversion.COMPAT_FLAG).
+STEALTH_FLAG = ".0.5_FLAG"
 # The VPN gateway's image (search.VPN_IMAGE).
 VPN_IMAGE = os.environ.get("RS_SEARCH_VPN_IMAGE", "")
 
@@ -206,6 +220,11 @@ AGENT_UID = 1000
 SIDECAR_PORT = 8931
 SIDECAR_PATH = "/mcp"
 SIDECAR_OUTPUT = "/output"
+# What a stealth sidecar mounts besides: the download, which it cannot change, and
+# a folder of its own where the browser's start writes its font settings.
+STEALTH_MOUNTS = ["-v", f"{STEALTH_BROWSER_DIR}:{SIDECAR_BROWSER}:ro",
+                  "--tmpfs", f"{SIDECAR_BROWSER}/{STEALTH_FOLDER}/{FONTCONFIG_DIR}:"
+                             f"uid={AGENT_UID},gid={AGENT_UID},mode=0755"]
 # The plain tier's tool server, as the agent's tool list names it (the
 # server's file is in the agent image).
 PLAIN_SERVER = {"type": "stdio", "command": "python3", "args": ["/opt/rs-search-agent/tools.py"]}
@@ -874,7 +893,7 @@ def read_settings() -> dict | None:
             data["recent"] = DEFAULT_RECENT     # missing (an older host) or bad
         t = s.get("tiers")
         if t is None:
-            s["tiers"] = {n: True for n in TIER_NAMES}      # an older host: both on
+            s["tiers"] = dict(DEFAULT_TIERS)                # an older host
         elif not (isinstance(t, dict) and set(t) == set(TIER_NAMES)
                   and all(isinstance(t[n], bool) for n in TIER_NAMES)):
             return None
@@ -1293,6 +1312,32 @@ _searxng_lock = threading.Lock()
 
 def image_present(image: str) -> bool:
     return bool(image) and docker("image", "inspect", image).returncode == 0
+
+
+def stealth_browser() -> dict | None:
+    """{version, sha256} of the stealth browser that is downloaded, or None when
+    there is none or its download is not complete."""
+    folder = os.path.join(STEALTH_BROWSER_DIR, STEALTH_FOLDER)
+    if not (os.path.exists(os.path.join(folder, STEALTH_FLAG))
+            and os.path.isdir(os.path.join(folder, FONTCONFIG_DIR))):
+        return None
+    try:
+        with open(os.path.join(folder, "config.json"), "rb") as f:
+            active = json.load(f)["active_version"]
+        with open(os.path.join(folder, active, "version.json"), "rb") as f:
+            found = json.load(f)
+        return {"version": f"{found['version']}-{found['build']}", "sha256": found["sha256"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def stealth_browser_pin() -> dict:
+    """{version, sha256} of the stealth browser the stealth image runs, as the
+    image's environment names it."""
+    r = docker("image", "inspect", "-f", "{{json .Config.Env}}", SIDECAR_IMAGES["stealth"])
+    env = dict(e.partition("=")[::2] for e in json.loads(r.stdout)) if r.returncode == 0 else {}
+    return {"version": env.get("CAMOUFOX_BROWSER_VERSION"),
+            "sha256": env.get("CAMOUFOX_BROWSER_SHA256")}
 
 
 def container_state(name: str) -> tuple[str, dict]:
@@ -4440,6 +4485,11 @@ def start_sidecars(rec: dict, labels: list[str], lanes: list[dict],
                                        "runner; the operator restarts it (Restart under "
                                        "Services → Runner)")
                 continue
+            if tier == "stealth" and stealth_browser() != stealth_browser_pin():
+                unavailable[server] = ("the stealth browser is not downloaded; the operator "
+                                       "updates or restarts the runner (Update or Restart "
+                                       "under Services → Runner)")
+                continue
             common = ["--name", cname, *labels, "--label", f"{TIER_LABEL}={tier}",
                       *(["--label", f"{LANE_LABEL}={n}", "--label", f"{EXIT_LABEL}={ex}"]
                         if ex is not None else []),
@@ -4453,7 +4503,8 @@ def start_sidecars(rec: dict, labels: list[str], lanes: list[dict],
                          "--entrypoint", PLAIN_SIDECAR_CMD[0], image, *PLAIN_SIDECAR_CMD[1:]]
             else:
                 mount = ["--mount", f"type=volume,src={SEARCH_PREFIX}{sid},"
-                                    f"dst={SIDECAR_OUTPUT},volume-subpath={FILES_DIR}", image]
+                                    f"dst={SIDECAR_OUTPUT},volume-subpath={FILES_DIR}",
+                         *(STEALTH_MOUNTS if tier == "stealth" else []), image]
             if ex is None:
                 r = docker("run", "-d", *common, *mount)
             else:
@@ -5781,6 +5832,7 @@ class Handler(BaseHTTPRequestHandler):
                 "agents": list(AGENTS),
                 "token": token_present(),
                 "accounts": SEARCHES.account_states(),
+                "stealth_browser": stealth_browser(),
                 "kb_inbox": KB.inbox_count()})
         if path == "/admin/ensure" and post:
             return self._json(200, {"searxng": ensure_searxng() or "running",
@@ -5994,9 +6046,14 @@ def main(argv: list) -> int:
         return put(argv[1])
     if len(argv) == 2 and argv[0] == "drop":
         return drop(argv[1])
+    if argv == ["stealth-browser"]:
+        # What the host asks in a container of its own (rscore._search_stealth_held).
+        print(json.dumps({"browser": stealth_browser(),
+                          "empty": not os.listdir(STEALTH_BROWSER_DIR)}))
+        return 0
     if len(argv) in (2, 3) and argv[0] == "admin":
         return admin(*argv[1:])
-    sys.stderr.write("usage: service.py serve | put NAME | drop NAME | admin "
+    sys.stderr.write("usage: service.py serve | put NAME | drop NAME | stealth-browser | admin "
                      "status|ensure|vpn|vpn-apply|clear|list|conversations|"
                      "conversations-clear | admin vpn-renew FINGERPRINT | "
                      "admin account-ready ACCOUNT | "

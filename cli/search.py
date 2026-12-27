@@ -11,7 +11,8 @@ security reviews run in it too. It is made of:
     folder: places), so the search images are staged into it once (at Turn
     on, and again only when the host's image changes) and survive a restart
     and a re-create; the operator's Quick Search conversations live on
-    ``rs-search-conversations``, kept the same way;
+    ``rs-search-conversations`` and the stealth browser, once downloaded, on
+    ``rs-search-stealth-browser``, both kept the same way;
   - on ``rs-search-net``, its own ``--internal`` network with RS's router on
     it: the route out is injected after every start and the router holds a
     locked project's rules for its range (TCP 80/443, DNS to the configured
@@ -86,6 +87,17 @@ AGENT_IMAGE = "rs-search-agent:latest"
 # has a tier on runs one container of that image beside its agent.
 BROWSER_IMAGE = "rs-search-browser:latest"
 STEALTH_IMAGE = "rs-search-stealth:latest"
+# The stealth image holds no browser: this program in it downloads the pinned one
+# into the folder mounted at STEALTH_CACHE_DIR (Dockerfile.stealth
+# XDG_CACHE_HOME, service.py SIDECAR_BROWSER — MIRRORS). RS runs it once, in a
+# container of this name on the host's Docker.
+STEALTH_FETCH = "/opt/rs-search-stealth/fetch-browser.py"
+STEALTH_CACHE_DIR = "/opt/camoufox-cache"
+STEALTH_FETCH_CONTAINER = "rs-search-stealth-fetch"
+# What the operator is told the download's size is: 158.0.1-beta.41 is
+# 1,303,577,033 bytes to fetch. A new CAMOUFOX_BROWSER_VERSION of another size
+# changes it.
+STEALTH_BROWSER_SIZE = "1.3 GB"
 # The VPN gateway's image (container/search/Dockerfile.vpn: WireGuard's tools,
 # iproute2 and iptables on Alpine), built and staged the same way. The service
 # runs one container of it per stored exit while the VPN version is on (the
@@ -109,6 +121,12 @@ SERVICE_DOCKER_DIR = "/var/lib/docker"
 # re-create of the service.
 CONVERSATIONS_VOLUME = "rs-search-conversations"
 SERVICE_CONVERSATIONS_DIR = "/var/lib/rs-search-conversations"
+# The stealth browser's download, mounted read-only at this path in the service
+# container (container/search/service.py STEALTH_BROWSER_DIR — MIRROR), which
+# gives it to each stealth sidecar. Made like CONVERSATIONS_VOLUME and kept at
+# Turn off; it can be downloaded again, so no backup holds it.
+STEALTH_BROWSER_VOLUME = "rs-search-stealth-browser"
+SERVICE_STEALTH_BROWSER_DIR = "/var/lib/rs-search-stealth-browser"
 EGRESS_NETWORK = "rs-search-net"
 FRONT_NETWORK = "rs-search-front"
 # Every network and the container carry this label; a thing of one of these
@@ -301,9 +319,10 @@ GENERIC_CONTACT = "user@example.org"
 _CONTACT_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 # The browser tiers a searcher may use, each on or off: the headless browser
 # (Playwright's tool server with Chromium) and the stealth browser (camoufox).
-# Both on by default: the maintainer called Playwright and camoufox fair game,
-# and the searcher tries them only after the plain tier failed. A settings
-# file saved before the setting existed reads as both on.
+# The searcher tries them only after the plain tier failed. The stealth browser
+# is off by default, because switching it on downloads it
+# (STEALTH_BROWSER_SIZE). A settings file saved before the setting existed
+# reads as the defaults (service.py DEFAULT_TIERS — MIRROR).
 TIER_NAMES = ("browser", "stealth")
 # The kinds of file a search may hand over to the agent that asked, each on or
 # off (service.py FILE_KINDS — MIRROR). A kind that is on is handed over
@@ -394,6 +413,8 @@ def service_run_argv(*, dind_mode: str, dns: list[str], pins: dict[str, str],
         argv += ["--privileged", "--cgroupns", "private"]
     argv += [*places.mount(DOCKER_VOLUME, SERVICE_DOCKER_DIR),
              *places.mount(CONVERSATIONS_VOLUME, SERVICE_CONVERSATIONS_DIR),
+             *places.mount(STEALTH_BROWSER_VOLUME, SERVICE_STEALTH_BROWSER_DIR,
+                           read_only=True),
              "--tmpfs", "/workspace",
              # A fresh /run at every boot: a stop kills the inner Docker
              # without a clean shutdown, and a pid file it left there can
@@ -468,7 +489,7 @@ def apply_gateway_entry(data: dict[str, Any], name: str = MCP_SERVER_NAME) -> No
 # --- settings (pure) -----------------------------------------------------------------
 
 def default_tiers() -> dict[str, bool]:
-    return {t: True for t in TIER_NAMES}
+    return {t: t == "browser" for t in TIER_NAMES}
 
 
 def default_file_kinds() -> dict[str, bool]:

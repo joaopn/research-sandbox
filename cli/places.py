@@ -7,7 +7,8 @@ directly in the folder its kind's setting names (.env, or the environment):
 
   RS_GITEA_DATA    Gitea's data, one item per kept release
   RS_ALDINE_DATA   Aldine's papers and its secrets
-  RS_SEARCH_DATA   the runner's conversations and its inner Docker
+  RS_SEARCH_DATA   the runner's conversations, its inner Docker and its stealth
+                   browser
   RS_MCP_DATA      the data and packages of the MCP servers RS runs
   RS_INNER_DOCKER  each project's inner Docker
 
@@ -39,7 +40,7 @@ import paths
 _KINDS = {
     "RS_GITEA_DATA": re.compile(r"rs-gitea-data(?:-\d+(?:\.\d+)*)?"),
     "RS_ALDINE_DATA": re.compile(r"rs-aldine-(?:data|secrets)"),
-    "RS_SEARCH_DATA": re.compile(r"rs-search-(?:conversations|docker)"),
+    "RS_SEARCH_DATA": re.compile(r"rs-search-(?:conversations|docker|stealth-browser)"),
     "RS_MCP_DATA": re.compile(r"rs-mcpsrv-[a-z][a-z0-9-]*-(?:data|pkg-[1-9][0-9]*)"),
     "RS_INNER_DOCKER": re.compile(r"rs-docker-[A-Za-z0-9][A-Za-z0-9_-]*"),
 }

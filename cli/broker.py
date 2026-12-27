@@ -530,8 +530,8 @@ SERVICES_RESTORING = "a restore of the services is running; try again when that 
 # by it. (What uses Gitea is refused by _gitea_held.)
 _RESTORE_GATED_VERBS = frozenset({
     "aldine_on", "aldine_restart", "aldine_off", "runner_on", "runner_restart",
-    "runner_off", "search_on", "search_off", "search_key_set", "search_key_clear",
-    "search_settings_set",
+    "stealth_browser_pull", "runner_off", "search_on", "search_off",
+    "search_key_set", "search_key_clear", "search_settings_set",
     "search_vpn_set", "search_vpn_clear", "search_vpn_order",
     "mcp_gateway_start", "mcp_run_add", "mcp_run_edit", "mcp_run_update",
     "mcp_server_start", "mcp_server_restart", "mcp_server_stop", "mcp_server_add",
@@ -728,9 +728,10 @@ def _verb_aldine_status(_args: dict, _progress=None) -> dict:
 
 # --- the search service: the runner (Services → Runner) and Search ------------
 # The runner's Turn on builds two images and stages them into the service the
-# first time, so it is a build-lane verb, and so is Restart, which builds them too
-# (BUILD_DISPATCH, target "runner"). Search's switch (search_on, search_off)
-# changes the MCP gateway's list alone. Everything else is inline and takes ONE
+# first time, so it is a build-lane verb, and so are Restart, which builds them too,
+# and the stealth browser's download (BUILD_DISPATCH, target "runner"). Search's
+# switch (search_on, search_off) changes the MCP gateway's list alone. Everything
+# else is inline and takes ONE
 # deadline (rscore.MCP_INLINE_DEADLINE_S) at its first statement, shared by every
 # docker call; the host-file lock is one non-blocking attempt.
 
@@ -745,6 +746,12 @@ def _verb_runner_restart(_args: dict, progress=None) -> dict:
     """Build-lane only: builds the service's images, then stops the service
     and brings it back on them; every connection is kept."""
     return rscore.runner_restart(progress=progress)
+
+
+def _verb_stealth_browser_pull(_args: dict, progress=None) -> dict:
+    """Build-lane only: downloads the pinned stealth browser when it is not
+    there (over a gigabyte)."""
+    return rscore.stealth_browser_pull(progress=progress)
 
 
 def _search_not_turning_on() -> None:
@@ -2751,6 +2758,7 @@ BUILD_DISPATCH = {
     "aldine_restart": _verb_aldine_restart,
     "runner_on": _verb_runner_on,
     "runner_restart": _verb_runner_restart,
+    "stealth_browser_pull": _verb_stealth_browser_pull,
     "mcp_run_add": _verb_mcp_run_add,
     "mcp_run_edit": _verb_mcp_run_edit,
     "mcp_server_start": _verb_mcp_server_start,
@@ -2828,7 +2836,7 @@ _BUILD_TARGETS = {
     "rebuild": "fleet",
     "mcp_gateway_start": "mcp-gateway",
     "aldine_on": "aldine", "aldine_restart": "aldine",
-    "runner_on": "runner", "runner_restart": "runner",
+    "runner_on": "runner", "runner_restart": "runner", "stealth_browser_pull": "runner",
     "services_backup": "services-backup",
     "services_backup_copy": "services-download",
     "services_restore": "services-restore",

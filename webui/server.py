@@ -2075,8 +2075,9 @@ async def broker_offline_handler(request: web.Request) -> web.Response:
 
 
 # --- the search service: the runner (Services → Runner) and Search -----------
-# The runner's Turn on and Restart are the build-lane verbs `runner_on` and
-# `runner_restart` (POST /broker/software/build, in _BUILD_VERBS); everything
+# The runner's Turn on and Restart and the stealth browser's download are the
+# build-lane verbs `runner_on`, `runner_restart` and `stealth_browser_pull` (POST
+# /broker/software/build, in _BUILD_VERBS); everything
 # else is an inline relay. Reads are session-gated; writes are origin-checked
 # too, and their fields are HAND-PICKED here — the fourth leg of the
 # request-field ↔ SEARCH_*_WEBUI_FIELDS ↔ app.js payload lockstep.
@@ -2448,7 +2449,8 @@ _BUILD_VERBS = frozenset({"agent_pull", "editor_pull", "reader_pull", "node_pull
                           "agent_refresh", "editor_refresh", "reader_refresh",
                           "app_pull", "app_refresh",
                           "rebuild", "mcp_gateway_start", "aldine_on",
-                          "aldine_restart", "runner_on", "runner_restart"})
+                          "aldine_restart", "runner_on", "runner_restart",
+                          "stealth_browser_pull"})
 
 
 async def broker_build_handler(request: web.Request) -> web.Response:

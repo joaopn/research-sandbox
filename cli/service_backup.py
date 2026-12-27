@@ -566,8 +566,10 @@ def _left_behind(services: tuple) -> dict[str, Path]:
     names = [rscore._gitea_data_volume()] if "gitea" in services else []
     if "aldine" in services:
         names += _FIXED_VOLUMES["aldine"].values()
-    if "search" in services:            # its inner Docker is filled again at its start
-        names += [search.CONVERSATIONS_VOLUME, search.DOCKER_VOLUME]
+    if "search" in services:            # its inner Docker is filled again at its start, and
+        # its stealth browser downloaded again when the operator asks
+        names += [search.CONVERSATIONS_VOLUME, search.DOCKER_VOLUME,
+                  search.STEALTH_BROWSER_VOLUME]
     if "mcp" in services:               # their packages are installed again at the start
         names += places.folder_items("RS_MCP_DATA")
     found = {v: places.left_behind(v) for v in names}

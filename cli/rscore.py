@@ -31007,8 +31007,8 @@ SEARCH_BOOT_WAIT_S = 120
 # Between two readiness checks: each is one `docker exec` (~0.1 s).
 SEARCH_POLL_S = 1
 
-SEARCH_TURNING_ON = ("the runner is being turned on or restarted; try again "
-                     "when that has finished")
+SEARCH_TURNING_ON = ("the runner is being turned on or restarted, or its stealth browser "
+                     "is being downloaded; try again when that has finished")
 SEARCH_RESTART_OFF = ("the runner is off, so there is nothing to restart; turn "
                       "it on under Services → Runner")
 SEARCH_SWITCH_NO_RUNNER = ("search runs on the runner, which is off: turn the runner on under "
@@ -31297,9 +31297,9 @@ def _search_image_content(ref: str, deadline: float | None = None) -> str:
 def _search_build_images(pins: dict) -> None:
     """Build the service, the search agent's and the two browser sidecars'
     images from this tree, the sidecars with their checked pins as build args
-    (cached: seconds when nothing changed; the first sidecar build fetches
-    Chromium and camoufox's browser, minutes). Unbounded: the build lane, the
-    host command and `research start`."""
+    (cached: seconds when nothing changed; the first browser build fetches
+    Chromium, minutes). Unbounded: the build lane, the host command and
+    `research start`."""
     if not _search_image_id(SANDBOX_DIND_IMAGE):
         raise search.SearchError(
             "the project images are not built on this computer, and the "
@@ -31408,27 +31408,117 @@ def _search_vpn_router(old: list, new: list, deadline: float | None) -> None:
                                  "way to an earlier VPN server", r)
 
 
-def _search_conversations_volume_up() -> None:
-    """The conversations' volume or folder made (labelled as RS's) before the
-    service container that mounts it, or checked to be RS's own; one of that
-    name RS did not make is refused, never used."""
+def _search_item_up(item: str, path: str) -> None:
+    """One of the service's kept volumes or folders made (labelled as RS's)
+    before the service container that mounts it at `path`, or checked to be
+    RS's own; one of that name RS did not make is refused, never used."""
     with _place_refusals(search.SearchError):
-        labels = places.labels(search.CONVERSATIONS_VOLUME)
+        labels = places.labels(item)
         if labels is not None:
-            places.exists(search.CONVERSATIONS_VOLUME)      # refuses one that is also a volume
+            places.exists(item)         # refuses one that is also a volume
     if labels is not None:
         if labels.get(search.OWNER_LABEL) != search.OWNER_VALUE:
-            raise _search_foreign("folder", search.CONVERSATIONS_VOLUME)
+            raise _search_foreign("folder", item)
         return
     r = _search_docker(["docker", "volume", "inspect", "-f", "{{json .Labels}}",
-                        search.CONVERSATIONS_VOLUME], None)
+                        item], None)
     if r.returncode == 0:
         if _mcp_run_labels(r.stdout.strip()).get(search.OWNER_LABEL) != search.OWNER_VALUE:
-            raise _search_foreign("volume", search.CONVERSATIONS_VOLUME)
+            raise _search_foreign("volume", item)
         return
     with _place_refusals(search.SearchError):
-        places.make(search.CONVERSATIONS_VOLUME, image=search.SERVICE_IMAGE,
-                    path=search.SERVICE_CONVERSATIONS_DIR, labels=search.owner_labels())
+        places.make(item, image=search.SERVICE_IMAGE, path=path, labels=search.owner_labels())
+
+
+def _search_conversations_volume_up() -> None:
+    _search_item_up(search.CONVERSATIONS_VOLUME, search.SERVICE_CONVERSATIONS_DIR)
+
+
+# --- the stealth browser's download -----------------------------------------------
+# The stealth tier's browser is in no image. It is downloaded once onto the kept
+# item search.STEALTH_BROWSER_VOLUME, which the service container mounts
+# read-only: when the operator asks (stealth_browser_pull, the tier's switch), and
+# when the runner is turned on, updated or restarted with the tier on and the
+# pinned browser not there. Nothing else downloads it: `research start` and a
+# restore bring the runner up without it.
+
+def _search_stealth_item_up() -> None:
+    _search_item_up(search.STEALTH_BROWSER_VOLUME, search.SERVICE_STEALTH_BROWSER_DIR)
+
+
+def _search_stealth_pin(pins: dict) -> dict:
+    """The pinned browser as the service names a downloaded one (service.py
+    stealth_browser — MIRROR)."""
+    return {"version": pins["CAMOUFOX_BROWSER_VERSION"],
+            "sha256": pins["CAMOUFOX_BROWSER_SHA256"]}
+
+
+def _search_stealth_held(deadline: float | None) -> dict:
+    """What the download's volume or folder holds: {"browser": {version, sha256}
+    of a complete download, or None; "empty"}. Read by the service's own check,
+    in a container of the service image that mounts nothing else, so it can be
+    asked while the runner is off."""
+    with _place_refusals(search.SearchError):
+        if not places.exists(search.STEALTH_BROWSER_VOLUME,
+                             lambda cmd: _search_docker(cmd, deadline)):
+            return {"browser": None, "empty": True}
+        mount = places.mount(search.STEALTH_BROWSER_VOLUME, search.SERVICE_STEALTH_BROWSER_DIR,
+                             read_only=True)
+    r = _search_docker(["docker", "run", "--rm", "--pull", "never", "--network", "none",
+                        "--user", "0:0", *mount, "--entrypoint", _SEARCH_PY[0],
+                        search.SERVICE_IMAGE, *_SEARCH_PY[1:], "stealth-browser"], deadline)
+    try:
+        out = json.loads(r.stdout) if r.returncode == 0 else None
+    except (ValueError, RecursionError):
+        out = None
+    if not isinstance(out, dict):
+        raise _search_failed("whether the stealth browser is downloaded could not be read", r)
+    return out
+
+
+def _search_stealth_state(pins: dict) -> str:
+    """What a download finds: "downloaded" (the pinned browser, complete),
+    "empty", or "other" (another version, or what a cut-off download left). A
+    download that was cut off can have left its container running: it goes
+    first."""
+    _search_docker(["docker", "rm", "-f", search.STEALTH_FETCH_CONTAINER], None)
+    held = _search_stealth_held(None)
+    if held.get("browser") == _search_stealth_pin(pins):
+        return "downloaded"
+    return "empty" if held.get("empty") is True else "other"
+
+
+def _search_stealth_replace() -> None:
+    """Remove what the download's volume or folder holds, for a new download.
+    No container mounts it any more (places refuses otherwise)."""
+    print("removing the earlier download of the stealth browser", flush=True)
+    with _place_refusals(search.SearchError):
+        places.remove(search.STEALTH_BROWSER_VOLUME)
+    _search_stealth_item_up()
+
+
+def _search_stealth_fetch(progress) -> None:
+    """Download the pinned stealth browser into its empty volume or folder:
+    the stealth image's own program, once, in the host's Docker."""
+    progress.step("stealth", "downloading the stealth browser (about "
+                             f"{search.STEALTH_BROWSER_SIZE})")
+    print(f"downloading the stealth browser (about {search.STEALTH_BROWSER_SIZE}) ...",
+          flush=True)
+    with _place_refusals(search.SearchError):
+        mount = places.mount(search.STEALTH_BROWSER_VOLUME, search.STEALTH_CACHE_DIR)
+    try:
+        r = run(["docker", "run", "--rm", "--name", search.STEALTH_FETCH_CONTAINER,
+                 *search.owner_labels(), "--user", "0:0", *mount, "--entrypoint", "python3",
+                 search.STEALTH_IMAGE, search.STEALTH_FETCH], stderr=subprocess.PIPE)
+    except OSError:
+        raise search.SearchError(_MCP_HOST_DOWN) from None
+    if r.returncode != 0:
+        said = [l.strip() for l in r.stderr.splitlines() if l.strip()]
+        raise search.SearchError(
+            "the stealth browser could not be downloaded ("
+            + (said[0] if said else f"the download was stopped, exit {r.returncode}")
+            + "); searches run without it. Turn on, Update or Restart under Services → "
+              "Runner downloads it again")
 
 
 def _search_inject_route() -> None:
@@ -31617,7 +31707,8 @@ def _search_start_container() -> None:
     """Start the stopped service container and give it its route out; refused
     while its data is in a folder RS may not use."""
     with _place_refusals(search.SearchError):
-        for item in (search.CONVERSATIONS_VOLUME, search.DOCKER_VOLUME):
+        for item in (search.CONVERSATIONS_VOLUME, search.DOCKER_VOLUME,
+                     search.STEALTH_BROWSER_VOLUME):
             places.in_folder(item)
     r = _search_docker(["docker", "start", search.SERVICE_CONTAINER], None)
     if r.returncode != 0:
@@ -31633,13 +31724,15 @@ def _search_ensure_searxng() -> None:
                                  + (f" ({ensured.get('searxng')})" if ensured else ""))
 
 
-def _search_up(progress, *, restart: bool = False) -> None:
+def _search_up(progress, *, restart: bool = False, stealth: bool = False) -> None:
     """Make the service run this installation's code and pins, answering,
     staged, handed its settings and token. Idempotent. The gateway's list is
     left as it is: Search's switch decides what is on it.
     Unbounded (the build lane, the host command, `research start`). Every
     refusal is a SearchError. `restart`: the running service is stopped once
-    its images are built (it answers until then)."""
+    its images are built (it answers until then). `stealth`: the pinned stealth
+    browser is downloaded when it is not there, last, so a download that fails
+    leaves the service up without that tier."""
     pins = _search_pins()
     agent = _search_harness(_search_settings())     # a damaged settings file refuses first
     _search_accounts()                  # so does a damaged account
@@ -31674,6 +31767,8 @@ def _search_up(progress, *, restart: bool = False) -> None:
                   else "starting the runner")
     fresh_network = _search_networks_up()
     _search_conversations_volume_up()
+    _search_stealth_item_up()
+    held = _search_stealth_state(pins) if stealth else ""
     want_id = _search_image_content(search.SERVICE_IMAGE)
     state, labels = _search_container(None)
     if state != "absent" and labels.get(search.OWNER_LABEL) != search.OWNER_VALUE:
@@ -31686,14 +31781,19 @@ def _search_up(progress, *, restart: bool = False) -> None:
         if r.returncode != 0:
             raise _search_failed(f"{search.SERVICE_CONTAINER} could not be stopped", r)
         state = "stopped"
+    # Docker removes no volume a container mounts, so a download that has to go
+    # takes the container with it.
     if state != "absent" and (fresh_network or labels.get(search.IMAGE_LABEL) != want_id
-                              or labels.get(search.SEARXNG_LABEL) != pins["searxng_version"]):
+                              or labels.get(search.SEARXNG_LABEL) != pins["searxng_version"]
+                              or held == "other"):
         print(f"replacing {search.SERVICE_CONTAINER} (it runs an earlier version of the "
-              "runner; its searches and reviews end)", flush=True)
+              "runner, or its stealth browser is replaced; its searches and reviews end)", flush=True)
         r = _search_docker(["docker", "rm", "-f", search.SERVICE_CONTAINER], None)
         if r.returncode != 0:
             raise _search_failed(f"{search.SERVICE_CONTAINER} could not be removed", r)
         state = "absent"
+    if held == "other":
+        _search_stealth_replace()
     if state == "absent":
         with _place_refusals(search.SearchError):
             places.make_for_first_use(search.DOCKER_VOLUME, image=search.SERVICE_IMAGE,
@@ -31720,6 +31820,12 @@ def _search_up(progress, *, restart: bool = False) -> None:
     problems = search_connect_front(None)
     if problems:
         raise search.SearchError("; ".join(problems))
+    if held in ("empty", "other"):
+        _search_stealth_fetch(progress)
+
+
+def _search_stealth_wanted() -> bool:
+    return _search_settings()["searcher"]["tiers"]["stealth"]
 
 
 def runner_on(progress=None) -> dict:
@@ -31730,7 +31836,7 @@ def runner_on(progress=None) -> dict:
     progress = progress or _NULL_PROGRESS
     try:
         _clear_cut_off_restore(progress)
-        _search_up(progress)
+        _search_up(progress, stealth=_search_stealth_wanted())
     except (search.SearchError, ValidationError) as e:
         die(str(e))
     print(f"the runner is on ({search.SERVICE_CONTAINER} is running and answering)")
@@ -31749,11 +31855,38 @@ def runner_restart(progress=None) -> dict:
     if not search.is_on():
         die(SEARCH_RESTART_OFF)
     try:
-        _search_up(progress, restart=True)
+        _search_up(progress, restart=True, stealth=_search_stealth_wanted())
     except search.SearchError as e:
         die(str(e))
     print("the runner is restarted and answering; every connection to it was kept")
     return {"runner": "on"}
+
+
+def stealth_browser_pull(progress=None) -> dict:
+    """Download the pinned stealth browser, whether the tier and the runner are
+    on or not (a build-lane verb: the tier's switch). Nothing but a line when it
+    is there. With the runner on, an earlier version or what a cut-off download
+    left takes its container along (_search_up), which comes back at once.
+    Refusals are die(), as in runner_on."""
+    progress = progress or _NULL_PROGRESS
+    try:
+        _clear_cut_off_restore(progress)
+        pins = _search_pins()
+        progress.step("build", "building the runner's images")
+        _search_build_images(pins)
+        _search_stealth_item_up()
+        held = _search_stealth_state(pins)
+        if held == "downloaded":
+            print("the stealth browser is already downloaded")
+        elif held == "other" and search.is_on():
+            _search_up(progress, stealth=True)
+        else:
+            if held == "other":
+                _search_stealth_replace()
+            _search_stealth_fetch(progress)
+    except (search.SearchError, ValidationError) as e:
+        die(str(e))
+    return {"stealth_browser": "downloaded"}
 
 
 def _search_drop_network(name: str, deadline: float | None) -> None:
@@ -31797,10 +31930,10 @@ def _search_unlist(*, blocking: bool, deadline: float | None) -> None:
 def runner_off(*, blocking: bool = True, deadline: float | None = None) -> dict:
     """Turn the runner off: search is switched off (_search_unlist), the
     container (every search and review ends with it) and both networks go; the
-    inner Docker's volume (the staged images), the conversations' volume and the
-    settings stay, so turning it on again finds them. Bounded by `deadline` on
-    the broker; idempotent, so a refusal half-way is finished by running it
-    again."""
+    inner Docker's volume (the staged images), the conversations' volume, the
+    stealth browser's and the settings stay, so turning it on again finds them.
+    Bounded by `deadline` on the broker; idempotent, so a refusal half-way is
+    finished by running it again."""
     try:
         _search_unlist(blocking=blocking, deadline=deadline)
         try:
@@ -31862,7 +31995,10 @@ def search_status(deadline: float | None = None) -> dict:
     `search-vpn` as vpn_entry), each provider with whether its API key is
     stored (never the key: search.providers_public), the settings,
     the searcher's `account` ({"id", "label", "problem"}: why it cannot be
-    used, "" when it can; None with damaged settings), the staged images, the
+    used, "" when it can; None with damaged settings), the staged images,
+    whether the pinned stealth browser is downloaded
+    (`stealth_browser_downloaded`, None when that cannot be told) and the size
+    of that download as a text names it (`stealth_browser_size`), the
     searches by state. Cheap and bounded: ONE deadline, taken first, shared by
     every docker call. Never raises for a state it can name."""
     deadline = _mcp_deadline() if deadline is None else deadline
@@ -31872,6 +32008,8 @@ def search_status(deadline: float | None = None) -> dict:
                            "providers": search.providers_public({}),
                            "settings": None, "account": None, "answering": None,
                            "images": None, "searxng": None, "searches": None,
+                           "stealth_browser_downloaded": None,
+                           "stealth_browser_size": search.STEALTH_BROWSER_SIZE,
                            "kb_inbox": None, "error": None}
     errors: list[str] = []
     pins = None
@@ -31922,6 +32060,7 @@ def search_status(deadline: float | None = None) -> dict:
             and labels.get(search.SEARXNG_LABEL) == pins["searxng_version"]
             and labels.get(search.IMAGE_LABEL) == _search_image_content(search.SERVICE_IMAGE,
                                                                           deadline))
+        admin = None
         if cstate == "running" and out["container"] != "foreign":
             admin = _search_admin("status", deadline)
             out["answering"] = admin is not None
@@ -31938,6 +32077,10 @@ def search_status(deadline: float | None = None) -> dict:
                 n = admin.get("kb_inbox")
                 out["kb_inbox"] = (n if isinstance(n, int) and not isinstance(n, bool)
                                    and n >= 0 else None)
+        if pins:
+            browser = (admin.get("stealth_browser") if admin is not None
+                       else _search_stealth_held(deadline)["browser"])
+            out["stealth_browser_downloaded"] = browser == _search_stealth_pin(pins)
     except search.SearchError as e:
         errors.append(str(e))
     out["error"] = "; ".join(errors) or None
