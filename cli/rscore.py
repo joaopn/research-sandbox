@@ -2525,7 +2525,9 @@ def harness_style_ids() -> tuple[str, ...]:
 # The skill collection: the skills RS ships that a project may have switched on.
 # Its own catalog (container/harness/skills.json, read lazily like the others);
 # each skill's files are under skills/<id>/, and the installer lays them into
-# each agent's skills folder under the skill's id.
+# each agent's skills folder under the skill's id. A skill the catalog marks
+# `own_writer` has its files under skill-<id>/ instead, and the installer writes
+# it by a function of its own, which it is told of in a variable of its own.
 #
 # pi's rule for a skill's name (lowercase letters, digits and single hyphens,
 # none at either end, at most this many characters), which a skill's id must
@@ -2537,7 +2539,6 @@ HARNESS_SKILL_ID_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # agent's skills directory, then the prefixes RS keeps for skills of its own.
 HARNESS_SKILL_TAKEN_IDS = {
     "harness": "the working-mode switch",
-    "paper-check": "the paper check",
     "ok": "OpenKnowledge's feed skill",
     "ok-ingest": "OpenKnowledge's ingest skill",
 }
@@ -2572,8 +2573,11 @@ def _skill_front_matter(text: str) -> dict[str, str]:
 def harness_skills() -> tuple[list[dict], list[dict]]:
     """The skill collection from container/harness/skills.json, checked:
     (groups, skills), each in display order. A group is {id, label}; a skill is
-    {id, group, files, default_types, description, user_only}: its files' paths
-    under skills/<id>/, the project types it is on for by default (each one of
+    {id, group, dir, files, own_writer, needs, default_types, description,
+    user_only}: its folder in the suite and its files' paths under it, whether
+    the installer writes it itself, the MCP server a project's own agents must
+    be connected to for it ({id, label}: the server's name and what a user reads;
+    None: nothing), the project types it is on for by default (each one of
     RS's own that holds skills), and from its SKILL.md
     the description and whether only the user can start it
     (`disable-model-invocation: true`). Raises ValidationError naming the entry
@@ -2624,6 +2628,16 @@ def harness_skills() -> tuple[list[dict], list[dict]]:
         if s.get("group") not in group_ids:
             raise bad(f"skill {sid!r}: its group {s.get('group')!r} is not one of the "
                       f"catalog's groups")
+        own_writer = s.get("own_writer", False)
+        if not isinstance(own_writer, bool):
+            raise bad(f"skill {sid!r}: own_writer must be true or false")
+        needs = s.get("needs")
+        if needs is not None and not (
+                isinstance(needs, dict) and set(needs) == {"id", "label"}
+                and all(isinstance(v, str) and v.strip() for v in needs.values())
+                and mcp_servers.NAME_RE.match(needs["id"])):
+            raise bad(f"skill {sid!r}: needs must be an MCP server's name and its label")
+        folder = f"skill-{sid}" if own_writer else f"skills/{sid}"
         files = s.get("files")
         if not isinstance(files, list) or not files:
             raise bad(f"skill {sid!r}: files must be a non-empty list of paths")
@@ -2639,7 +2653,7 @@ def harness_skills() -> tuple[list[dict], list[dict]]:
             raise bad(f"skill {sid!r}: its files lack SKILL.md")
         for f in files:
             try:
-                found = (HARNESS_SRC / "skills" / sid / f).is_file()
+                found = (HARNESS_SRC / folder / f).is_file()
             except OSError:
                 found = False
             if not found:
@@ -2653,7 +2667,7 @@ def harness_skills() -> tuple[list[dict], list[dict]]:
                           f"that holds skills")
         try:
             front = _skill_front_matter(
-                (HARNESS_SRC / "skills" / sid / "SKILL.md").read_bytes().decode("utf-8"))
+                (HARNESS_SRC / folder / "SKILL.md").read_bytes().decode("utf-8"))
         except (OSError, UnicodeDecodeError):
             raise bad(f"skill {sid!r}: its SKILL.md is not readable text") from None
         if front.get("name") != sid:
@@ -2661,7 +2675,8 @@ def harness_skills() -> tuple[list[dict], list[dict]]:
                       f"as its name")
         if not front.get("description"):
             raise bad(f"skill {sid!r}: its SKILL.md's front matter has no description")
-        out.append({"id": sid, "group": s["group"], "files": list(files),
+        out.append({"id": sid, "group": s["group"], "dir": folder, "files": list(files),
+                    "own_writer": own_writer, "needs": needs and dict(needs),
                     "default_types": list(types), "description": front["description"],
                     "user_only": front.get("disable-model-invocation") == "true"})
     return [{"id": g["id"], "label": g["label"]} for g in groups], out
@@ -2826,7 +2841,16 @@ def _require_recorded_style(project: str, cfg: "Config") -> None:
 # --- the skills a project has on ----------------------------------------------
 # Which skills of the collection a project has on is a list of ids in its record
 # (`harness.skills`), whole: the installer puts those into the project's agents
-# and takes the others away (_harness_skills_env).
+# and takes the others away (_harness_skills_env, _harness_paper_check_env). One
+# whose need the project does not meet is on and waits (_waiting_skills).
+#
+# The paper check came with the researcher, companion and lab types before it
+# was a skill of the collection. A record of such a project without
+# SKILLS_COMPLETE_KEY in its `harness` block is from then: its list does not
+# speak of the paper check, which is on. With the key the list alone decides;
+# every writer of the list sets it.
+PAPER_CHECK_SKILL = "paper-check"
+SKILLS_COMPLETE_KEY = "skills_complete"
 
 def _types_with_skills(manifests: "Iterable[dict]") -> list[str]:
     """The project types among `manifests` whose projects hold skills: those
@@ -2903,27 +2927,31 @@ def _create_skills(value: Any, workflow_id: str, *, suite: bool) -> tuple[str, .
 
 
 def _recorded_skills(marker: dict) -> list[str]:
-    """The skills a project's record has on, in its order, each once. Tolerant,
+    """The skills a project's record has on, in its order, each once, the paper
+    check among them in a record from before it was in the list. Tolerant,
     like _read_harness: a value that is not a skill's id is left out, and a
     missing or malformed list reads as none."""
-    blk = marker.get("harness")
-    ids = blk.get("skills") if isinstance(blk, dict) else None
-    if not isinstance(ids, list):
-        return []
+    blk = marker.get("harness") if isinstance(marker.get("harness"), dict) else {}
+    ids = blk.get("skills") if isinstance(blk.get("skills"), list) else []
+    if _keeps_memory_or_tracking(marker) and blk.get(SKILLS_COMPLETE_KEY) is not True:
+        ids = [*ids, PAPER_CHECK_SKILL]
     return list(dict.fromkeys(
         i for i in ids if isinstance(i, str) and len(i) <= HARNESS_SKILL_ID_MAX
         and HARNESS_SKILL_ID_RE.fullmatch(i)))
 
 
-def _with_skills(block: dict, ids: "Sequence[str]") -> dict:
-    """A record's `harness` block with `ids` as its skills (none: no key)."""
-    return {**{k: v for k, v in block.items() if k != "skills"},
-            **({"skills": list(ids)} if ids else {})}
+def _with_skills(block: dict, ids: "Sequence[str]", marker: dict) -> dict:
+    """The `harness` block of the record `marker` with `ids` as its skills (none:
+    no key), marked as the whole list where the project's type once brought
+    the paper check by itself."""
+    return {**{k: v for k, v in block.items() if k not in ("skills", SKILLS_COMPLETE_KEY)},
+            **({"skills": list(ids)} if ids else {}),
+            **({SKILLS_COMPLETE_KEY: True} if _keeps_memory_or_tracking(marker) else {})}
 
 
 def _record_skills(workspace_path: "Path", ids: "Sequence[str]") -> None:
     def mutate(d: dict) -> None:
-        block = _with_skills(d["harness"] if isinstance(d.get("harness"), dict) else {}, ids)
+        block = _with_skills(d["harness"] if isinstance(d.get("harness"), dict) else {}, ids, d)
         if block:
             d["harness"] = block
         else:
@@ -2931,13 +2959,30 @@ def _record_skills(workspace_path: "Path", ids: "Sequence[str]") -> None:
     _marker_rmw(workspace_path, mutate, "change the project's skills")
 
 
-def _harness_skills_env(marker: dict) -> list[str]:
-    """`-e` args naming the skills the project has on; none when it has none.
-    One that RS no longer offers is left out (_retired_skill_warnings)."""
+def _waiting_skills(ids: "Sequence[str]", skills: "Sequence[dict]",
+                    servers: "Sequence[str]") -> list[str]:
+    """Those of `ids` that need an MCP server which is not among `servers`, the
+    ones the project's own agents are wired to (`skills`: harness_skills')."""
+    needs = {s["id"]: s["needs"]["id"] for s in skills if s["needs"]}
+    return [i for i in ids if i in needs and needs[i] not in servers]
+
+
+def _delivered_skills(marker: dict, servers: "Sequence[str]") -> list[dict]:
+    """The skills (harness_skills') the project's agents are to have: on, still
+    offered by RS (_retired_skill_warnings) and not waiting."""
     ids = _recorded_skills(marker)
-    if ids:
-        known = {s["id"] for s in harness_skills()[1]}
-        ids = [i for i in ids if i in known]
+    if not ids:
+        return []
+    skills = harness_skills()[1]
+    waiting, by_id = _waiting_skills(ids, skills, servers), {s["id"]: s for s in skills}
+    return [by_id[i] for i in ids if i in by_id and i not in waiting]
+
+
+def _harness_skills_env(marker: dict, servers: "Sequence[str]") -> list[str]:
+    """`-e` args naming the skills the project's agents are to have
+    (_delivered_skills), without those the installer has a writer of its own
+    for; none when there is none."""
+    ids = [s["id"] for s in _delivered_skills(marker, servers) if not s["own_writer"]]
     return ["-e", f"RS_HARNESS_SKILLS={' '.join(ids)}"] if ids else []
 
 
@@ -3012,8 +3057,6 @@ _INSTALLED_SKILLS = (
      lambda m: m.get(SUBAGENTS_RECORD_KEY) is True),
     ("rs-work", "WORK_DESC", "researcher and lab projects",
      lambda m: m.get(SUBAGENTS_RECORD_KEY) is True),
-    ("paper-check", "skill-paper-check/SKILL.md", "researcher, companion and lab projects",
-     lambda m: _keeps_memory_or_tracking(m)),
 )
 
 
@@ -3074,13 +3117,17 @@ def _skills_record(project: str, workspace_path: "Path") -> dict:
 
 def skill_list(req: SkillListRequest) -> dict:
     """The skill collection: {"groups", "skills": [{id, group, description,
-    user_only, text (its SKILL.md), default_types, rs_default_types (RS's own),
+    user_only, text (its SKILL.md), needs ({id, label} of the MCP server the
+    project's agents must be connected to, or None), default_types,
+    rs_default_types (RS's own),
     projects (those that have it on)}], "types" (the project types that hold
     skills), "installed" (_installed_skills), "holders" ({project: the skills
-    it has on}, every project that can have skills)}. With a project also "holds"
+    it has on}, every project that can have skills), "holders_waiting" ({project:
+    those of them that wait for what they need}, the same projects)}. With a
+    project also "holds"
     (whether its type holds skills), "holds_why" (why not, else empty), "on"
-    (the skills its record has on) and `applies` on each installed skill. No
-    docker call."""
+    (the skills its record has on), "waiting" (those of them that wait) and
+    `applies` on each installed skill. No docker call."""
     marker = None
     if req.project is not None:
         cfg = load_config()
@@ -3089,11 +3136,14 @@ def skill_list(req: SkillListRequest) -> dict:
         marker = _skills_record(req.project, workspace_path_for(req.project, cfg))
     groups, skills = harness_skills()
     saved, holders, types = _saved_skill_defaults(), _skill_holders(), skill_types()
+
+    def waiting(project: str, on: list[str]) -> list[str]:
+        return _waiting_skills(on, skills, _harness_wired_servers(container_name_for(project)))
     out: dict = {
         "groups": groups,
         "skills": [{"id": s["id"], "group": s["group"], "description": s["description"],
-                    "user_only": s["user_only"],
-                    "text": (HARNESS_SRC / "skills" / s["id"] / "SKILL.md").read_bytes()
+                    "user_only": s["user_only"], "needs": s["needs"],
+                    "text": (HARNESS_SRC / s["dir"] / "SKILL.md").read_bytes()
                     .decode("utf-8"),
                     "default_types": [t for t in types if t in _skill_default_types(s, saved)],
                     "rs_default_types": s["default_types"],
@@ -3101,12 +3151,14 @@ def skill_list(req: SkillListRequest) -> dict:
                    for s in skills],
         "types": types,
         "holders": holders,
+        "holders_waiting": {p: waiting(p, on) for p, on in holders.items()},
         "installed": _installed_skills(marker)}
     if marker is not None:
         holds = marker.get("substrate") != Substrate.DOCKER.value
+        on = _recorded_skills(marker)
         out.update(project=req.project, holds=holds,
                    holds_why="" if holds else _SKILLS_NO_SUITE_MSG,
-                   on=_recorded_skills(marker))
+                   on=on, waiting=waiting(req.project, on))
     return out
 
 
@@ -3130,9 +3182,10 @@ def skill_set(req: SkillSetRequest, *, deadline: "float | None" = None) -> dict:
     """Set which skills a project has on, its whole list. Saved in its record;
     on a running project then applied to its agents ({"state": "applied",
     "warnings"}: sessions started from now on have them), on a stopped one by
-    its next start ({"state": "pending"}). A skill switched on whose name a
-    folder RS did not write already has is an error, and leaves the project
-    with the list it had."""
+    its next start ({"state": "pending"}); either answer has "waiting", every
+    skill of the saved list whose need the project does not meet. A skill
+    switched on whose name a folder RS did not write already has is an error,
+    and leaves the project with the list it had."""
     container = container_name_for(req.project)
     if not container_exists(container):
         raise ValidationError(f"no project named {req.project!r}")
@@ -3143,8 +3196,9 @@ def skill_set(req: SkillSetRequest, *, deadline: "float | None" = None) -> dict:
     _refuse_unknown_skills(req.skills)
     before = _recorded_skills(data)
     _record_skills(workspace_path, req.skills)
+    waiting = _waiting_skills(req.skills, harness_skills()[1], _harness_wired_servers(container))
     if not container_running(container):
-        return {"state": "pending"}
+        return {"state": "pending", "waiting": waiting}
     local = _read_dind_agent_sets(workspace_path)[1]
     faults: list[tuple[str, str, str]] = []
     lines = _stage_harness(container, local, workspace_path, deadline=deadline, faults=faults)
@@ -3163,7 +3217,7 @@ def skill_set(req: SkillSetRequest, *, deadline: "float | None" = None) -> dict:
     if any(line.startswith(_HARNESS_WARNING) for line in lines):
         raise ValidationError("the skills are saved, but they could not be applied to the "
                               "running project's agents; stop the project and start it again")
-    return {"state": "applied", "warnings": lines}
+    return {"state": "applied", "warnings": lines, "waiting": waiting}
 
 
 def _recorded_harness_ok(field: str, value: str) -> bool:
@@ -6718,7 +6772,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # the working-mode files never land), and the skills that are on.
     # _stage_harness reads them back at every deploy (_read_harness,
     # _recorded_skills).
-    harness = _with_skills(_harness_set(req, HARNESS_PROJECT_FIELDS), req.skills)
+    harness = _with_skills(_harness_set(req, HARNESS_PROJECT_FIELDS), req.skills, marker)
     if harness:
         marker["harness"] = harness
     # RS's status bar (#524): the choice, owed by every agent until its first
@@ -13493,11 +13547,11 @@ def _harness_old_warnings(stdout: "str | None", where: str) -> list[str]:
 _HARNESS_SKILL_FAULT_RE = re.compile(
     r"^RS_HARNESS_SKILL (foreign|left|missing) ([a-z0-9-]+)(?: (.+))?$", re.M)
 _HARNESS_SKILL_FAULTS = {
-    "foreign": "the skill {skill!r} was not installed: the project's folder {folder} has its "
-               "name, and RS did not write that folder. Rename or remove the folder and "
+    "foreign": "the skill {skill!r} was not installed: the project already has {folder}, a "
+               "name the skill uses, and RS did not write it. Rename or remove it and "
                "switch the skill on again",
-    "left": "the skill {skill!r} is off, but its folder {folder} in the project holds files "
-            "RS did not write, so the folder was left in place",
+    "left": "the skill {skill!r} was taken from the project's agents, but its folder {folder} "
+            "holds files RS did not write, so the folder was left in place",
     "missing": "this project's working-mode files do not include the skill {skill!r}, so it "
                "was not installed; Update the project",
 }
@@ -14130,9 +14184,12 @@ def harness_suite_files() -> dict[str, bytes]:
         raise ValidationError("RS's writing-style catalog is broken: the skill template "
                               "has a marker RS does not fill")
     files["skill-style/SKILL.md"] = skill.encode("utf-8")
-    # The skill collection: every skill's files as tracked, and skills/LIST.
+    # The skill collection: skills/LIST, and every skill's files as tracked
+    # (those of a skill with its own writer are among HARNESS_FILES).
     _groups, collection = harness_skills()
     for s in collection:
+        if s["own_writer"]:
+            continue
         for f in s["files"]:
             rel = f"skills/{s['id']}/{f}"
             files[rel] = (HARNESS_SRC / rel).read_bytes()
@@ -14300,10 +14357,23 @@ def _keeps_memory_or_tracking(marker: dict) -> bool:
             or marker.get(TRACKING_RECORD_KEY) is True)
 
 
-def _harness_paper_check_env(marker: dict) -> list[str]:
+PAPER_CHECK_GIVEN = "RS_HARNESS_PAPER_CHECK=1"
+PAPER_CHECK_BY_TYPE_VAR = "RS_HARNESS_PAPER_CHECK_BY_TYPE"
+
+
+def _harness_paper_check_env(marker: dict, servers: "Sequence[str]") -> list[str]:
     """`-e` args that give the installer the paper check (its skill and the
-    source-checker role) where _keeps_memory_or_tracking; none otherwise."""
-    return ["-e", "RS_HARNESS_PAPER_CHECK=1"] if _keeps_memory_or_tracking(marker) else []
+    source-checker role) when it is among _delivered_skills.
+    Whose a paper-check folder is that the installer has no note of depends on
+    the project's type: RS's own where the type once brought the paper check
+    (_keeps_memory_or_tracking), the user's elsewhere. The installer takes it for
+    RS's exactly when it is given the paper check, so it is told
+    (PAPER_CHECK_BY_TYPE_VAR) only where that is wrong; a project whose paper
+    check is as its type once brought it keeps the variables it always had."""
+    given = any(s["id"] == PAPER_CHECK_SKILL for s in _delivered_skills(marker, servers))
+    by_type = _keeps_memory_or_tracking(marker)
+    return [*(["-e", PAPER_CHECK_GIVEN] if given else []),
+            *(["-e", f"{PAPER_CHECK_BY_TYPE_VAR}={int(by_type)}"] if given != by_type else [])]
 
 
 def _harness_ask_user_env(marker: dict) -> list[str]:
@@ -14341,29 +14411,33 @@ def _harness_installer_env(container: str, local: "Sequence[str]",
             *_harness_subagents_env(marker, servers),
             *_harness_limits_env(marker, servers),
             *_harness_servers_env(servers),
-            *_harness_paper_check_env(marker),
+            *_harness_paper_check_env(marker, servers),
             *_harness_ask_user_env(marker),
-            *_harness_skills_env(marker)]
+            *_harness_skills_env(marker, servers)]
 
 
 def _run_harness_installer(container: str, local: "Sequence[str]",
                            workspace_path: "Path | None",
                            timeout: "float | None" = None,
-                           faults: "list[tuple[str, str, str]] | None" = None) -> list[str]:
+                           faults: "list[tuple[str, str, str]] | None" = None,
+                           kit: "tuple[list[str], list[tuple[str, str, str]]] | None" = None
+                           ) -> list[str]:
     """Run the staged installer in the project container as the agent user,
     with the project's working mode, Agent and doer/checker models, helper
-    roles, paper check and pi's question picker from its marker
+    roles and pi's question picker from its marker
     (`workspace_path`; none ⇒ mode none, no models, no helper roles, no paper
     check, no picker, no blocks), its two blocks, the search servers and
     Aldine where its own agents are wired to them (their rules), and the
-    collection's skills that are on.
+    skills it is to have, the paper check among them (_delivered_skills).
     A record whose blocks RS cannot read leaves the container as it is. What it
     ran with is kept in the container for the next Start (APPLIED_KIT). Returns
     the operator-facing warnings; never raises (a timeout is the warning). The
     skill faults among them are also added to `faults`, as
-    _harness_skill_faults reads them."""
+    _harness_skill_faults reads them. `kit` is _kit_installer_env's answer, for a
+    run with the kit already in the project; without it the kit is the current
+    one, just staged."""
     try:
-        env = _harness_installer_env(container, local, workspace_path)
+        env, lacks = kit or (_harness_installer_env(container, local, workspace_path), [])
         gone = _retired_skill_warnings(
             _read_marker_dict(workspace_path) if workspace_path is not None else {})
     except ValidationError as e:      # a broken skill catalog
@@ -14378,7 +14452,7 @@ def _run_harness_installer(container: str, local: "Sequence[str]",
         return [_HARNESS_WARNING]
     if r.returncode != 0:
         return [_HARNESS_WARNING]
-    found = _harness_skill_faults(r.stdout)
+    found = [*_harness_skill_faults(r.stdout), *lacks]
     if faults is not None:
         faults += found
     out = [*map(_skill_fault_text, found), *gone,
@@ -14434,6 +14508,33 @@ def _stage_harness(container: str, local: "Sequence[str]",
     if _HARNESS_WARNING not in lines:
         _record_applied(container, APPLIED_STYLES, styles)
     return lines
+
+
+def _kit_installer_env(container: str, local: "Sequence[str]", workspace_path: "Path",
+                       timeout: "float | None" = None
+                       ) -> "tuple[list[str], list[tuple[str, str, str]]]":
+    """What the installer of the kit ALREADY in a RUNNING project is run with:
+    (_harness_installer_env, no fault), except where that names
+    PAPER_CHECK_BY_TYPE_VAR and the kit does not know it. Such a kit gives the
+    paper check by the project's type and never takes it away. A project of one of
+    those types keeps it, with the variables it always had, until its Update; for
+    any other the paper check is a skill the kit lacks: left out, with the fault
+    that says so. Raises like _harness_installer_env, and TimeoutExpired."""
+    env = _harness_installer_env(container, local, workspace_path)
+    told = next((a for a in env if a.startswith(f"{PAPER_CHECK_BY_TYPE_VAR}=")), None)
+    if told is None or run(
+            ["docker", "exec", "-u", "research", container, "grep", "-q",
+             PAPER_CHECK_BY_TYPE_VAR, HARNESS_INSTALLER],
+            capture_output=True, timeout=timeout).returncode != 1:
+        return env, []
+    by_type = told.endswith("=1")
+    out: list[str] = []
+    for flag, value in zip(env[::2], env[1::2]):
+        if value == told and by_type:
+            out += [flag, PAPER_CHECK_GIVEN]
+        elif value not in (told, PAPER_CHECK_GIVEN):
+            out += [flag, value]
+    return out, [] if by_type else [("missing", PAPER_CHECK_SKILL, "")]
 
 
 def _root_owned(ti: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -17407,7 +17508,7 @@ def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Pat
     leaves everything as it was, and says so."""
     marker = _read_marker_dict(workspace_path)
     try:
-        env = _harness_installer_env(container, local, workspace_path)
+        env, unheld = _kit_installer_env(container, local, workspace_path)
         gone = _retired_skill_warnings(marker)
         own = _user_style_files()
     except ValidationError as e:      # a broken style of the user's own, or skill catalog
@@ -17427,7 +17528,7 @@ def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Pat
             for f, folder in (("harness_mode", "modes"), ("test_policy", "policies"),
                               ("style", "styles"))
             if chosen.get(f) and not (f == "style" and chosen[f] in own)}
-    if _harness_skills_env(marker):
+    if _harness_skills_env(marker, _harness_wired_servers(container)):
         need["skills/LIST"] = "skill collection in its working-mode files"
     r = run(["docker", "exec", "-u", "research", container, "sh", "-c",
              'cd "$1" || exit 1; shift; for f in "$@"; do [ -r "$f" ] || echo "$f"; done',
@@ -17443,7 +17544,8 @@ def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Pat
             container, {f"styles/{sid}.md": data for sid, data in texts.items()}):
         _report_warnings([_HARNESS_WARNING], progress)
         return
-    lines = _run_harness_installer(container, local, workspace_path) if local else []
+    lines = (_run_harness_installer(container, local, workspace_path, kit=(env, unheld))
+             if local else [])
     _report_warnings(lines, progress)
     if texts and _HARNESS_WARNING not in lines:
         _record_applied(container, APPLIED_STYLES,
@@ -25907,7 +26009,7 @@ def _agent_settings_commit(plan: _AgentSettingsPlan, workspace_path: "Path") -> 
                 owed["pi"] = plan.pi_fields or None
         if plan.harness is not None:
             # The skills in the same block are not this plan's to change.
-            harness = _with_skills(plan.harness, _recorded_skills(d))
+            harness = _with_skills(plan.harness, _recorded_skills(d), d)
             if harness:
                 d["harness"] = harness
             else:
@@ -30005,7 +30107,9 @@ def _mcp_restage_helpers(project: str, container: str,
     installer runs in (Docker-in-Docker), run it again so that
     the search rule follows the wiring of the search service (wired to
     `search` and/or `search-vpn`: the general rule; to neither: none) and
-    Aldine's rule that of Aldine, and, where the record gives the project the
+    Aldine's rule that of Aldine, a skill that needs a server comes with that
+    server and goes with it (as far as the project's kit can: _kit_installer_env),
+    and, where the record gives the project the
     helper roles, pi's analyst names the servers it has now (Claude's inherits
     them). In a project that blocks its agents' own web, the block stays and its texts and tools name the
     search servers wired now. Nothing for any other project.
@@ -30022,8 +30126,15 @@ def _mcp_restage_helpers(project: str, container: str,
     left = None if deadline is None else deadline - time.monotonic()
     if left is not None and left <= 0:
         return [MCP_RESTAGE_WARNING]
+    try:
+        kit = _kit_installer_env(container, local, workspace_path, left)
+    except subprocess.TimeoutExpired:
+        return [MCP_RESTAGE_WARNING]
+    except ValueError:                    # _run_harness_installer says what is wrong
+        kit = None
     return [MCP_RESTAGE_WARNING if line == _HARNESS_WARNING else line for line in
-            _run_harness_installer(container, local, workspace_path, timeout=left)]
+            _run_harness_installer(container, local, workspace_path,
+                                   timeout=_time_left(deadline), kit=kit)]
 
 
 def _mcp_restage_box_harness(project: str, container: str, box: str,

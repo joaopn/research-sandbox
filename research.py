@@ -1131,8 +1131,12 @@ def cmd_skill_list(_args: argparse.Namespace) -> None:
             print(g["label"])
         for s in rows:
             print(f"  {s['id']}  {s['description']}")
+            if s["needs"]:
+                print(f"    needs: {s['needs']['label']}")
             print(f"    new projects: {', '.join(s['default_types']) or '(none)'}")
-            print(f"    on in: {', '.join(s['projects']) or '(no project)'}")
+            on = [f"{p} (waiting for {s['needs']['label']})"
+                  if s["id"] in payload["holders_waiting"][p] else p for p in s["projects"]]
+            print(f"    on in: {', '.join(on) or '(no project)'}")
     print("Installed by RS")
     for row in payload["installed"]:
         print(f"  {row['command']}  ({row['when']})  {row['description']}")
@@ -1144,6 +1148,9 @@ def cmd_skill_set(args: argparse.Namespace) -> None:
     print(f"skills of {req.project}: {', '.join(req.skills) or '(none)'}; "
           + ("sessions started from now on follow it" if out["state"] == "applied"
              else "applied at the project's next start"))
+    if out["waiting"]:
+        print(f"waiting until the project's agents are connected to what they need "
+              f"(`research skill list`): {', '.join(out['waiting'])}")
     rscore._report_warnings(out.get("warnings"))
 
 

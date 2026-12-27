@@ -39,7 +39,9 @@
 #       record: the value RS wrote, empty when it was there before)
 #     ~/.claude/agents/source-checker.md and
 #       ~/.claude/skills/paper-check/{SKILL.md,bibpass.py} — only when
-#       RS_HARNESS_PAPER_CHECK is 1 (the role is never lean: its text is
+#       RS_HARNESS_PAPER_CHECK is 1, noted in ~/.claude/rs/skills like a skill
+#       of the collection and removed again without it, a role or folder of the
+#       user's left alone (paper_check_state) (the role is never lean: its text is
 #       self-contained); with RS_HARNESS_BLOCK_WEB 1 its web tools are the
 #       four of each wired search server instead of Claude's own, and its text
 #       gains agents/source-checker-search.md; wired to neither, it has no web
@@ -85,7 +87,8 @@
 #     web search of its own), with the search service's line under
 #     RS_HARNESS_BLOCK_WEB 1 as for Claude;
 #     agents/source-checker.md and skills/paper-check/{SKILL.md,bibpass.py}
-#     only when RS_HARNESS_PAPER_CHECK is 1 (the role names each wired search
+#     only when RS_HARNESS_PAPER_CHECK is 1, noted (rs-skills) and removed as
+#     for Claude (the role names each wired search
 #     server beside pi's file reader and shell, with or without the web block;
 #     with RS_HARNESS_BLOCK_WEB 1 its text and the skill's gain what Claude's
 #     do);
@@ -189,9 +192,13 @@
 #                                     texts above in place of the researcher's
 #                                     (read with RS_HARNESS_SUBAGENTS only)
 #   RS_HARNESS_PAPER_CHECK            1: also write the paper-check skill and its
-#                                     source-checker helper role (a researcher
-#                                     project's agent, a zotero box's agent);
-#                                     anything else: neither
+#                                     source-checker helper role; anything else:
+#                                     neither, and what RS wrote of them is removed
+#   RS_HARNESS_PAPER_CHECK_BY_TYPE    whether a paper-check folder that the record
+#                                     does not name is RS's own (1: from before
+#                                     the record held it) or the user's (0).
+#                                     Unset: RS's exactly when RS_HARNESS_PAPER_CHECK
+#                                     is 1 (a research project, a zotero box)
 #   RS_HARNESS_ASK_USER               1: pi gets its question picker (the own
 #                                     agent of a researcher, companion or lab
 #                                     project); anything else: it does not
@@ -472,6 +479,7 @@ PI_WORK_THINKING=$(checked RS_HARNESS_PI_WORK_THINKING "${RS_HARNESS_PI_WORK_THI
 # says this agent gets it.
 PAPER_CHECK=0
 [ "${RS_HARNESS_PAPER_CHECK:-}" = 1 ] && PAPER_CHECK=1
+PAPER_CHECK_BY_TYPE=${RS_HARNESS_PAPER_CHECK_BY_TYPE:-$PAPER_CHECK}
 # The servers pi's analyst names, each re-checked against the server-name
 # charset the host validates (MIRROR of mcp_servers.NAME_RE: a lowercase
 # letter, then lowercase letters, digits and hyphens).
@@ -602,8 +610,8 @@ skill_files() {
 }
 
 # skill_fault KIND ID [FOLDER] — one collection skill's fault, for the host
-# (parsed by rscore._harness_skill_faults): `foreign`, FOLDER has the skill's
-# name and RS did not write it; `left`, the skill is off and FOLDER holds files
+# (parsed by rscore._harness_skill_faults): `foreign`, FOLDER (or the paper
+# check's role file) has the skill's name and RS did not write it; `left`, the skill was taken away and FOLDER holds files
 # RS did not write; `missing`, this suite does not carry the skill.
 skill_fault() {
     echo "RS_HARNESS_SKILL $*"
@@ -643,24 +651,62 @@ skill_clear() {
     done
 }
 
+# paper_check_state DIR RECORD ROLE — what this run does with the paper check
+# for one agent, before its role file ROLE and its folder under DIR are written:
+# PC_HERE is 1 when the agent gets it. Given, with a folder or a role of the
+# user's in its place: a fault, and nothing is written. RECORD names it before
+# any of its files is written, and names a folder of RS's from before RECORD
+# held it (PAPER_CHECK_BY_TYPE), so skill_collection treats it like any other
+# skill. Not given: RS's role is removed here, the folder by skill_collection.
+paper_check_state() {
+    PC_HERE=0
+    PC_DIR=$1/paper-check
+    PC_NOTED=$(skill_files "$2" paper-check)
+    if [ "$PAPER_CHECK" = 1 ] && [ -z "$PC_NOTED" ] && [ "$PAPER_CHECK_BY_TYPE" != 1 ]; then
+        for f in "$PC_DIR" "$3"; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            warn "the paper check was not installed: RS did not write $f, which has its name. Rename or remove it and switch the skill on again"
+            skill_fault foreign paper-check "$f"
+            return 0
+        done
+    fi
+    if [ -z "$PC_NOTED" ] && { [ "$PAPER_CHECK" = 1 ] || { [ "$PAPER_CHECK_BY_TYPE" = 1 ] \
+            && { [ -e "$PC_DIR/SKILL.md" ] || [ -e "$PC_DIR/bibpass.py" ]; }; }; }; then
+        PC_RECORD=$([ ! -f "$2" ] || cat "$2")
+        if ! printf '%s\n' ${PC_RECORD:+"$PC_RECORD"} \
+                "paper-check $(skill_files "$SRC/skills/LIST" paper-check)" | put "$2"; then
+            FAILED=1
+            return 0
+        fi
+    fi
+    if [ "$PAPER_CHECK" = 1 ]; then
+        PC_HERE=1
+    elif [ -n "$PC_NOTED" ] || [ "$PAPER_CHECK_BY_TYPE" = 1 ]; then
+        remove "$3"
+    fi
+}
+
 # skill_collection DIR RECORD — the collection's skills in an agent's skills
-# folder DIR: those RECORD names that are no longer on are removed, then those
+# folder DIR, the paper check among them when PC_HERE is 1 (paper_check_state):
+# those RECORD names that are no longer on are removed, then those
 # that are on are written. The new record is written whole before any skill's
 # files, and a skill's folder is looked at before the record is read, so neither
 # a run that was cut off nor one running beside this one leaves a folder of RS's
 # that the record does not name.
 skill_collection() {
     set -f
+    CO_ON=$SKILLS_ON
+    [ "$PC_HERE" != 1 ] || CO_ON="$CO_ON paper-check"
     CO_RECORD=
     CO_PUT=
     if [ -f "$2" ]; then
         while read -r id files; do
-            case " $SKILLS_ON " in *" $id "*) continue ;; esac
+            case " $CO_ON " in *" $id "*) continue ;; esac
             skill_clear "$1/$id" $files
             [ -d "$1/$id" ] || continue
             rmdir "$1/$id" 2>/dev/null && continue
             if [ -n "$(ls -A "$1/$id")" ]; then
-                warn "the skill $id is off, but its folder $1/$id holds files RS did not write, so it was left in place"
+                warn "the skill $id was taken away, but its folder $1/$id holds files RS did not write, so it was left in place"
                 skill_fault left "$id" "$1/$id"
             else
                 warn "could not remove $1/$id"
@@ -668,7 +714,7 @@ skill_collection() {
             fi
         done < "$2"
     fi
-    for id in $SKILLS_ON; do
+    for id in $CO_ON; do
         if { [ -e "$1/$id" ] || [ -L "$1/$id" ]; } && [ -z "$(skill_files "$2" "$id")" ]; then
             warn "the skill $id was not installed: RS did not write the folder $1/$id, which has its name. Rename or remove that folder and switch the skill on again"
             skill_fault foreign "$id" "$1/$id"
@@ -694,6 +740,10 @@ skill_collection() {
         CO_PUT=
     fi
     for id in $CO_PUT; do
+        if [ "$id" = paper-check ]; then
+            skill_paper_check "$1/$id"
+            continue
+        fi
         for f in $(skill_files "$SRC/skills/LIST" "$id"); do
             put "$1/$id/$f" < "$SRC/skills/$id/$f" || FAILED=1
         done
@@ -1113,7 +1163,8 @@ if [ "$HAS_CLAUDE" = 1 ]; then
         fi
     fi
     web_deny || FAILED=1
-    if [ "$PAPER_CHECK" = 1 ]; then
+    paper_check_state "$HOME/.claude/skills" "$HOME/.claude/rs/skills" "$HOME/.claude/agents/source-checker.md"
+    if [ "$PC_HERE" = 1 ]; then
         # The source-checker reads the web and the shell, always in the
         # background, and starts without the session's instruction files
         # where the deployed Claude Code honours that: its text is all it
@@ -1132,14 +1183,13 @@ if [ "$HAS_CLAUDE" = 1 ]; then
             cat "$SRC/agents/source-checker.md"
             [ "$BLOCK_WEB" != 1 ] || search_text "$SC_SEARCH_SRC"
         } | put "$HOME/.claude/agents/source-checker.md" || FAILED=1
-        skill_paper_check "$HOME/.claude/skills/paper-check"
     fi
     # The roles written above are the ones the handmade block lets pass.
     HANDMADE_ROLES=
     for role in $CLAUDE_ROLES; do
         case "$role:$DOER_AGENT:$CHECKER_AGENT" in doer:pi:*|checker:*:pi) ;; *) HANDMADE_ROLES="$HANDMADE_ROLES $role" ;; esac
     done
-    [ "$PAPER_CHECK" != 1 ] || HANDMADE_ROLES="$HANDMADE_ROLES source-checker"
+    [ "$PC_HERE" != 1 ] || HANDMADE_ROLES="$HANDMADE_ROLES source-checker"
     handmade_block || FAILED=1
     if [ "$SUBAGENTS" = 1 ]; then
         role_skill claude "$HOME/.claude/skills/rs-plan" plan "$PLANNER_MODEL" "$PLANNER_EFFORT"
@@ -1202,7 +1252,8 @@ if [ "$HAS_PI" = 1 ]; then
             analyst_text
         } | put "$PI_DIR/agents/analyst.md" || FAILED=1
     fi
-    if [ "$PAPER_CHECK" = 1 ]; then
+    paper_check_state "$PI_DIR/skills" "$PI_DIR/rs-skills" "$PI_DIR/agents/source-checker.md"
+    if [ "$PC_HERE" = 1 ]; then
         # pi's source-checker: pi's file reader and shell, and the wired
         # search servers (pi has no web search of its own, and gives a child
         # no MCP server it does not name), in the background, with pi's own
@@ -1217,7 +1268,6 @@ if [ "$HAS_PI" = 1 ]; then
             cat "$SRC/agents/source-checker.md"
             [ "$BLOCK_WEB" != 1 ] || search_text "$SC_SEARCH_SRC"
         } | put "$PI_DIR/agents/source-checker.md" || FAILED=1
-        skill_paper_check "$PI_DIR/skills/paper-check"
     fi
     if [ "$SUBAGENTS" = 1 ]; then
         role_skill pi "$PI_DIR/skills/rs-plan" plan
@@ -1245,7 +1295,7 @@ if [ "$HAS_PI" = 1 ]; then
             for role in $PI_ROLES; do
                 printf '%s\n' "$PI_DIR/agents/$role.md"
             done
-            [ "$PAPER_CHECK" != 1 ] || printf '%s\n' "$PI_DIR/agents/source-checker.md"
+            [ "$PC_HERE" != 1 ] || printf '%s\n' "$PI_DIR/agents/source-checker.md"
         } | put "$PI_RS_DIR/handmade-block" || FAILED=1
     else
         remove "$PI_RS_DIR/handmade-block"
