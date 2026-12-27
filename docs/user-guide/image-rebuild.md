@@ -27,4 +27,15 @@ Rebuild command is the same in all cases:
 python research.py start --rebuild
 ```
 
-It builds the images, then pulls again each [download](after-updating.md) that is stale.
+It builds the images, then pulls again each [download](after-updating.md) that is stale. **Rebuild all** in the browser (Host → Software) covers every row of the table too.
+
+## Building images without starting RS
+
+```bash
+python research.py images build                      # all 17
+python research.py images build rs-router rs-webui   # only these
+```
+
+This builds and does nothing else: no container is started, restarted or updated, and no download is renewed. It covers the images Rebuild all leaves out: the router's (`rs-router`), the browser UI's (`rs-webui`) and the runner's (`rs-search` and the four beside it). It needs no `.env` and no data folder, so it also works on a fresh clone. After it builds `rs-router`, the next `start` can make a new router container, which cuts the open connections of running projects once.
+
+It uses the versions in `versions.env`. Versions you changed on this installation with **Refresh** are left out, so on an installation with such changes use `start --rebuild` for the images in the table above. `python research.py images list` prints the names; [Images](../architecture/Images.md) says what each is for.

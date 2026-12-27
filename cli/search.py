@@ -91,14 +91,10 @@ STEALTH_IMAGE = "rs-search-stealth:latest"
 # runs one container of it per stored exit while the VPN version is on (the
 # gateways VPN searches route through).
 VPN_IMAGE = "rs-search-vpn:latest"
-# Every search image the host builds from this tree, with its Dockerfile (in
-# container/search/); the service image is first (the others are staged into
-# it).
-SEARCH_DOCKERFILES = (("Dockerfile.service", SERVICE_IMAGE),
-                      ("Dockerfile.agent", AGENT_IMAGE),
-                      ("Dockerfile.browser", BROWSER_IMAGE),
-                      ("Dockerfile.stealth", STEALTH_IMAGE),
-                      ("Dockerfile.vpn", VPN_IMAGE))
+# Every search image the host builds from this tree, in build order (their
+# Dockerfiles are in rs-images.json); the service image is first (the others
+# are staged into it).
+SEARCH_IMAGES = (SERVICE_IMAGE, AGENT_IMAGE, BROWSER_IMAGE, STEALTH_IMAGE, VPN_IMAGE)
 # The built images staged into the service's inner Docker under the same names.
 STAGED_BUILT_IMAGES = (AGENT_IMAGE, BROWSER_IMAGE, STEALTH_IMAGE, VPN_IMAGE)
 # The service's inner Docker store (images, search volumes): kept at Turn off,
@@ -340,16 +336,6 @@ def pins_from(versions: dict[str, str]) -> dict[str, str]:
         if not rx.match(value):
             raise SearchError(_PIN_BAD.format(key=key, what=what))
         out[field_name] = value
-    return out
-
-
-def build_args(pins: dict[str, str]) -> list[str]:
-    """The checked sidecar pins as `docker build --build-arg` arguments (the
-    other search Dockerfiles declare none of them, so passing them to every
-    search build changes nothing there)."""
-    out: list[str] = []
-    for key, _rx, _what in SIDECAR_PIN_KEYS:
-        out += ["--build-arg", f"{key}={pins[key]}"]
     return out
 
 

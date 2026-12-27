@@ -7,7 +7,7 @@ nav_order: 23
 
 The complete `research.py` surface. Every subcommand also has `--help`; this is the map, not a substitute for it.
 
-Every command needs `RS_DATA` in `.env` ([Install](install.md)) and stops with an error without it. `<data>` below stands for that folder.
+Every command needs `RS_DATA` in `.env` ([Install](install.md)) and stops with an error without it, except `images list` and `images build`. `<data>` below stands for that folder.
 
 ### Infrastructure
 
@@ -21,6 +21,10 @@ start [--rebuild]                  Build images (if missing) + start the shared 
                                    than the settings now give stays down, with a warning; webui start re-creates it
 stop                               Stop the whole shared fleet: webui, shared MCPs, gitea, registry, router.
                                    Projects, images and volumes untouched. Non-zero exit if anything survives
+images list                        Print the images RS builds, in build order: name, Dockerfile, build folder
+images build [<image>...]          Build the named images, or all of them, in that order; stops at the first that
+                                   fails. Starts no container; needs no .env and no data folder. Uses the versions
+                                   in versions.env, not the ones changed on this installation
 images versions                    Print current image version pins (from versions.env)
 ```
 

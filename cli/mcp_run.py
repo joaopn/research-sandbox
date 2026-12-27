@@ -103,7 +103,6 @@ REGISTRIES = ("npm", "pypi")
 # RS's image for package servers (agent/Dockerfile.mcp-runner). Not in the
 # fleet's build specs: built where it is used, like the gateway's.
 RUNNER_IMAGE = "rs-mcp-runner:latest"
-RUNNER_DOCKERFILE = "Dockerfile.mcp-runner"
 # Inside the runner (LOCKSTEP with container/mcp-runner/*.py): where the
 # package volume is mounted, where each registry's install puts its commands,
 # and the two programs.

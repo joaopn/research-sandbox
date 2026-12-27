@@ -82,6 +82,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 # imported directly (e.g. by the broker), not only via research.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import box_catalog  # noqa: E402  (box-preset catalog; staged into the project's container)
+import image_set  # noqa: E402  (the images RS builds, from rs-images.json; stdlib only)
 import image_registry  # noqa: E402  (the image shelf's registry client; stdlib only)
 import mcp_servers  # noqa: E402  (the MCP gateway's server list; stdlib only)
 import mcp_run  # noqa: E402  (MCP servers RS runs from an image: names, file, argv)
@@ -16876,36 +16877,29 @@ def _stage_node_dist(project_container: str, *, deploy_local: bool = False) -> N
         _deploy_node(project_container)
 
 
-def _image_build_specs() -> list:
-    """The (image_tag, Dockerfile) build set, bottom-up so each FROM resolves to
-    the just-built layer rather than a stale cached copy. Shared
-    with software_status so the panel's image fleet is exactly the build fleet,
+@contextlib.contextmanager
+def _image_set_refusals():
+    """What is wrong with rs-images.json, as a die()."""
+    try:
+        yield
+    except image_set.ImageSetError as e:
+        die(str(e))
+
+
+def _fleet_images() -> list[str]:
+    """The images Rebuild all builds first, bottom-up so each FROM resolves to
+    the just-built layer rather than a stale cached copy: the project and box
+    images, their bases, and the Research viewer's. Shared with
+    software_status so the panel's image fleet is exactly the build fleet,
     never a drifting copy of the tag list."""
-    return [
-        # No-DIND base MUST build first: rs-substrate-base AND rs-minimal both
-        # FROM it (WORKFLOW_TAXONOMY_S1.md carve).
-        (MINIMAL_BASE_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.minimal-base"),
-        # Shared substrate base = rs-minimal-base + sysbox DIND. MUST build
-        # before its leaf image (rs-sandbox-dind).
-        (SUBSTRATE_BASE_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.substrate-base"),
-        (SANDBOX_DIND_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.sandbox-dind"),
-        # rs-minimal — the runnable `docker`-substrate leaf (FROM rs-minimal-base,
-        # which is already built above). No agent baked in.
-        (MINIMAL_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.minimal"),
-        # Clean extension base (STAGE_FEATURE_STAGING C1). FROM miniconda3, so it
-        # has no in-tree FROM dependency; the box images (sandbox-box[-browser])
-        # FROM it, so it MUST precede them.
-        (EXT_BASE_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.ext-base"),
-        # Disposable sandbox-project box image — FROM rs-ext-base (lane-3): lean
-        # (no data-science stack). The browser
-        # variant FROMs it, so it must build first (bottom-up).
-        (SANDBOX_BOX_IMAGE, SCRIPT_DIR / "agent" / "Dockerfile.sandbox-box"),
-        (SANDBOX_BOX_BROWSER_IMAGE,
-         SCRIPT_DIR / "agent" / "Dockerfile.sandbox-box-browser"),
-        # The Research viewer and the readers of stopped lab projects' records
-        # (FROM miniconda3: no in-tree FROM dependency).
-        (RESEARCH_VIEWER_IMAGE, RESEARCH_VIEWER_DOCKERFILE),
-    ]
+    return [MINIMAL_BASE_IMAGE, SUBSTRATE_BASE_IMAGE, SANDBOX_DIND_IMAGE,
+            MINIMAL_IMAGE, EXT_BASE_IMAGE, SANDBOX_BOX_IMAGE,
+            SANDBOX_BOX_BROWSER_IMAGE, RESEARCH_VIEWER_IMAGE]
+
+
+def _image_build_specs() -> list:
+    """(image tag, its entry in rs-images.json) for each of _fleet_images."""
+    return [(tag, image_set.find(tag)) for tag in _fleet_images()]
 
 
 def _build_images(force: bool, progress=None) -> None:
@@ -16917,30 +16911,52 @@ def _build_images(force: bool, progress=None) -> None:
     fixed image TAG, never a host path — so the browser sees the fleet tick by
     while the raw docker output streams to the host-only full log."""
     progress = progress or _NULL_PROGRESS
-    specs = _image_build_specs()
+    with _image_set_refusals():
+        specs = _image_build_specs()
     pins = load_versions()
-    for tag, dockerfile in specs:
+    for tag, image in specs:
         if not force and run_quiet(["docker", "image", "inspect", tag]):
             print(f"image {tag} already present (use --rebuild to force)")
             continue
-        # Pass only the pins this Dockerfile declares an `ARG` for, so docker
-        # doesn't warn about unconsumed build-args. The ARG default in the
-        # Dockerfile stays the fallback for standalone `docker build` outside
-        # this CLI; here the manifest value wins.
-        text = dockerfile.read_text()
-        build_args: list[str] = []
-        for key, value in pins.items():
-            if f"ARG {key}" in text:
-                build_args += ["--build-arg", f"{key}={value}"]
+        # The ARG default in the Dockerfile stays the fallback for a standalone
+        # `docker build` outside this CLI; here the manifest value wins.
+        with _image_set_refusals():
+            argv = image_set.build_argv(image, pins)
         progress.step("build", f"building {tag}")   # tag is a fixed constant, view-log safe
         print(f"building {tag}...")
-        run_check([
-            "docker", "build",
-            "-f", str(dockerfile),
-            "-t", tag,
-            *build_args,
-            str(SCRIPT_DIR),
-        ])
+        run_check(argv)
+
+
+def images_list() -> None:
+    """`research images list`: the set, in build order."""
+    with _image_set_refusals():
+        images = image_set.images()
+    name_w = max(len(i.name) for i in images)
+    dockerfile_w = max(len(i.dockerfile) for i in images)
+    for i in images:
+        print(f"{i.name.ljust(name_w)}  {i.dockerfile.ljust(dockerfile_w)}  {i.context}")
+
+
+def images_build(names: Sequence[str]) -> None:
+    """`research images build`: the named images, or the whole set, in the
+    file's order. It reads no setting and nothing in RS's data folder, so a
+    fresh clone can run it: the pins are the tracked ones, without this
+    installation's local versions. Starts no container."""
+    with _image_set_refusals():
+        images = image_set.images()
+        pins_file = image_set.pins_file()
+        unknown = [n for n in names if n not in {i.name for i in images}]
+        if unknown:
+            die(f"no such image: {', '.join(unknown)}. The images are: "
+                f"{', '.join(i.name for i in images)}")
+        pins = _parse_env_pins(pins_file) if pins_file else {}
+        builds = [(i.tag, image_set.build_argv(i, pins)) for i in images
+                  if not names or i.name in names]
+    if not shutil.which("docker"):
+        die("docker not found on PATH. Install Docker Engine first.")
+    for tag, argv in builds:
+        print(f"building {tag}...", flush=True)
+        run_check(argv)
 
 
 def rebuild(progress=None) -> None:
@@ -17245,7 +17261,7 @@ def software_status() -> dict:
     images = [
         {"tag": tag,
          "present": docker_ok and run_quiet(["docker", "image", "inspect", tag])}
-        for tag, _dockerfile in _image_build_specs()
+        for tag in _fleet_images()
     ]
 
     # `base` is the shipped value (None for an override-only key); `resettable`
@@ -27205,7 +27221,6 @@ def _resolve_mcp_host(host_addr: str) -> str:
 # folder of the volume TRACK_READERS_VOLUME (which only the web interface
 # mounts whole). Nothing of a project's folder is ever bound into a reader.
 RESEARCH_VIEWER_IMAGE = "rs-research-viewer:latest"
-RESEARCH_VIEWER_DOCKERFILE = SCRIPT_DIR / "agent" / "Dockerfile.research-viewer"
 RESEARCH_VIEWER_CONTAINER = "rs-research-viewer"
 RESEARCH_VIEWER_SERVICE = "research-viewer"        # its compose service
 # Its network, shared with the web interface only (LOCKSTEP with
@@ -27558,8 +27573,9 @@ def research_viewer_up(recreate: bool = False) -> None:
     rebuilt). Dies on failure, through docker_compose."""
     if not run_quiet(["docker", "image", "inspect", RESEARCH_VIEWER_IMAGE]):
         print(f"building {RESEARCH_VIEWER_IMAGE}...")
-        run_check(["docker", "build", "-f", str(RESEARCH_VIEWER_DOCKERFILE),
-                   "-t", RESEARCH_VIEWER_IMAGE, str(SCRIPT_DIR)])
+        with _image_set_refusals():
+            argv = image_set.build_argv(image_set.find(RESEARCH_VIEWER_IMAGE), load_versions())
+        run_check(argv)
     docker_compose("--profile", "webui", "up", "-d", *(["--force-recreate"] if recreate else []),
                    RESEARCH_VIEWER_SERVICE, env=_compose_env_without_webui())
 
@@ -27796,18 +27812,24 @@ def _mcp_gateway_run_networks(deadline: float | None) -> None:
         print(f"warning: {problem}", file=sys.stderr)
 
 
+def _build_here(tag: str) -> bool:
+    """Build one image of rs-images.json, its output to the caller's stdout.
+    Whether it was built; what is wrong with the file goes to stderr."""
+    try:
+        return run(image_set.build_argv(image_set.find(tag), load_versions())).returncode == 0
+    except image_set.ImageSetError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return False
+    except OSError:
+        return False
+
+
 def _mcp_gateway_build() -> bool:
     """Build the gateway's one image from this tree (cached: seconds). Its
     output goes to the caller's stdout. It is NOT in _image_build_specs: like
     the router and the webui it is a host-daemon image built where it is
     started, and a failed build must not stop the fleet."""
-    try:
-        r = run(["docker", "build",
-                 "-f", str(SCRIPT_DIR / "agent" / "Dockerfile.mcp-gateway"),
-                 "-t", MCP_GATEWAY_IMAGE, str(SCRIPT_DIR)])
-    except OSError:
-        return False
-    return r.returncode == 0
+    return _build_here(MCP_GATEWAY_IMAGE)
 
 
 def start_mcp_gateway_with_fleet(rebuild: bool = False) -> None:
@@ -29148,18 +29170,7 @@ def _mcp_runner_build() -> bool:
     the first build fetches Node, uv and the bridge). Its output goes to the
     caller's stdout. Like the gateway's it is NOT in _image_build_specs; the
     pins it declares an ARG for come from the versions files."""
-    dockerfile = SCRIPT_DIR / "agent" / mcp_run.RUNNER_DOCKERFILE
-    try:
-        text = dockerfile.read_text()
-        build_args: list[str] = []
-        for key, value in load_versions().items():
-            if f"ARG {key}=" in text:
-                build_args += ["--build-arg", f"{key}={value}"]
-        r = run(["docker", "build", "-f", str(dockerfile), "-t", mcp_run.RUNNER_IMAGE,
-                 *build_args, str(SCRIPT_DIR)])
-    except OSError:
-        return False
-    return r.returncode == 0
+    return _build_here(mcp_run.RUNNER_IMAGE)
 
 
 def start_mcp_runner_with_fleet() -> None:
@@ -31294,12 +31305,12 @@ def _search_build_images(pins: dict) -> None:
             "the project images are not built on this computer, and the "
             "runner is built on one of them: Rebuild all on Host → Software, "
             "then try again")
-    for dockerfile, image in search.SEARCH_DOCKERFILES:
+    for image in search.SEARCH_IMAGES:
         print(f"building {image} ...", flush=True)
         try:
-            r = run(["docker", "build", "-f",
-                     str(SCRIPT_DIR / "container" / "search" / dockerfile),
-                     *search.build_args(pins), "-t", image, str(SCRIPT_DIR)])
+            r = run(image_set.build_argv(image_set.find(image), pins))
+        except image_set.ImageSetError as e:
+            raise search.SearchError(str(e)) from None
         except OSError:
             raise search.SearchError(_MCP_HOST_DOWN) from None
         if r.returncode != 0:

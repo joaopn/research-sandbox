@@ -50,6 +50,10 @@ A `researcher` or `companion` project needs its image to carry the memory comman
 
 A start of all projects at once (`python research.py project start --all`) leaves out those whose container is gone. [Projects](../architecture/Projects.md) says when such a start is refused.
 
+## Once: the update that gives the router's image a fixed name
+
+The router's image is now named `rs-router`, like RS's other images. The first `python research.py start` after this update makes a new router container from it, which cuts the open connections of running projects once; RS then points each running project at the new router. The image under its earlier name, which came from the name of the checkout's folder, stays on the machine unused.
+
 ## Once: the update that lets RS run under any user id
 
 The user inside every project and box now gets the user and group ids of the user RS runs as. Before, that user always had id 1000, and RS worked only for an operator with the same id. RS still does not run as root.

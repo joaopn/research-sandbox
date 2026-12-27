@@ -1,6 +1,7 @@
 services:
   router:
     build: ./router
+    image: rs-router:latest
     container_name: rs-router
     networks:
       # gw_priority keeps the default route on rs-sandbox once the router is

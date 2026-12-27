@@ -50,6 +50,7 @@ flowchart TD
 | [Search service](Search.md) | The shared search service: an agent hands over a question and later collects the relevant items it found, each with a reason and, when asked for, the passage it located; reached as the MCP server `search` |
 | [Accounts](Accounts.md) | What the security review and the search service sign their agents in with: entered once, where they are kept and where they go |
 | [Runner](Runner.md) | The one service searches and security reviews run on: turning it on, off and restarting it, search's switch, the queue, what a job's container gets |
+| [Images](Images.md) | The images RS builds: what runs from each, which step builds it, the file that lists them |
 
 ## Core design decisions
 

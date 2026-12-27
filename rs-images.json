@@ -1,0 +1,22 @@
+{
+  "pins": "versions.env",
+  "images": [
+    {"name": "rs-minimal-base", "dockerfile": "agent/Dockerfile.minimal-base", "context": "."},
+    {"name": "rs-substrate-base", "dockerfile": "agent/Dockerfile.substrate-base", "context": "."},
+    {"name": "rs-sandbox-dind", "dockerfile": "agent/Dockerfile.sandbox-dind", "context": "."},
+    {"name": "rs-minimal", "dockerfile": "agent/Dockerfile.minimal", "context": "."},
+    {"name": "rs-ext-base", "dockerfile": "agent/Dockerfile.ext-base", "context": "."},
+    {"name": "rs-sandbox-box", "dockerfile": "agent/Dockerfile.sandbox-box", "context": "."},
+    {"name": "rs-sandbox-box-browser", "dockerfile": "agent/Dockerfile.sandbox-box-browser", "context": "."},
+    {"name": "rs-research-viewer", "dockerfile": "agent/Dockerfile.research-viewer", "context": "."},
+    {"name": "rs-router", "dockerfile": "router/Dockerfile", "context": "router"},
+    {"name": "rs-mcpgw", "dockerfile": "agent/Dockerfile.mcp-gateway", "context": "."},
+    {"name": "rs-mcp-runner", "dockerfile": "agent/Dockerfile.mcp-runner", "context": "."},
+    {"name": "rs-webui", "dockerfile": "webui/Dockerfile", "context": "webui"},
+    {"name": "rs-search", "dockerfile": "container/search/Dockerfile.service", "context": "."},
+    {"name": "rs-search-agent", "dockerfile": "container/search/Dockerfile.agent", "context": "."},
+    {"name": "rs-search-browser", "dockerfile": "container/search/Dockerfile.browser", "context": "."},
+    {"name": "rs-search-stealth", "dockerfile": "container/search/Dockerfile.stealth", "context": "."},
+    {"name": "rs-search-vpn", "dockerfile": "container/search/Dockerfile.vpn", "context": "."}
+  ]
+}

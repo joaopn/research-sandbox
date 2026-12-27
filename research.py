@@ -75,6 +75,14 @@ def confirm(prompt: str) -> bool:
         return False
 
 
+def cmd_images_list(_: argparse.Namespace) -> None:
+    rscore.images_list()
+
+
+def cmd_images_build(args: argparse.Namespace) -> None:
+    rscore.images_build(args.images)
+
+
 def cmd_images_versions(args: argparse.Namespace) -> None:
     """Print the current image version pins from versions.env."""
     pins = load_versions()
@@ -3022,8 +3030,19 @@ def build_parser() -> argparse.ArgumentParser:
     rci.add_argument("verb")                      # create | destroy
     rci.set_defaults(func=cmd_broker_run_create_import)
 
-    img = sub.add_parser("images", help="image version pins (manifest + freshness)")
+    img = sub.add_parser("images", help="RS's images: the set, building it, "
+                                        "and the version pins")
     img_sub = img.add_subparsers(dest="subcommand", required=True)
+    il = img_sub.add_parser("list", help="print the images RS builds, in build order")
+    il.set_defaults(func=cmd_images_list)
+    ib_help = ("build the named images, or all of them, in build order, with the "
+               "tracked version pins (versions.env); versions this installation "
+               "changed for itself are not used. Needs no .env and no data "
+               "folder, and starts no container")
+    ib = img_sub.add_parser("build", help=ib_help, description=ib_help)
+    ib.add_argument("images", nargs="*", metavar="image",
+                    help="an image's name as `images list` prints it (default: all)")
+    ib.set_defaults(func=cmd_images_build)
     iv = img_sub.add_parser("versions", help="print current image version pins")
     iv.set_defaults(func=cmd_images_versions)
     io = img_sub.add_parser(
@@ -4181,8 +4200,9 @@ def main() -> None:
         die(str(e))
     args = build_parser().parse_args()
     # Where RS keeps its files, checked before anything is touched, on every verb;
-    # `start` checks it itself, once it has made a missing .env.
-    if args.func is not cmd_start:
+    # `start` checks it itself, once it has made a missing .env. The two commands
+    # on the image set use none of those files, so they run without the settings.
+    if args.func not in (cmd_start, cmd_images_list, cmd_images_build):
         _require_locations()
     args.func(args)
 
