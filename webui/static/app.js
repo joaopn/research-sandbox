@@ -6128,20 +6128,42 @@ async function renderSkillsInto(view) {
         answers.push(body.result);
     }
     const [projects, result] = answers;
-    skillIds = result.skills.map((s) => s.id);
-    for (const [name, on] of Object.entries(result.holders)) {
-        skillsTake(name, on, result.holders_waiting[name], at);
-    }
+    skillsTakeAll(result, at);
     renderSkillsScreen(view, result, projects);
     syncSidebarFromBroker(projects, syncSeq);
 }
 
+// The whole collection as answered: its ids, and what every project has on.
+// `at` is skillFlips from before the request.
+function skillsTakeAll(result, at) {
+    skillIds = result.skills.map((s) => s.id);
+    for (const [name, on] of Object.entries(result.holders)) {
+        skillsTake(name, on, result.holders_waiting[name], at);
+    }
+}
+
 function renderSkillsScreen(view, result, projects) {
     view.innerHTML = "";
-    view.appendChild(hostRefreshHeader(view));
+    const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
+    refresh.onclick = () => rerenderView(view);
+    const addBtn = el("button", { class: "btn-small" }, ["Add Skill"]);
+    addBtn.onclick = () => skillDialog(view, result.groups, projects, null);
+    view.appendChild(el("div", { class: "mgmt-header" }, [
+        el("div", { class: "mgmt-toolbar" }, [refresh, addBtn]),
+    ]));
     view.appendChild(el("div", { class: "hint" }, [
-        "The skills RS can give a project's agent. Switch them on for a project here or in "
-        + "its ⚙ → Skills. An agent sees a change in its next session."]));
+        "The skills RS can give a project's agent, RS's own and yours. Switch them on for a "
+        + "project here or in its ⚙ → Skills. An agent sees that change in its next session. "
+        + "An edit of a skill of yours reaches a project that has it on at the project's next "
+        + "start, or at its next change of skills."]));
+    // Something wrong among the user's skills, in the server's own sentence.
+    // None of theirs is listed then.
+    if (result.error) {
+        const drop = result.error_name && el("button", { class: "btn-small" }, ["Remove"]);
+        if (drop) drop.onclick = () => skillRemoveDialog(view, result.error_name, projects);
+        view.appendChild(el("div", { class: "mcp-list-error" }, [
+            el("div", { class: "error" }, [String(result.error)]), drop || null]));
+    }
     // The projects that can have skills. One whose container is gone cannot
     // be changed until it is started again.
     const holders = projects.filter((p) => p.state !== ORPHANED_STATE
@@ -6156,7 +6178,9 @@ function renderSkillsScreen(view, result, projects) {
         if (!skills.length) continue;
         list.appendChild(el("div", { class: "mgmt-infra-sub" }, [g.label]));
         for (const s of skills) {
-            const row = skillHostRow(view, s, result.types, holders);
+            const own = s.shipped ? [] : [["Edit", () => skillDialog(view, result.groups, projects, s)],
+                                          ["Remove", () => skillRemoveDialog(view, s.id, projects)]];
+            const row = skillHostRow(view, s, result.types, holders, own);
             rows.push(row);
             list.appendChild(row.node);
         }
@@ -6180,9 +6204,108 @@ function renderSkillsScreen(view, result, projects) {
     });
 }
 
+// After a save or a removal: the answer is the whole collection, which draws
+// the page again when it is still on screen. `projects` is the page's list.
+function skillsAnswered(view, result, projects, at) {
+    skillsTakeAll(result, at);
+    if (view.isConnected && state.hostPage === "host" && hostActiveTab === "skills") {
+        renderSkillsScreen(view, result, projects);
+    }
+}
+
+// Post a dialog's change of the user's skills. A refusal is shown in the dialog
+// as the server wrote it, and the dialog stays.
+async function skillDialogSend(view, projects, action, body, { backdrop, errEl, buttons }) {
+    errEl.textContent = "";
+    buttons.forEach((b) => { b.disabled = true; });
+    // Switches still being saved go first, so the answer shows them.
+    await Promise.all([...skillProjects.values()].map((p) => p.saving));
+    const at = skillFlips;
+    const { status, body: answer } = await mcpPost("/broker/skills/" + action, body);
+    const redirect = mgmtStatusRedirect(view, status, view.__rsRender || renderSkillsInto);
+    if (redirect) { backdrop.remove(); return redirect(); }
+    if (status !== 200 || !answer.ok || !answer.result) {
+        buttons.forEach((b) => { b.disabled = false; });
+        errEl.textContent = status === 200 ? mgmtErrText(answer) : "Connection failed.";
+        return;
+    }
+    backdrop.remove();
+    skillsAnswered(view, answer.result, projects, at);
+}
+
+// Add a skill (existing null) or edit one of the user's (its name fixed).
+function skillDialog(view, groups, projects, existing) {
+    if (document.querySelector(".modal-backdrop")) return null;
+    const backdrop = el("div", { class: "modal-backdrop" });
+    const errEl = el("div", { class: "error" });
+    const nameI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
+                                placeholder: "lab-notes" });
+    const groupS = el("select", { class: "skill-group" },
+                      groups.map((g) => el("option", { value: g.id }, [g.label])));
+    const descI = el("input", { type: "text", autocomplete: "off" });
+    const onlyCb = el("input", { type: "checkbox" });
+    const textT = el("textarea", { rows: "12", autocomplete: "off", class: "style-text-input" });
+    if (existing) {
+        nameI.value = existing.id; nameI.disabled = true;
+        groupS.value = existing.group;
+        descI.value = existing.description;
+        onlyCb.checked = existing.user_only;
+        textT.value = existing.instructions;
+    }
+    const cancel = el("button", { class: "btn btn-secondary" }, ["Cancel"]);
+    cancel.onclick = () => backdrop.remove();
+    const go = el("button", { class: "btn" }, ["Save"]);
+    go.onclick = () => skillDialogSend(view, projects, "save", {
+        name: nameI.value.trim(), group: groupS.value, description: descI.value.trim(),
+        user_only: onlyCb.checked, text: textT.value,
+    }, { backdrop, errEl, buttons: [go, cancel] });
+    backdrop.appendChild(el("div", { class: "card style-card" }, [
+        el("h2", {}, [existing ? "Edit " + existing.id : "Add Skill"]),
+        el("div", { class: "field" }, [el("label", {}, ["Name"]), nameI]),
+        existing ? null : el("div", { class: "hint" }, [
+            "Lowercase words joined by hyphens, as in lab-notes."]),
+        el("div", { class: "field" }, [el("label", {}, ["Group"]), groupS]),
+        el("div", { class: "field" }, [el("label", {}, ["Description"]), descI]),
+        el("div", { class: "hint" }, ["One line: what the skill does and when to use it."]),
+        // Outside any .field, whose rules would stretch the tick.
+        el("label", { class: "mgmt-check skill-only" }, [onlyCb, " Only when I type it"]),
+        el("div", { class: "field" }, [el("label", {}, ["Instructions"]), textT]),
+        el("div", { class: "hint" }, [
+            "What the agent will follow when the skill is used. RS writes the skill's front "
+            + "matter itself, so this holds the instructions alone."]),
+        el("div", { class: "btn-row" }, [cancel, go]),
+        errEl,
+    ]));
+    document.body.appendChild(backdrop);
+    (existing ? descI : nameI).focus();
+    return backdrop;
+}
+
+// Remove one of the user's skills, after a confirmation.
+function skillRemoveDialog(view, name, projects) {
+    if (document.querySelector(".modal-backdrop")) return null;
+    const backdrop = el("div", { class: "modal-backdrop" });
+    const errEl = el("div", { class: "error" });
+    const cancel = el("button", { class: "btn btn-secondary" }, ["Cancel"]);
+    cancel.onclick = () => backdrop.remove();
+    const go = el("button", { class: "btn" }, ["Remove"]);
+    go.onclick = () => skillDialogSend(view, projects, "remove", { name },
+                                       { backdrop, errEl, buttons: [go, cancel] });
+    backdrop.appendChild(el("div", { class: "card" }, [
+        el("h2", {}, ["Remove " + name]),
+        el("p", {}, ["Your skill is removed from this installation. A skill of yours that a " +
+                     "project has on cannot be removed."]),
+        el("div", { class: "btn-row" }, [cancel, go]),
+        errEl,
+    ]));
+    document.body.appendChild(backdrop);
+    return backdrop;
+}
+
 // One skill of the Host list: its row, and under it, opened by the count, a
-// badge per project in `holders`. Returns {node, paint}.
-function skillHostRow(view, s, types, holders) {
+// badge per project in `holders`. `own`, the [label, onclick] buttons of a skill
+// of the user's; none for RS's. Returns {node, paint}.
+function skillHostRow(view, s, types, holders, own) {
     let open = false;
     const countBtn = el("button", { type: "button", class: "btn-small" });
     countBtn.onclick = () => { open = !open; paint(); };
@@ -6260,13 +6383,22 @@ function skillHostRow(view, s, types, holders) {
     paint();
     const node = el("div", {}, [
         el("div", { class: "skill-row" }, [
-            el("div", { class: "skill-cmds" }, [el("b", {}, [s.id]), ...skillCommands(s.id)]),
+            el("div", { class: "skill-cmds" }, [
+                el("b", {}, [s.id]),
+                s.shipped ? null : el("span", { class: "skill-yours" }, ["yours"]),
+                ...skillCommands(s.id)]),
             el("div", { class: "skill-desc" }, [s.description]),
             el("div", { class: "skill-by" }, [s.user_only ? "You" : "You or the agent"]),
             el("div", {}, [countBtn]),
             el("div", {}, [el("div", { class: "skill-types" }, typeBadges.map((b) => b.badge)),
                            typeError]),
-            el("div", {}, [skillReadButton(s, "btn-small")]),
+            el("div", { class: "skill-actions" }, [
+                skillReadButton(s, "btn-small"),
+                ...own.map(([label, onclick]) => {
+                    const btn = el("button", { type: "button", class: "btn-small" }, [label]);
+                    btn.onclick = onclick;
+                    return btn;
+                })]),
         ]),
         more,
     ]);

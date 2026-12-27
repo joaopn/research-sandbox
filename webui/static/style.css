@@ -3330,7 +3330,7 @@ html.mobile .searchsvc-msg { max-width: 92%; }
 
 /* The writing style's dropdown (New Project, Add box, the ⚙ windows): the
    model picker's select look, no wider than its column. */
-.style-switch select {
+.style-switch select, .skill-group {
     max-width: 100%;
     padding: 6px 8px;
     font-size: 13px;
@@ -3400,6 +3400,8 @@ html.mobile .searchsvc-msg { max-width: 92%; }
 .skill-card.wait { border-color: var(--warn-fg); }
 .skill-card.fixed > * { opacity: 0.6; }
 .skill-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+/* A name of the user's can be one long word. */
+.skill-cmds b, .skill-card-top b { min-width: 0; overflow-wrap: anywhere; }
 .skill-cmds code {
     display: block;
     font-family: ui-monospace, Menlo, Consolas, monospace;
@@ -3499,6 +3501,20 @@ html.mobile .searchsvc-msg { max-width: 92%; }
 .skill-row.fixed { grid-template-columns: 136px minmax(0, 1fr) 190px; }
 .skill-row.fixed > * { opacity: 0.65; }
 .skill-row .btn-small { white-space: nowrap; }
+/* A skill of the user's: its mark beside the name, and its buttons. */
+.skill-yours {
+    display: inline-block;
+    margin-left: 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    padding: 0 5px;
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--fg-muted);
+}
+.skill-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+/* Add Skill's tick, between two fields. */
+.skill-only { margin: 12px 0; }
 .skill-types { display: flex; flex-wrap: wrap; gap: 4px; }
 .skill-row .box-opt-card, .skill-more .box-opt-card { background: none; font-family: inherit; }
 .skill-types .box-opt-card { padding: 1px 6px; font-size: 11px; border-radius: 4px; }

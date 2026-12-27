@@ -1115,6 +1115,9 @@ async def broker_skills_handler(request: web.Request) -> web.Response:
 _SKILL_ACTIONS = {
     "set": ("skill_set", ("project", "skills")),
     "default": ("skill_default", ("name", "types")),
+    # One of the user's own skills: add it, or replace it whole.
+    "save": ("skill_save", ("name", "group", "description", "user_only", "text")),
+    "remove": ("skill_remove", ("name",)),
 }
 
 
@@ -2356,12 +2359,15 @@ def _aldine_tab_listed(project: str, path: Path | None = None) -> bool:
             and project in [p for p in projects if isinstance(p, str)])
 
 
-def _mcp_server_action_handler(action: str, table: dict | None = None):
+def _mcp_server_action_handler(action: str, table: dict | None = None,
+                               too_large: str = "the entry is too large; shorten the "
+                                                "description or the secret headers"):
     verb, fields = (table or _MCP_SERVER_ACTIONS)[action]
 
     async def handler(request: web.Request) -> web.Response:
         """POST /broker/mcp/servers/<action> — origin-checked; an absent key is
-        sent as absent so the broker-side request refuses bad shapes itself."""
+        sent as absent so the broker-side request refuses bad shapes itself. A
+        frame the broker would refuse unread is answered with `too_large`."""
         if not origin_ok(request):
             return web.Response(status=403, text="origin rejected")
         s = _broker_session(request)
@@ -2377,9 +2383,8 @@ def _mcp_server_action_handler(action: str, table: dict | None = None):
         args = {k: body[k] for k in fields if k in body}
         if _broker_frame_len(verb, args, s["broker_token"]) > BROKER_MAX_REQUEST_BYTES:
             return web.json_response(
-                {"ok": False, "error": {"kind": "validation", "message":
-                 "the entry is too large; shorten the description or the "
-                 "secret headers"}}, status=200)
+                {"ok": False, "error": {"kind": "validation", "message": too_large}},
+                status=200)
         status, reply = await _relay(request, verb, args)
         return web.json_response(reply, status=status)
     return handler
@@ -7285,7 +7290,9 @@ def main() -> None:
     app.router.add_get("/broker/skills", broker_skills_handler)
     for _action in _SKILL_ACTIONS:
         app.router.add_post(f"/broker/skills/{_action}",
-                            _mcp_server_action_handler(_action, _SKILL_ACTIONS))
+                            _mcp_server_action_handler(
+                                _action, _SKILL_ACTIONS,
+                                "this skill is too long to save from the browser"))
     app.router.add_get("/broker/mcp/wiring", broker_mcp_wiring_handler)
     for _action in _MCP_WIRING_ACTIONS:
         app.router.add_post(f"/broker/mcp/{_action}",
