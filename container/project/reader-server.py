@@ -1,5 +1,6 @@
 #!/opt/conda/bin/python
-"""reader-server.py — file reader for a project workspace, which also saves uploads.
+"""reader-server.py — file reader for a project workspace, which also saves uploads and
+renames, deletes and zips what its tree shows.
 
 Serves a project's workspace to a browser, on a phone or beside other tabs. Every
 page is a frame of a top bar, the workspace's tree and the item itself: a folder as
@@ -14,11 +15,12 @@ runs from there under the container conda python (reader-deploy.sh).
 
 Addresses: /tree/<path> a folder, /view/<path> a file (/view/<path>?source a
 markdown file's source), /raw/<path> its bytes,
-/download/<path> its bytes as an attachment, /list/<path> one folder's rows for the
+/download/<path> its bytes as an attachment, a folder as a zip (_send_zip), /list/<path> one folder's rows for the
 tree, /rows/<path> a range of a table's rows for its page (_rows). /search?q=<text>&in=names|files the results of a search, /names?q=<text> the tree
 narrowed to matching names, /lines/<path>?q=<text> the rest of one file's matching lines.
 Any page's address may carry the search box's `q` and `in`; the page's script reads them.
 A POST to /upload/<folder> saves one file there, or says which names are taken (_upload).
+A POST to /rename gives a file or folder another name, one to /delete deletes it (_change).
 
 Every workflow gets the same view — the workspace minus a short deny-list — rather
 than a curated per-workflow surface. A curated allowlist of research folder names
@@ -27,12 +29,16 @@ dev project's files are its repo clone and its worktrees, none of which a resear
 allowlist can name, so the whole tab rendered as one empty folder.
 
 Design (settled with the PI):
-- **One way to write: the upload.** A POST to /upload/ saves one new file, with the
-  folders it needs, or replaces a file when the request says the user agreed to it. It
-  cannot delete, rename, move or edit, and it saves nothing under a name the Reader does
-  not show. A file is written beside its place under a name of its own and gets its real
-  name only when it is whole (_save). Every other address takes GET and HEAD alone; any
-  other method → 405. Previews are cached compute, never materialized in the tree.
+- **Three ways to write: upload, rename, delete.** A POST to /upload/ saves one new file,
+  with the folders it needs, or replaces a file when the request says the user agreed to
+  it. A file is written beside its place under a name of its own and gets its real name
+  only when it is whole (_save). A POST to /rename changes the name of one file or folder,
+  which stays in its folder, and never replaces anything; one to /delete deletes one, a
+  folder with everything in it (_remove_folder). A link is renamed or deleted itself. The
+  Reader cannot move or edit, touches nothing its tree does not show but what lies in a
+  folder it deletes, and gives no name it does not show. Every other address takes GET and
+  HEAD alone; any other method → 405. Previews are cached compute, never materialized in
+  the tree.
 - **Rendered previews are cached, invalidated by mtime.** A `stat()` on each
   request IS the freshness check (no inotify watcher, no watch descriptors over
   thousands of worker files) — a changed file re-renders lazily on next read. The
@@ -52,8 +58,9 @@ Design (settled with the PI):
 - **Isolation.** Notebook outputs can embed arbitrary HTML/JS; this server runs on
   its own per-project origin port (the webui origin-isolation lane), so embedded
   scripts are contained to that origin and can't reach the webui/vault origin. Within
-  it they can do what the page can: read what the Reader shows, and upload (accepted by
-  the PI; the user guide says not to open an HTML file or a notebook one does not trust).
+  it they can do what the page can: read what the Reader shows, upload, rename and delete
+  (accepted by the PI; the user guide says not to open an HTML file or a notebook one does
+  not trust).
 
 nbconvert, markdown, DuckDB and Pygments are imported lazily on the first file that needs
 them, so the idle footprint is a bare stdlib process. Pygments is a dependency of
@@ -82,6 +89,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+import zipfile
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
@@ -94,7 +102,7 @@ from typing import BinaryIO, NamedTuple
 # override exists only for the harness. Mirrors CODE_SERVER_STUB_PORT's shape.
 READER_PORT = int(os.environ.get("READER_PORT", "8445"))
 
-# The project root. Only an upload writes in it (_upload_place, _save).
+# The project root. Only an upload, a rename and a delete write in it (_save, _rename, _delete).
 WORKSPACE = Path(os.environ.get("READER_WORKSPACE", "/workspace")).resolve()
 
 # Rendered-preview cache budget (total bytes across all entries). Rendered
@@ -557,6 +565,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-pop > * { display: flex; width: 100%; align-items: center; gap: .6rem; border-radius: 6px;
   color: var(--rd-fg); text-align: left; white-space: nowrap; }
 .rd-pop > :hover { background: var(--rd-hover); text-decoration: none; }
+/* the tree's menu, which the script puts where the pointer is */
+#rd-menu { position: fixed; right: auto; z-index: 50; } #rd-menu svg { color: var(--rd-muted); }
 
 /* folder */
 .rd-ft { border-collapse: collapse; width: 100%; }
@@ -762,7 +772,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
   width: max-content; max-width: 92%; max-height: 60vh; overflow: auto; padding: .45rem .9rem; border-radius: 8px; background: var(--rd-fg);
   color: var(--rd-bg); font-size: 13.5px; overflow-wrap: anywhere; white-space: pre-line; }
 
-/* Upload: where a drop would go, and the question about names that are taken. */
+/* Upload: where a drop would go. The boxes: about names that are taken, for a new name,
+   and before a delete. */
 .rd-into { outline: 2px solid var(--rd-link); outline-offset: -2px; } :is(.rd-tr, tr).rd-into { background: var(--rd-sel); }
 .rd-ask { width: min(32rem, 92vw); padding: 1.1rem 1.2rem; border: 1px solid var(--rd-rule); border-radius: 10px;
   background: var(--rd-bg); color: var(--rd-fg); box-shadow: var(--rd-shadow); }
@@ -770,6 +781,9 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 .rd-ask h2 { margin: 0 0 .6rem; font-size: 16px; overflow-wrap: anywhere; } .rd-ask p { margin: 0 0 1rem; font-size: 14px; }
 .rd-ask ul { margin: 0 0 .8rem; padding: .5rem .8rem; max-height: 40vh; overflow: auto; list-style: none; font-size: 14px;
   background: var(--rd-soft); border-radius: 6px; overflow-wrap: anywhere; }
+.rd-ask input { width: 100%; height: 38px; margin: 0 0 1rem; padding: 0 .6rem; font: inherit; font-size: 16px; color: inherit;
+  background: var(--rd-bg); border: 1px solid var(--rd-btn-rule); border-radius: 7px; }
+.rd-ask p { overflow-wrap: anywhere; } .rd-ask p:empty { display: none; }
 .rd-ask form > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
 .rd-ask .rd-btn { padding: .4rem .9rem; font-size: 14px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
@@ -799,6 +813,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
     inset: 0 2px; background: var(--rd-link); }
   .rd-thead .rd-ib { width: 26px; height: 26px; }
   .rd-tr { height: 27px; font-size: 14px; } .rd-tw { width: 20px; }
+  #rd-menu > * { padding: .3rem 1.2rem .3rem .6rem; font-size: 14px; }
   /* The strip gives way by its OWN width, which the tree's edge changes too: first the
      buttons drop their words (sooner beside a markdown file's switch), then, where the
      facts and the buttons do not fit side by side, the buttons take a second row. */
@@ -894,7 +909,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberat
 /* ---- paper: the item alone, under its name. Paper does not scroll sideways, so long
    lines wrap; a note stays, because it says what of the file is not there. ---- */
 @media print {
-  .rd-top, .rd-tree, .rd-split, .rd-shade, .rd-acts, .rd-note:has(+ .rd-panev), .rd-toast, .rd-tn button, .rd-pick, button.rd-rest, .rd-empty .rd-btn { display: none !important; }
+  .rd-top, .rd-tree, .rd-split, .rd-shade, .rd-acts, .rd-note:has(+ .rd-panev), .rd-toast, #rd-menu, .rd-tn button, .rd-pick, button.rd-rest, .rd-empty .rd-btn { display: none !important; }
   .rd-fh { position: static; } .rd-fh h1 { display: flex; }
   .rd-code, .rd-csvw, .rd-nb .output_subarea { overflow: visible; }
   .rd-tv, .rd-csvw { height: auto !important; } .rd-tb, .rd-csvc, .rd-csv, .rd-csv :is(th, .rd-rn, button) { position: static; max-height: none; } .rd-csv :is(td, th, .rd-rn) > button { width: auto; padding: 0; } .rd-csv .rd-by, .rd-edges { display: none; }
@@ -940,8 +955,8 @@ _CSS = _CSS.replace("@ANSI@", "\n".join(
 # whether long lines wrap are preferences (localStorage). WHICH FOLDERS ARE OPEN and how far the tree is
 # scrolled belong to this visit (sessionStorage): every folder walked through stays
 # open, and each open one is a request at each page load, so a list kept for good
-# would grow for as long as the project lives. What came of an upload is kept there too,
-# for the one page load that shows the new files.
+# would grow for as long as the project lives. What came of an upload, a rename or a delete is
+# kept there too, for the one page load that shows it.
 
 _NAME_ROOT = "workspace"     # what the Reader calls the workspace folder itself
 
@@ -2061,12 +2076,12 @@ _HEAD_JS = """
       }
     } catch (e) { drop.failed.push(name + ': the browser could not read it.'); }
   }
-  /* One request to the Reader's upload address. `why` says what went wrong; `stop` is set when
+  /* One request that writes, to one of the Reader's addresses. `why` says what went wrong; `stop` is set when
      the next request would end the same way. */
-  function post(to, query, body, moved) {
+  function post(to, body, moved) {
     return new Promise(function (done) {
       var x = new XMLHttpRequest();
-      x.open('POST', '/upload/' + to + query);
+      x.open('POST', to);
       x.responseType = 'json';
       x.upload.onprogress = moved;
       x.onloadend = function () {
@@ -2098,7 +2113,7 @@ _HEAD_JS = """
     for (i = 0; i < from.length; i++) await gather(from[i], '', drop);
     var items = drop.items;
     if (items.length) {
-      r = await post(to, '', items.map(function (item) { return item.name; }).join('\\0'));
+      r = await post('/upload/' + to, items.map(function (item) { return item.name; }).join('\\0'));
       if (r.why) return { text: 'Nothing was saved: ' + r.why, stay: true };
       items = items.filter(function (item, n) {
         var state = r.said[n];
@@ -2131,7 +2146,7 @@ _HEAD_JS = """
         try { await item.file.slice(0, 1).arrayBuffer(); }
         catch (e) { drop.failed.push(item.name + ': the browser could not read it.'); continue; }
       }
-      r = await post(to, '?' + new URLSearchParams(Object.assign({ name: item.name }, item.file && { size: item.file.size },
+      r = await post('/upload/' + to + '?' + new URLSearchParams(Object.assign({ name: item.name }, item.file && { size: item.file.size },
         item.there && { replace: 1 })), item.file, progress);
       if (!r.why) { if (item.file) files++; else folders++; }
       else drop.failed.push(item.name + ': ' + r.why);
@@ -2147,6 +2162,100 @@ _HEAD_JS = """
       skipped && count(skipped, 'file') + ' already there: skipped.',
       drop.left && count(drop.left, 'name') + ' left out: the Reader never shows such names.'
     ].concat(drop.failed.length && 'Not saved:', drop.failed, rest && 'Not sent: ' + count(rest, 'more file') + '.').filter(Boolean).join('\\n') };
+  }
+
+  /* ---- the tree's own menu, on a right-click or the menu key, and its two boxes. `item` is
+     what they are about: a row, its place in the tree (quoted, as in data-p) and its name. ---- */
+  var item = null;
+  function quoted(path) {                  /* as the server quotes a place */
+    return encodeURIComponent(path).replace(/%2F/g, '/').replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); });
+  }
+  function closeMenu(back) {
+    var menu = one('#rd-menu');
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    if (back) one('a', item.row).focus({ preventScroll: true });
+  }
+  document.addEventListener('contextmenu', function (e) {
+    var row = under(e).closest('.rd-tr'), menu = one('#rd-menu');
+    closeMenu(false);
+    if (!row) return;
+    e.preventDefault();
+    var tw = one('.rd-tw', row), box = row.getBoundingClientRect(), x = e.clientX, y = e.clientY;
+    item = { row: row, place: tw.dataset.p, name: decodeURIComponent(tw.dataset.p.split('/').pop()),
+             folder: tw.hasAttribute('aria-expanded'), link: 'link' in tw.dataset };
+    one('[value=rename]', menu).hidden = one('[value=delete]', menu).hidden = !item.place;    /* not on the workspace itself */
+    one('[value=download] span', menu).textContent = item.folder ? 'Zip & Download' : 'Download';
+    menu.hidden = false;
+    /* A key names no place on the row, or one of the browser's choice: then it opens below the name. */
+    if (e.button < 0 || x < box.left || x > box.right || y < box.top || y > box.bottom) {
+      x = one('a', row).getBoundingClientRect().left;
+      y = box.bottom;
+    }
+    menu.style.left = Math.max(0, Math.min(x, root.clientWidth - menu.offsetWidth)) + 'px';
+    menu.style.top = Math.max(0, Math.min(y, root.clientHeight - menu.offsetHeight)) + 'px';
+    one('button:not([hidden])', menu).focus({ preventScroll: true });
+  });
+  document.addEventListener('scroll', function () { closeMenu(false); }, true);
+  ['blur', 'resize'].forEach(function (kind) { window.addEventListener(kind, function () { closeMenu(false); }); });
+  function menuKey(e) {
+    var all = Array.from(document.querySelectorAll('#rd-menu button:not([hidden])')), step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+    if (step) { e.preventDefault(); all[(all.indexOf(document.activeElement) + step + all.length) % all.length].focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); }
+    else if (e.key === 'Tab') closeMenu(true);
+  }
+  function choose(does) {
+    closeMenu(true);
+    if (does === 'download') { window.location.assign('/download/' + item.place); return; }
+    var box = one('#rd-' + does), field = one('input', box);
+    one('h2', box).textContent = does === 'rename' ? 'Rename ' + named(item.place) : 'Delete ' + named(item.place) + '?';
+    one('[role=alert]', box).textContent = '';
+    if (field) field.value = item.name;
+    else one('p', box).textContent = item.link ? 'It is a link: only the link goes, and what it leads to stays. The link cannot be brought back.'
+      : item.folder ? 'Everything inside goes with it, files the Reader does not show included. It cannot be brought back.'
+      : 'It cannot be brought back.';
+    box.showModal();
+    (field || one('[value=cancel]', box)).focus();
+    if (field) field.select();
+  }
+  /* Only the button that says so renames or deletes. A name that is refused stays in the box;
+     a delete that is refused may have taken a part of a folder, so the page is loaded again. */
+  document.addEventListener('submit', function (e) {
+    var box = e.target.closest('#rd-rename, #rd-delete'), button = e.submitter, does = button && button.value;
+    if (!box || does === 'cancel') return;
+    e.preventDefault();
+    var field = one('input', box), name = field ? field.value : undefined, place = item.place;
+    if (name === item.name) { box.close(); return; }
+    button.disabled = true;
+    (waiting ? Promise.resolve({ why: 'an upload is still running. Try again when it has ended.' })
+      : post('/' + does, JSON.stringify({ place: decodeURIComponent(place), name: name }))).then(function (r) {
+      button.disabled = false;
+      var not = (field ? 'Not renamed: ' : 'Not deleted: ') + r.why;
+      if (r.why && (field || !r.said)) {
+        one('[role=alert]', box).textContent = not;
+        (field || one('[value=cancel]', box)).focus();
+        return;
+      }
+      if (field) {                          /* the folders open in it stay open under its new name */
+        var now = place.replace(/[^/]*$/, '') + quoted(name);
+        open = new Set(Array.from(open, function (p) { return p === place || p.indexOf(place + '/') === 0 ? now + p.slice(place.length) : p; }));
+        keepOpen();
+      }
+      write('sessionStorage', 'rs-reader-told', JSON.stringify(r.why ? { text: not, stay: true }
+        : { text: field ? 'Renamed ' + named(place) + ' to ' + name + '.' : 'Deleted ' + named(place) + '.' }));
+      goOn(r.said, !!field);
+    });
+  });
+  /* Loads the page again after a change. The page of the item, or of something in it, goes on at
+     the new address, or at the folder that held what was deleted. `moved` says, in the
+     workspace's own paths, where the item was (from) and where to go instead (to). */
+  function goOn(moved, renamed) {
+    var u = new URL(window.location.href), at = one('#rd-find').dataset.at;
+    var inside = !!moved.from && (at === moved.from || at.indexOf(moved.from + '/') === 0);
+    if (inside) at = moved.to + (renamed ? at.slice(moved.from.length) : '');
+    if (results) u.searchParams.set('at', at);
+    else if (at || inside) u.pathname = at ? (u.pathname.indexOf('/view/') === 0 && (renamed || !inside) ? '/view/' : '/tree/') + quoted(at) : '/';
+    if (u.href === window.location.href) window.location.reload(); else window.location.replace(u);
   }
 
   /* ---- clicks, keys, the pane's edge ---- */
@@ -2205,6 +2314,8 @@ _HEAD_JS = """
       if (b && b.dataset.p) toggle(b);
     } else if ((b = by('.rd-ft th button'))) {
       sort(b);
+    } else if ((b = by('#rd-menu button'))) {
+      choose(b.value);
     } else if (by('#rd-upload')) {
       one('#rd-files').click();
     } else if (by('[data-wraps]')) {
@@ -2222,6 +2333,8 @@ _HEAD_JS = """
     }
   });
   document.addEventListener('keydown', function (e) {
+    if (one('dialog[open]')) return;        /* its keys are its own */
+    if (one('#rd-menu:not([hidden])')) { menuKey(e); return; }
     var arrow = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -1, ArrowRight: 1 }[e.key];
     var row = e.target.closest('.rd-tr');
     if (e.key === 'Escape') {
@@ -2243,6 +2356,7 @@ _HEAD_JS = """
     }
   });
   document.addEventListener('pointerdown', function (e) {
+    if (!under(e).closest('#rd-menu')) closeMenu(false);
     if (e.target.id !== 'rd-split') return;
     var split = e.target;
     function move(m) { setWidth(m.clientX); }
@@ -2300,6 +2414,8 @@ _ICONS = {
     "raw": '<path d="M9 2.5h4.5V7M13.2 2.8 7.5 8.5M11.5 9.5v3.8H2.7V4.5h3.8"/>',
     "up": '<path d="M8 10.3V2.3M4.7 5.3 8 2l3.3 3.3M2.5 13.5h11"/>',
     "down": '<path d="M8 2v8M4.7 7 8 10.3 11.3 7M2.5 13.5h11"/>',
+    "pen": '<path d="m2.8 13.2.7-3.1 7.4-7.4a1.2 1.2 0 0 1 1.7 0l.7.7a1.2 1.2 0 0 1 0 1.7l-7.4 7.4zM9.7 3.9l2.4 2.4"/>',
+    "trash": '<path d="M2.5 4.2h11M6 4V2.5h4V4M4 4.2l.6 9.3h6.8l.6-9.3M6.8 6.8v4M9.2 6.8v4"/>',
     "copy": '<rect x="5.5" y="5.5" width="8.2" height="8.7" rx="1.2"/>'
             '<path d="M10.5 5.5V2.8a1 1 0 0 0-1-1H3.3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2.2"/>',
     "wrap": '<path d="M2 3.5h12M2 8h9.7a2.3 2.3 0 0 1 0 4.6H8.5M10.2 10.9l-1.8 1.7 1.8 1.7M2 12.5h3.5"/>',
@@ -2453,7 +2569,17 @@ def _frame(title: str, rel: str | None, main: str, base: str | None = None,
         ' aria-label="Switch between light and dark theme">'
         f'<span class="rd-to-dark">{_icon("moon")}<span class="rd-wide">Dark</span></span>'
         f'<span class="rd-to-light">{_icon("sun")}<span class="rd-wide">Light</span></span></button>'
-        '</header><div class="rd-body"><div class="rd-shade rd-phone"></div>'
+        # The tree's menu and its boxes stand before the tree, so that they are there when it is.
+        '</header><div class="rd-pop" id="rd-menu" role="menu" aria-label="File actions" hidden>'
+        + "".join(f'<button type="button" role="menuitem" value="{does}">{_icon(icon)}<span>{word}</span></button>'
+                  for does, icon, word in (("rename", "pen", "Rename"), ("download", "down", "Download"), ("delete", "trash", "Delete")))
+        + '</div><dialog class="rd-ask" id="rd-rename" aria-labelledby="rd-rename-h"><form method="dialog"><h2 id="rd-rename-h"></h2>'
+        '<input type="text" aria-label="New name" autocomplete="off" autocapitalize="off" spellcheck="false"><p role="alert"></p>'
+        '<div><button class="rd-btn" value="rename">Rename</button><button class="rd-btn" value="cancel">Cancel</button></div></form></dialog>'
+        '<dialog class="rd-ask" id="rd-delete" aria-labelledby="rd-delete-h" aria-describedby="rd-delete-p"><form method="dialog">'
+        '<h2 id="rd-delete-h"></h2><p id="rd-delete-p"></p><p role="alert"></p>'
+        '<div><button class="rd-btn" value="delete">Delete</button><button class="rd-btn" value="cancel">Cancel</button></div></form></dialog>'
+        '<div class="rd-body"><div class="rd-shade rd-phone"></div>'
         '<nav class="rd-tree" id="rd-tree" aria-label="Files"><div class="rd-thead"><span>Files</span><span>'
         '<button class="rd-ib" id="rd-t-fold" type="button" aria-label="Collapse all folders"'
         f' title="Collapse all folders">{_icon("fold")}</button>'
@@ -3293,7 +3419,8 @@ def _tree_rows(real: Path, rel: str, shown: str, current: str | None) -> str:
         place = f"{shown}/{e.name}" if shown else e.name
         cur = place == current
         inside = e.is_dir and current is not None and (cur or current.startswith(place + "/"))
-        rows.append(_tree_row(e.name, e.href, _kind(e.name)[0], cur, place if e.is_dir else None, inside))
+        rows.append(_tree_row(e.name, e.href, _kind(e.name)[0], cur, place, inside if e.is_dir else None,
+                              link=e.item.is_symlink()))
         if e.is_dir:
             depth = place.count("/") + 2
             rows.append(f'<div class="rd-kids" style="--d:{depth}">{_tree_rows(real / e.name, e.rel, place, current)}</div>'
@@ -3301,14 +3428,17 @@ def _tree_rows(real: Path, rel: str, shown: str, current: str | None) -> str:
     return "".join(rows)
 
 
-def _tree_row(name: str, href: str, icon: str, cur: bool, place: str | None, is_open: bool, marked: str = "") -> str:
-    """One row; `place` (a folder's place in the tree) gives it the open/close button.
-    `marked` is the name as HTML with a search's matches marked."""
+def _tree_row(name: str, href: str, icon: str, cur: bool, place: str, is_open: bool | None, marked: str = "",
+              link: bool = False) -> str:
+    """One row. `place` is the item's own place in the tree (data-p), which its menu acts
+    on: `href` is where a link leads. `is_open` gives a folder the open/close button, None
+    is a file. `marked` is the name as HTML with a search's matches marked."""
     label = html.escape(name)
-    twist = '<span class="rd-tw"></span>'
-    if place is not None:
+    own = f'data-p="{urllib.parse.quote(place)}"{" data-link" if link else ""}'
+    twist = f'<span class="rd-tw" {own}></span>'
+    if is_open is not None:
         icon = "dir"
-        twist = (f'<button class="rd-tw" type="button" data-p="{urllib.parse.quote(place)}"'
+        twist = (f'<button class="rd-tw" type="button" {own}'
                  f' aria-expanded="{"true" if is_open else "false"}" aria-label="{label}">{_row_icon("chev")}</button>')
     return (f'<div class="rd-tr{" rd-cur" if cur else ""}">{twist}<a href="{href}" title="{label}"'
             f'{" aria-current=page" if cur else ""}>{_row_icon(icon)}<span>{marked or label}</span></a></div>')
@@ -3600,8 +3730,8 @@ def _names_tree(total: int, hits: list[tuple[str, _Entry]], q: str, asked: str, 
         above += says(f"The first {len(hits):,} of {_plural(total, 'name')}.")
     rows, path = [], []                      # `path`: the folders whose rows are still being written
 
-    def folder_row(place: str, name: str, href: str, inside: bool) -> str:
-        return (_tree_row(name, href, "dir", False, place, inside, _marked(name, q))
+    def folder_row(place: str, name: str, href: str, inside: bool, link: bool = False) -> str:
+        return (_tree_row(name, href, "dir", False, place, inside, _marked(name, q), link)
                 + f'<div class="rd-kids" style="--d:{place.count("/") + 2}"' + (">" if inside else " data-load hidden></div>"))
 
     for i, (folder, e) in enumerate(hits):
@@ -3612,14 +3742,14 @@ def _names_tree(total: int, hits: list[tuple[str, _Entry]], q: str, asked: str, 
             place = "/".join(parts[:n + 1])
             rows.append(folder_row(place, parts[n], "/tree/" + urllib.parse.quote(place), True))
         path = parts
+        place, link = _Search._place(folder, e), e.item.is_symlink()
         if e.is_dir:
-            place = _Search._place(folder, e)
             inside = i + 1 < len(hits) and (hits[i + 1][0] + "/").startswith(place + "/")
-            rows.append(folder_row(place, e.name, e.href, inside))
+            rows.append(folder_row(place, e.name, e.href, inside, link))
             if inside:
                 path = parts + [e.name]
         else:
-            rows.append(_tree_row(e.name, e.href, _kind(e.name)[0], False, None, False, _marked(e.name, q)))
+            rows.append(_tree_row(e.name, e.href, _kind(e.name)[0], False, place, None, _marked(e.name, q), link))
     return (f'{above}<div class="rd-kids" style="--d:0">{_tree_row(_NAME_ROOT, "/", "dir", False, "", True)}'
             f'<div class="rd-kids" style="--d:1">{"".join(rows)}{"</div>" * len(path)}</div></div>{below}')
 
@@ -3671,16 +3801,17 @@ def _results(asked: str, inside: bool, search: _Search) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Upload: the one way the Reader writes (_Handler._upload is its address).
+# Upload, the one way a file's content is written (_Handler._upload is its address).
 # ---------------------------------------------------------------------------
 _NEVER_SHOWN = "the Reader never shows this name, so it does not save it."
 _NOT_WHOLE = "it did not arrive whole."
 _TAKEN = "a file of this name is already there."
 _NO_PERMISSION = "the project has no permission to write in this folder."
+_READ_ONLY = "it belongs to a host folder, which the project can read but not change."
 
 
 class _Refused(Exception):
-    """An upload that is not carried out: the answer's status, and why in plain words."""
+    """A request that is not carried out: the answer's status, and why in plain words."""
     def __init__(self, code: int, why: str) -> None:
         super().__init__(why)
         self.code, self.why = code, why
@@ -3689,11 +3820,15 @@ class _Refused(Exception):
 def _disk_refused(exc: OSError) -> _Refused:
     if exc.errno in (errno.ENOSPC, errno.EDQUOT):
         return _Refused(507, "the disk is full.")
-    if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+    if exc.errno == errno.EROFS:
+        return _Refused(403, _READ_ONLY)
+    if exc.errno in (errno.EACCES, errno.EPERM):
         return _Refused(403, _NO_PERMISSION)
+    if exc.errno == errno.EBUSY:
+        return _Refused(403, "a host folder is connected there, and the project cannot take it away.")
     if exc.errno == errno.ENAMETOOLONG:
         return _Refused(400, "the name is too long.")
-    return _Refused(500, f"the file could not be written: {exc.strerror or exc}.")
+    return _Refused(500, f"the disk refused it: {exc.strerror or exc}.")
 
 
 def _upload_place(folder: tuple[Path, str], name: str, make: bool = False) -> Path:
@@ -3777,6 +3912,130 @@ def _save(path: Path, size: int, replace: bool, body: Iterator[bytes]) -> None:
             raise
     finally:
         part.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# The tree's menu: rename, delete, and a folder as a zip.
+# ---------------------------------------------------------------------------
+def _item(place: str) -> tuple[Path, str, _Entry]:
+    """The file or folder the tree shows at `place`, for a change: its path, its path in the
+    workspace and its entry. All three are of the item ITSELF: the folder that holds it is
+    resolved like every address, and the last name is looked up among what that folder
+    shows, never followed. So a link stands for itself, and `..`, a hidden name and the
+    workspace itself are not found."""
+    folder, _, name = place.rpartition("/")
+    got = _resolve(urllib.parse.quote(folder))
+    shown = _entries(*got) if got and got[0].is_dir() else []
+    entry = next((e for e in shown if e.name == name), None)
+    if entry is None:
+        raise _Refused(404, "there is no such file or folder, or the Reader does not show it.")
+    real, rel = got
+    path = real / name
+    if os.statvfs(path if entry.item.is_dir(follow_symlinks=False) else real).f_flag & os.ST_RDONLY:
+        raise _Refused(403, _READ_ONLY)
+    if not os.access(real, os.W_OK | os.X_OK):   # asked first: a folder would be emptied, and then stay
+        raise _Refused(403, _NO_PERMISSION)
+    return path, f"{rel}/{name}" if rel else name, entry
+
+
+def _rename(place: str, name: str) -> dict[str, str]:
+    """Gives the item at `place` the name `name`, in the same folder. Answers where in the
+    workspace it was and is. The new name is claimed first, with an empty file or folder,
+    which the kernel refuses where anything has that name: a rename alone would replace it."""
+    path, rel, entry = _item(place)
+    if name == "":
+        raise _Refused(400, "the name is empty.")
+    if "/" in name:
+        raise _Refused(400, "a name cannot have a slash in it.")
+    if name in (".", "..") or "\0" in name:
+        raise _Refused(400, "a file or folder cannot have this name.")
+    above = rel.rpartition("/")[0]
+    to, new = f"{above}/{name}" if above else name, path.parent / name
+    if _classify(to) is None:
+        raise _Refused(403, "the Reader never shows this name, so it does not give it.")
+    folder = entry.item.is_dir(follow_symlinks=False)
+    try:
+        if folder:
+            os.mkdir(new)
+        else:
+            open(new, "xb").close()
+    except FileExistsError:
+        raise _Refused(409, "this name is already taken.") from None
+    try:
+        os.replace(path, new)
+    except OSError:
+        if folder:
+            new.rmdir()
+        else:
+            new.unlink()
+        raise
+    log.info("renamed %s to %s", rel, to)
+    return {"from": rel, "to": to}
+
+
+def _delete(place: str) -> dict[str, str]:
+    """Deletes the item at `place`. Answers where in the workspace it was, and the folder
+    that held it."""
+    path, rel, entry = _item(place)
+    if entry.item.is_dir(follow_symlinks=False):
+        _remove_folder(path)
+    else:
+        path.unlink()
+    log.info("deleted %s", rel)
+    return {"from": rel, "to": rel.rpartition("/")[0]}
+
+
+def _remove_folder(path: Path) -> None:
+    """Deletes a folder with everything in it, hidden files included. This is the Reader's
+    ONE recursive delete, allowed by the PI for a folder the user deletes in the tree, under
+    these conditions, which are checked here again: it is one named folder inside the
+    workspace, never the workspace itself, and a link is never followed. `path` is no link
+    and runs through none; one inside the folder is removed itself (rmtree, where the
+    system lets it work without following a name that becomes a link meanwhile)."""
+    if WORKSPACE not in path.parents or path.resolve() != path or not shutil.rmtree.avoids_symlink_attacks:
+        raise _Refused(403, "this folder cannot be deleted here.")
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        why = _disk_refused(exc)
+        at = os.path.relpath(exc.filename or path, WORKSPACE)
+        raise _Refused(why.code, f"{_NAME_ROOT}/{at} stopped it: {why.why} Part of the folder may be gone already.") from None
+
+
+def _zip_items(real: Path, rel: str) -> list[tuple[str, Path, bool]]:
+    """What the zip of a folder holds, (name in it, path, whether it is a folder): exactly
+    what the folder and the ones below it show (_entries), so no hidden name gets in. A
+    link to a file stands for that file. Left out are a link to a folder, one that leads
+    nowhere, and what is not a file (a pipe would never end). Raises _Refused, before
+    anything is sent, for a file or folder that cannot be read."""
+    def unread(rel: str, exc: OSError | None = None) -> _Refused:
+        why = f" ({exc.strerror or exc})" if exc else ""
+        return _Refused(403, f"Nothing was downloaded: {_NAME_ROOT}{rel and '/' + rel} cannot be read{why}.")
+
+    items, folders = [], [("", real, rel)]
+    for above, real, rel in folders:             # grows while it is walked
+        try:
+            entries = _entries(real, rel)
+        except OSError as exc:
+            raise unread(rel, exc) from None
+        for e in entries:
+            name, path = above + e.name, WORKSPACE / e.rel
+            if e.is_dir:
+                if not e.item.is_symlink():
+                    items.append((name, path, True))
+                    folders.append((name + "/", path, e.rel))
+                continue
+            try:
+                mode = path.stat().st_mode
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    continue
+                raise unread(e.rel, exc) from None
+            if stat.S_ISREG(mode):
+                if not os.access(path, os.R_OK):
+                    raise unread(e.rel)
+                items.append((name, path, False))
+    return items
 
 
 # ---------------------------------------------------------------------------
@@ -3897,13 +4156,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self._fail(404, "not found")
 
     def do_POST(self) -> None:
-        """The upload address; a POST to any other is refused like every other write."""
+        """The three addresses that write; a POST to any other is refused like every other write."""
         path = urllib.parse.urlparse(self.path).path
-        if not path.startswith("/upload/"):
-            return self._reject_write()
         body = self._body()
+        if path.startswith("/upload/"):
+            act = functools.partial(self._upload, path.removeprefix("/upload/"), body)
+        elif path == "/rename":
+            act = functools.partial(self._change, _rename, ("place", "name"), body)
+        elif path == "/delete":
+            act = functools.partial(self._change, _delete, ("place",), body)
+        else:
+            return self._reject_write()
         try:
-            code, said = 200, self._upload(path.removeprefix("/upload/"), body)
+            code, said = 200, act()
         except _Refused as exc:
             code, said = exc.code, {"why": exc.why}
         except ValueError:                   # a size that is no number, a text that is not UTF-8
@@ -3969,7 +4234,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         _save(_upload_place(folder, name, make=True), size, replace, body)
         return {}
 
-    # Every other write is refused: the upload address is the only one that takes any.
+    @staticmethod
+    def _change(act: Callable[..., dict], names: tuple[str, ...], body: Iterator[bytes]) -> dict:
+        """The addresses that rename and delete. What to change is a JSON object of texts in
+        the body, `place` (an item's place in the tree) and for a rename the new `name`: the
+        web interface decodes an address and writes it anew, so that there a file `a%20b`
+        would come as `a b`, and `a#b` as `a`, which may be another file."""
+        asked = json.loads(b"".join(body))
+        texts = [asked.get(n) for n in names] if isinstance(asked, dict) else [None]
+        if not all(isinstance(t, str) for t in texts):
+            raise ValueError("not what this address takes")
+        "".join(texts).encode("utf-8")       # half a character is no name: a ValueError too
+        return act(*texts)
+
+    # Every other write is refused: the three addresses of do_POST are the only ones that take any.
     def _reject_write(self) -> None:
         self.send_response(405)
         self.send_header("Allow", "GET, HEAD")
@@ -4141,7 +4419,46 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self._page(page)
 
     def _route_download(self, sub: str) -> None:
+        got = _resolve(sub)
+        if got is not None and got[0].is_dir():
+            return self._send_zip(*got)
         self._route_raw(sub, download=True)
+
+    def _send_zip(self, real: Path, rel: str) -> None:
+        """A folder as a zip, made while it is sent: nothing of it is kept on the disk or in
+        memory, so its size is not known beforehand."""
+        try:
+            items = _zip_items(real, rel)
+        except _Refused as exc:
+            return self._fail(exc.code, exc.why)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Disposition", _attachment((rel.rpartition("/")[2] or _NAME_ROOT) + ".zip"))
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        archive = zipfile.ZipFile(self.wfile, "w")
+        try:
+            for name, path, folder in items:
+                if folder:
+                    info = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)
+                    info.CRC = 0                 # mkdir writes it and does not set it
+                    archive.mkdir(info)
+                    continue
+                # The flags are for a name that became a link or a pipe since the walk.
+                with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+                    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                        raise OSError(f"{name} is no longer a file")
+                    info = zipfile.ZipInfo.from_file(f.fileno(), name, strict_timestamps=False)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    with archive.open(info, "w") as out:
+                        shutil.copyfileobj(f, out)
+            archive.close()
+        except Exception as exc:  # headers already sent: the browser left, or a file changed meanwhile
+            log.warning("zip of %s broke off: %s", rel or _NAME_ROOT, exc)
+            archive.fp = None                    # or it would still write the end that makes it look whole
 
     def _route_raw(self, sub: str, download: bool = False) -> None:
         got = _resolve(sub)

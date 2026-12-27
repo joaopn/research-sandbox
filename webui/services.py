@@ -317,8 +317,9 @@ SERVICES = {
         "upstream_path": "/",
     },
     # The mobile reader — a markdown/notebook/text viewer over the project's
-    # workspace, which also saves files the user uploads, default OFF (opt-in via
-    # `--enable reader` / the create tickbox). http like the editor: probe-gated on
+    # workspace, which also saves files the user uploads and renames and deletes
+    # what its tree shows, default OFF (opt-in via `--enable reader` / the create
+    # tickbox). http like the editor: probe-gated on
     # READER_PORT (rscore) and served on its own origin port. Every dind workflow
     # gets a useful view: the reader shows the workspace minus a deny-list, so a dev
     # project reads as its clone and worktrees rather than as the empty listing a

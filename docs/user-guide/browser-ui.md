@@ -92,7 +92,7 @@ The left rail lists your projects, with New Project, Services, Host and Settings
 
 ## The Reader
 
-A project with the Reader on (⚙ → Extensions) has a **Reader** tab, which shows the files of its workspace. You can also add files to the project there, by dropping them on the page or with **Upload**; it does not edit, move, rename or delete files. Names that start with a dot are never shown, nor are `__pycache__` and `node_modules` folders or links that lead out of the workspace.
+A project with the Reader on (⚙ → Extensions) has a **Reader** tab, which shows the files of its workspace. You can also add files to the project there, by dropping them on the page or with **Upload**, and rename, delete and download what the tree shows, with a right-click on it. It does not edit or move files. Names that start with a dot are never shown, nor are `__pycache__` and `node_modules` folders or links that lead out of the workspace.
 
 The layout follows the width of the tab, not of the screen:
 
@@ -113,7 +113,17 @@ The layout follows the width of the tab, not of the screen:
 
 The viewer inside the page that shows a PDF, HTML, video or sound file does not save what is dropped on it: drop beside it, or on a folder in the tree.
 
-**Files from others.** An HTML file or a notebook runs its own scripts when it is open in the Reader, and such a script can read, add and replace the project's files there. Do not open one in the Reader when you do not trust where it came from.
+**Rename, delete, download.** A right-click on a row of the tree opens a menu for that file or folder; the menu key or Shift+F10 opens it for the row that has the focus. The top row, `workspace`, has **Zip & Download** only.
+
+- **Rename** asks for the new name. The item stays in its folder. A name that is already taken, one with a slash and one the Reader never shows are refused, and the box says why; nothing is ever replaced.
+- **Delete** asks first. What is deleted cannot be brought back. A folder goes with everything in it, also the files the Reader does not show, such as a repository's `.git` with commits that were never pushed.
+- **Download** saves a file. On a folder it is **Zip & Download**, which saves `<folder>.zip` with what the Reader shows of the folder. Hidden names, `__pycache__` and `node_modules` are left out. A link to a file goes in as that file; a link to a folder is left out. When a file or folder in it cannot be read, nothing is saved and the page names it.
+- A link is renamed or deleted itself; what it leads to stays.
+- A host folder under `mnt/` can be read but not changed, so rename and delete are refused there.
+
+When the open page was the renamed item or lies inside it, the Reader opens its new address; after a delete, the folder that held it. The browser's own menu does not open on the tree: to open a row in a new tab, use Ctrl-click (Cmd-click on a Mac) or a middle click.
+
+**Files from others.** An HTML file or a notebook runs its own scripts when it is open in the Reader, and such a script can read, add, replace, rename and delete the project's files there. Do not open one in the Reader when you do not trust where it came from.
 
 **Search.** The box in the top bar looks for a text, whatever its case; on a phone the magnifier opens it. The two buttons in it say where to look:
 
