@@ -4881,6 +4881,10 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
                     row.error = "Couldn’t save: "
                         + (status === 200 ? mgmtErrText(body) : "connection failed.");
                 }
+                // Not awaited: the next save does not wait for the read. After a
+                // failed save too, which the host can have recorded. A box's
+                // servers say nothing about the project's skills.
+                if (!row.box) skillsReread(row.project);
             }
             queue.shift();
             rows.filter((r) => r.project === row.project).forEach(paint);
@@ -5797,34 +5801,39 @@ function styleDeleteDialog(view, name) {
 // ---- the skill collection: Host → Skills, ⚙ → Skills, New Project ----------
 // GET /broker/skills answers the collection with the project types that start
 // with each skill and what every project has on; `?project=` adds that
-// project's own part. A skill's text is only ever shown as text.
+// project's own part. A skill's text is only ever shown as text. A skill that
+// `needs` an MCP server waits in a project whose agents are not connected to it:
+// it is on there, and they do not have it.
 
 // The ids of the collection, as last read.
 let skillIds = [];
 // Flips made in this page: a read that began before a project's last flip
 // says nothing about that project (skillsTake).
 let skillFlips = 0;
-// Per project: `on`, the skills the host last confirmed; `clicks`, the flips
+// Per project: `on`, the skills the host last confirmed; `waiting`, the ones it
+// last said wait for what they need (skillWaits); `clicks`, the flips
 // not confirmed yet, in order ({id, on}; the first is being saved); `saving`,
 // the run of those saves; `errors`, by skill, the sentence of a save that was
-// refused; `answer`, the last save's {id, state, warnings}.
+// refused; `answer`, the last save's {id, state, waiting, warnings}; `rereads`
+// counts skillsReread's reads.
 const skillProjects = new Map();
 // The drawn views that show projects' skills: {node, paint(), signedOut()}.
 const skillViews = new Set();
 
 function skillProject(name) {
     if (!skillProjects.has(name)) {
-        skillProjects.set(name, { on: [], clicks: [], saving: null, errors: new Map(),
-                                  answer: null, flippedAt: 0 });
+        skillProjects.set(name, { on: [], waiting: [], clicks: [], saving: null,
+                                  errors: new Map(), answer: null, flippedAt: 0,
+                                  rereads: 0 });
     }
     return skillProjects.get(name);
 }
 
-// A project's list as read; `at` is skillFlips from before the read.
-function skillsTake(name, on, at) {
+// A project's lists as read; `at` is skillFlips from before the read.
+function skillsTake(name, on, waiting, at) {
     const p = skillProject(name);
     if (p.flippedAt > at) return;
-    Object.assign(p, { on, errors: new Map(), answer: null });
+    Object.assign(p, { on, waiting, errors: new Map(), answer: null });
 }
 
 // On by the last flip still waiting, else as confirmed.
@@ -5832,6 +5841,11 @@ function skillIsOn(name, id) {
     const p = skillProject(name);
     const flip = p.clicks.filter((c) => c.id === id).pop();
     return flip ? flip.on : p.on.includes(id);
+}
+
+// On, and waiting for what it needs.
+function skillWaits(name, id) {
+    return skillIsOn(name, id) && skillProject(name).waiting.includes(id);
 }
 
 function skillsPaint() {
@@ -5880,6 +5894,7 @@ async function skillsSave(name) {
             }
             if (status === 200 && body.ok && body.result) {
                 p.on = skills;
+                p.waiting = body.result.waiting;
                 p.answer = { id, ...body.result };
             } else {
                 p.errors.set(id, status === 200 ? mgmtErrText(body)
@@ -5887,7 +5902,10 @@ async function skillsSave(name) {
                 // A save can fail with the list recorded (the running agents
                 // could not take it), so the switch shows what is recorded.
                 const r = await readSkills(name);
-                if (skillsReadOk(r)) p.on = r.body.result.on;
+                if (skillsReadOk(r)) {
+                    p.on = r.body.result.on;
+                    p.waiting = r.body.result.waiting;
+                }
             }
         }
         p.clicks.shift();
@@ -5909,12 +5927,36 @@ function skillFlip(name, id, on) {
     skillsPaint();
 }
 
-// What a project's last save says, as lines.
-function skillsAnswerLines(answer) {
+// Read one project's skills again and draw the views, after its agents' MCP
+// servers changed: which skills wait may have too. A read that fails, one a flip
+// has overtaken (its save answers what waits) and one that a later read follows
+// change nothing.
+async function skillsReread(name) {
+    if (![...skillViews].some((v) => v.node.isConnected)) return;
+    const p = skillProject(name);
+    const turn = ++p.rereads;
+    while (p.clicks.length) await p.saving;
+    const at = skillFlips;
+    const r = await readSkills(name);
+    if (!skillsReadOk(r) || p.rereads !== turn) return;
+    skillsTake(name, r.body.result.on, r.body.result.waiting, at);
+    skillsPaint();
+}
+
+// What a project's last save says, as lines; `skills` is the collection.
+function skillsAnswerLines(answer, skills) {
     if (!answer) return [];
-    return [answer.state === "pending"
+    const stopped = answer.state === "pending";
+    let line = stopped
         ? "Saved. The project is stopped: the change is applied at its next start."
-        : "Saved. An agent has the change in its next session.", ...(answer.warnings || [])];
+        : "Saved. An agent has the change in its next session.";
+    if (answer.waiting.includes(answer.id)) {
+        const { label } = skills.find((s) => s.id === answer.id).needs;
+        line = `Saved. The skill waits for ${label}: once ${label} is connected to the project, `
+            + (stopped ? "the skill is applied at its next start."
+                : "an agent has the skill in its next session.");
+    }
+    return [line, ...(answer.warnings || [])];
 }
 
 // A skill's command in Claude Code and in pi.
@@ -5931,11 +5973,13 @@ function skillReadButton(skill, cls) {
 
 // The collection as cards under filter chips, for a project (its ⚙ window) and
 // for a new one (the New Project window). `isOn(id)` says what a switch shows,
-// `flip(id, on)` is a click on it, `errorOf(id)` the sentence under a card;
-// `installed` are the skills RS installs by itself, shown on and greyed after
-// the others; `note`, a line under the chips. Returns {node, paint}: paint()
-// draws the switches, counts and sentences again on the same elements.
-function skillCards(result, { isOn, flip, errorOf, installed = [], note = null }) {
+// `waits(id)` whether a skill that is on waits for what it needs, and `where`
+// names the project in the card's sentence about that; `flip(id, on)` is a click
+// on a switch, `errorOf(id)` the sentence under a card; `installed` are the
+// skills RS installs by itself, shown on and greyed after the others; `note`, a
+// line under the chips. Returns {node, paint}: paint() draws the switches, counts
+// and sentences again on the same elements.
+function skillCards(result, { isOn, waits, where, flip, errorOf, installed = [], note = null }) {
     const { groups, skills } = result;
     let picked = "all";
     const count = (key) => key === "all" ? skills.length + installed.length
@@ -5953,12 +5997,14 @@ function skillCards(result, { isOn, flip, errorOf, installed = [], note = null }
         const sw = el("button", { type: "button", class: "skill-switch", role: "switch",
                                   "aria-label": s.id });
         sw.onclick = () => flip(s.id, !isOn(s.id));
+        const needs = el("div", { class: "skill-needs" });
         const error = el("div", { class: "skill-error" });
         const group = groups.find((g) => g.id === s.group);
         const node = el("div", { class: "skill-card" }, [
             el("div", { class: "skill-card-top" }, [el("b", {}, [s.id]), sw]),
             el("div", { class: "skill-cmds" }, skillCommands(s.id)),
             el("div", { class: "skill-desc" }, [s.description]),
+            needs,
             error,
             el("div", { class: "skill-card-foot" }, [
                 el("span", { class: "skill-tag" },
@@ -5967,7 +6013,7 @@ function skillCards(result, { isOn, flip, errorOf, installed = [], note = null }
                 skillReadButton(s, "skill-link"),
             ]),
         ]);
-        return { s, sw, error, node };
+        return { s, sw, needs, error, node };
     });
     const fixed = installed.map((s) => el("div", { class: "skill-card fixed" }, [
         el("div", { class: "skill-card-top" }, [
@@ -5987,7 +6033,13 @@ function skillCards(result, { isOn, flip, errorOf, installed = [], note = null }
         for (const c of cards) {
             const on = isOn(c.s.id);
             c.sw.setAttribute("aria-checked", String(on));
-            c.node.classList.toggle("on", on);
+            const waiting = on && waits(c.s.id);
+            c.node.classList.toggle("on", on && !waiting);
+            c.node.classList.toggle("wait", waiting);
+            const label = c.s.needs && c.s.needs.label;
+            c.needs.textContent = waiting
+                ? `Waiting for ${label}. The agent gets this skill once ${label} is connected to ${where}.`
+                : label && !on ? `Needs ${label} connected to ${where}.` : "";
             c.error.textContent = errorOf(c.s.id) || "";
             c.node.style.display = picked === "all" || (picked === "on" ? on : c.s.group === picked)
                 ? "" : "none";
@@ -6028,11 +6080,13 @@ function appendSkillsSection(box, project) {
         const result = r.body.result;
         if (!result.holds) return line(result.holds_why);
         skillIds = result.skills.map((s) => s.id);
-        skillsTake(project.name, result.on, at);
+        skillsTake(project.name, result.on, result.waiting, at);
         const p = skillProject(project.name);
         const note = el("div", { class: "skill-note", role: "status" });
         const cards = skillCards(result, {
             isOn: (id) => skillIsOn(project.name, id),
+            waits: (id) => skillWaits(project.name, id),
+            where: "this project (⚙ → MCP)",
             flip: (id, on) => skillFlip(project.name, id, on),
             errorOf: (id) => p.errors.get(id),
             installed: result.installed.filter((s) => s.applies),
@@ -6040,7 +6094,8 @@ function appendSkillsSection(box, project) {
         });
         const paint = () => {
             cards.paint();
-            note.replaceChildren(...skillsAnswerLines(p.answer).map((l) => el("div", {}, [l])));
+            note.replaceChildren(...skillsAnswerLines(p.answer, result.skills)
+                .map((l) => el("div", {}, [l])));
         };
         content.replaceChildren(cards.node);
         skillViews.add({ node: content, paint, signedOut });
@@ -6074,7 +6129,9 @@ async function renderSkillsInto(view) {
     }
     const [projects, result] = answers;
     skillIds = result.skills.map((s) => s.id);
-    for (const [name, on] of Object.entries(result.holders)) skillsTake(name, on, at);
+    for (const [name, on] of Object.entries(result.holders)) {
+        skillsTake(name, on, result.holders_waiting[name], at);
+    }
     renderSkillsScreen(view, result, projects);
     syncSidebarFromBroker(projects, syncSeq);
 }
@@ -6171,20 +6228,30 @@ function skillHostRow(view, s, types, holders) {
         const n = holders.filter((p) => skillIsOn(p.project, s.id)).length;
         countBtn.textContent = `${open ? "▾" : "▸"} ${n} project${n === 1 ? "" : "s"}`;
         countBtn.setAttribute("aria-expanded", String(open));
+        if (s.needs) {
+            const waiting = holders.filter((p) => skillWaits(p.project, s.id)).length;
+            countBtn.title = `${waiting} of ${n} waiting for ${s.needs.label}`;
+        }
         more.style.display = open ? "" : "none";
         for (const { t, badge } of typeBadges) lit(badge, s.default_types.includes(t));
         const lines = [];
         for (const { p, small, badge } of projectBadges) {
+            const waiting = skillWaits(p.project, s.id);
             lit(badge, skillIsOn(p.project, s.id));
+            badge.classList.toggle("skill-wait", waiting);
             small.textContent = [railWorkflowLabels.get(p.project),
                                  p.state === "running" ? "" : "stopped"].filter(Boolean).join(" · ");
+            if (waiting) {
+                small.append(small.textContent ? " · " : "",
+                             el("span", { class: "skill-waiting" }, ["waiting for " + s.needs.label]));
+            }
             const { errors, answer } = skillProject(p.project);
             if (errors.has(s.id)) {
                 lines.push(el("div", { class: "skill-error" },
                               [p.project + ": " + errors.get(s.id)]));
             }
             if (answer && answer.id === s.id) {
-                lines.push(...skillsAnswerLines(answer).map((l) =>
+                lines.push(...skillsAnswerLines(answer, [s]).map((l) =>
                     el("div", {}, [p.project + ": " + l])));
             }
         }
@@ -19302,6 +19369,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const anyAgentOn = () => agentChecks.some((c) => c.cb.checked);
     let mcpBoxes = [];
     let mcpRead = null;          // readMcpServersToPick's answer, null until it is in
+    // The servers ticked now, as the create sends them; none until they are read.
+    const mcpsPicked = () => mcpBoxes.filter((b) => b.cb.checked).map((b) => b.name);
+    let paintSkills = () => {};  // draws the Skills box's cards again, once there are any
     const mcpList = el("div", { class: "config-mcp-picker" },
                        [el("div", { class: "hint" }, ["Reading the MCP servers…"])]);
     const mcpNeedsAgent = el("div", { class: "hint" }, [
@@ -19347,6 +19417,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                   + "will have no web."
             : "";
         blockWebNote.style.display = blockWebNote.textContent ? "" : "none";
+        paintSkills();
     };
     blockWebCb.onchange = () => {
         if (blockWebCb.checked) wantSearchServers();
@@ -19384,7 +19455,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (mcpRead && mcpRead.listed) out.block_own_web = blockWebCb.checked;
             out.block_handmade_subagents = blockHandmadeCb.checked;
         }
-        const servers = mcpBoxes.filter((b) => b.cb.checked).map((b) => b.name);
+        const servers = mcpsPicked();
         if (servers.length) out.mcp_servers = servers;
         return out;
     };
@@ -19776,6 +19847,11 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         skillsPicked = skills.filter((s) => s.default_types.includes(workflow)).map((s) => s.id);
         const cards = skillCards(r.body.result, {
             isOn: (id) => skillsPicked.includes(id),
+            waits: (id) => {
+                const { needs } = skills.find((s) => s.id === id);
+                return !!needs && !mcpsPicked().includes(needs.id);
+            },
+            where: "the project",
             flip: (id, on) => {
                 skillsPicked = skills.map((s) => s.id)
                     .filter((i) => i === id ? on : skillsPicked.includes(i));
@@ -19783,6 +19859,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             },
             errorOf: () => "",
         });
+        paintSkills = cards.paint;
         skillsBody.replaceChildren(
             el("div", { class: "hint" }, [
                 `On: what a new ${manifest.title || workflow} project starts with `
