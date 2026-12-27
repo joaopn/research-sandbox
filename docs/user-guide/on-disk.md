@@ -50,7 +50,7 @@ This is the folder to back up. `RS_DATA` must be an absolute path and has no def
 
 The cache folder holds `downloads/` (the agents, the editor, the reader, Node.js, OpenKnowledge), `registry/` (the box images), `gateway/` (what the MCP gateway reads), `run/` (the broker's socket and the progress of operations), `logs/` (`broker.log` and the full log of each operation) and `locks/`. A copy of the data folder can leave it out. Do not empty it while RS is running: the broker's socket and the locks of running operations are in it.
 
-What the containers themselves write is not here but in Docker volumes: Gitea's repositories, Aldine's papers, the runner's conversations, the MCP servers' data and each project's inner Docker. The [backup of the services](browser-ui.md#backup) covers the services' part; the projects and `project-keys/` are not in it.
+What the containers themselves write is not here but in Docker volumes: Gitea's repositories, Aldine's papers, the runner's conversations and its download of the stealth browser, the MCP servers' data and each project's inner Docker. The [backup of the services](browser-ui.md#backup) covers the services' part; the projects and `project-keys/` are not in it.
 
 **Choose the places before you create the first project.** Changing a setting later moves nothing: RS then looks in the new place, while the services made before keep using the old one. A project made before is not started from the old place: once you have moved its two folders, `projects/<proj>/` and `project-keys/<proj>/`, it needs an **Update**, and until then its Start says so. That Update leaves empty folders at the old place, owned by root, which Docker makes while RS copies the sign-ins out of the old container; remove them by hand.
 
@@ -62,7 +62,7 @@ For Gitea, Aldine, the runner, the MCP servers RS runs and the projects' inner D
 |---|---|
 | `RS_GITEA_DATA` | `rs-gitea-data/`; after an upgrade also `rs-gitea-data-<version>/`, while the previous version's data is kept beside it |
 | `RS_ALDINE_DATA` | `rs-aldine-data/` (the papers) and `rs-aldine-secrets/` |
-| `RS_SEARCH_DATA` | `rs-search-conversations/` and `rs-search-docker/` (the runner's own Docker, with its images) |
+| `RS_SEARCH_DATA` | `rs-search-conversations/`, `rs-search-docker/` (the runner's own Docker, with its images) and `rs-search-stealth-browser/` (the [stealth browser](../architecture/Search.md#the-browser-tiers), about 2.4 GB once it is downloaded) |
 | `RS_MCP_DATA` | `rs-mcpsrv-<server>-data/` for an MCP server with a data folder, and `rs-mcpsrv-<server>-pkg-<n>/` for one installed from a package |
 | `RS_INNER_DOCKER` | `rs-docker-<project>/` for each project with inner Docker: its images, its containers and its boxes |
 
@@ -88,6 +88,6 @@ A project's inner Docker is not in that backup and cannot be moved: a project ke
 
 Data that was in a Docker volume is removed by the restore, like all data a restore replaces. Data that was in a folder stays there, because RS deletes nothing in a folder the setting does not name; remove it yourself when you no longer need it.
 
-A backup does not hold the runner's own Docker. A runner that has it in a volume keeps using that volume after a restore.
+A backup does not hold the runner's own Docker. A runner that has it in a volume keeps using that volume after a restore. It does not hold the stealth browser either, because RS can download it again: with its switch on, the next Update or Restart of the runner does.
 
-**What RS deletes there.** Only the folder of data you remove: the previous Gitea's data at **Discard**, the newer release's when you go back to the previous one, a service's old data when a restore replaces it, an MCP server's data and packages when you **Remove** it, its old package when an update or a new version replaces it, and a project's inner Docker when you **Destroy** the project. What an install or a restore that failed had made goes too. RS never deletes the folder you named or anything else in it, and refuses when a link stands in the place of one of its folders.
+**What RS deletes there.** Only the folder of data you remove: the previous Gitea's data at **Discard**, the newer release's when you go back to the previous one, a service's old data when a restore replaces it, an MCP server's data and packages when you **Remove** it, its old package when an update or a new version replaces it, an earlier or unfinished download of the stealth browser when a new one replaces it, and a project's inner Docker when you **Destroy** the project. What an install or a restore that failed had made goes too. RS never deletes the folder you named or anything else in it, and refuses when a link stands in the place of one of its folders.

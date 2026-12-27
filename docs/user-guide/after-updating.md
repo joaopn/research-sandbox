@@ -50,6 +50,18 @@ A `researcher` or `companion` project needs its image to carry the memory comman
 
 A start of all projects at once (`python research.py project start --all`) leaves out those whose container is gone. [Projects](../architecture/Projects.md) says when such a start is refused.
 
+## Once: the update that takes the stealth browser out of the images
+
+The search service's [stealth browser](../architecture/Search.md#the-browser-tiers) is no longer part of RS's images. It is a download of about 1.3 GB, made when you ask for it, and kept when the runner is restarted, updated or turned off.
+
+Restart the broker, rebuild the browser UI and restart the runner (**Restart** under Services → Runner), as in the table above. The runner's container is made anew once: running and waiting searches and reviews end, and projects stay connected. What you see then depends on what was saved under Services → Search → Settings:
+
+| Before the update | After it |
+|---|---|
+| You had saved the searcher's settings with **Stealth browser** on | It is still on. **Restart** downloads the browser as its last step and says so first. Until that has finished, searches run without it. `python research.py start` brings the runner to the new version too, but downloads nothing: press **Restart** afterwards, or **Save** in the searcher's settings |
+| You had never saved the searcher's settings, or not since the two browser switches exist | **Stealth browser** was on and now reads as off. To use it, switch it on and press **Save**, which asks before it downloads the browser |
+| You had switched it off | Nothing changes |
+
 ## Once: the update that gives the router's image a fixed name
 
 The router's image is now named `rs-router`, like RS's other images. The first `python research.py start` after this update makes a new router container from it, which cuts the open connections of running projects once; RS then points each running project at the new router. The image under its earlier name, which came from the name of the checkout's folder, stays on the machine unused.

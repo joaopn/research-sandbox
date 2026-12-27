@@ -12210,6 +12210,28 @@ function accountPicker(accounts, cfg, saved, claudeStart, piHint) {
 // and Security review.
 const RUNNER_ON_TITLE = "Turning the runner on";
 const RUNNER_RESTART_TITLE = "Restarting the runner";
+// The stealth browser's download, the runner's third build-lane action: started
+// by saving the searcher's settings with that switch on (searcherStealthPull).
+const STEALTH_PULL_TITLE = "Downloading the stealth browser";
+
+// The download's size as a text names it (`a` = the search_status result);
+// empty when the page was given none.
+function stealthSizeText(a) {
+    return a.stealth_browser_size ? ` (about ${a.stealth_browser_size})` : "";
+}
+
+// Whether Turn on, Update and Restart also download the stealth browser: its
+// switch is saved on and the browser is not there.
+function runnerDownloadsStealth(a) {
+    return searchTiers(a.settings && a.settings.searcher).stealth
+        && a.stealth_browser_downloaded === false;
+}
+
+// What their confirmations say of it.
+function runnerDownloadText(a) {
+    return "This also downloads the stealth browser" + stealthSizeText(a)
+        + ", after the runner is up. Searches run without it until the download has finished.";
+}
 
 // The runner's state from one status answer (`a` = the search_status result):
 // [label, reason]; the reason is null unless the label is "problem".
@@ -12256,7 +12278,16 @@ function runnerBarParts(view, a, refresh) {
     else if (said !== "running") onLabel = "Turn on";
     if (onLabel) {
         const b = el("button", { class: "btn-small" }, [onLabel]);
-        b.onclick = () => runnerTurnOn(view, b, errEl);
+        // It asks first only when it also downloads the stealth browser.
+        b.onclick = () => (!runnerDownloadsStealth(a) ? runnerTurnOn(view, b, errEl)
+            : mgmtBuildDialog(view, {
+                title: onLabel === "Update" ? "Update the runner" : "Turn the runner on",
+                tailTitle: RUNNER_ON_TITLE,
+                confirmLabel: onLabel,
+                payload: { verb: "runner_on" },
+                landing: view.__rsRender || renderRunnerInto,
+                body: [el("p", {}, [runnerDownloadText(a)])],
+            }));
         act.appendChild(b);
     }
     if (a.on && present) {
@@ -12270,7 +12301,8 @@ function runnerBarParts(view, a, refresh) {
             body: [el("p", {}, ["The runner's images are built first, then it stops "
                 + "and comes back on this installation's version. While it restarts, "
                 + "calls to it fail. Running and waiting searches and reviews end, and the results "
-                + "nobody collected are lost. Every project and box stays connected."])],
+                + "nobody collected are lost. Every project and box stays connected."
+                + (runnerDownloadsStealth(a) ? " " + runnerDownloadText(a) : "")])],
         });
         act.appendChild(b);
     }
@@ -12312,12 +12344,17 @@ async function runnerTurnOn(view, btn, errEl) {
         errEl.textContent = status === 200 ? mgmtErrText(body) : "Connection failed.";
         return;
     }
+    await runnerJobBox(view, body.op_id, "runner_on", landing);
+}
+
+// The box that tails one of the runner's started build-lane actions.
+async function runnerJobBox(view, opId, verb, landing) {
+    const title = softwareTitle(verb, "runner");
     const backdrop = el("div", { class: "modal-backdrop" });
-    const card = el("div", { class: "card sw-build-card" }, [el("h2", {}, [RUNNER_ON_TITLE])]);
+    const card = el("div", { class: "card sw-build-card" }, [el("h2", {}, [title])]);
     backdrop.appendChild(card);
     document.body.appendChild(backdrop);
-    await softwareTail(view, backdrop, card, body.op_id, RUNNER_ON_TITLE, "runner",
-                       { verb: "runner_on" }, landing);
+    await softwareTail(view, backdrop, card, opId, title, "runner", { verb }, landing);
 }
 
 // Search's switch, the same on Runner and on Search's Settings: on while the
@@ -12991,11 +13028,12 @@ function searchVpnVersionOn(settings) {
     return cur.vpn === true;
 }
 
-// The searcher's browser tiers as the two booleans Save sends: a tier the
-// reply does not name (a settings file saved before the switches) is on.
+// The searcher's browser tiers as the two booleans Save sends: of a tier the
+// reply does not name (a settings file saved before the switches), the browser
+// is on and the stealth browser off (cli/search.py default_tiers — MIRROR).
 function searchTiers(s) {
     const t = (s && s.tiers) || {};
-    return { browser: t.browser !== false, stealth: t.stealth !== false };
+    return { browser: t.browser !== false, stealth: t.stealth === true };
 }
 
 // The kinds of file handed to agents as the booleans Save sends: a reply
@@ -13019,6 +13057,52 @@ function searchSavedFields(cur) {
         file_kinds: searchFileKinds(cur),
         sidebar: !!(cur && cur.sidebar === true), vpn: !!(cur && cur.vpn === true),
     };
+}
+
+// Whether the stealth browser is downloaded, as its switch's line says it
+// (`a` = the search_status result); empty when that is not known.
+function stealthDownloadedText(a) {
+    if (a.stealth_browser_downloaded === true) return ". Downloaded.";
+    if (a.stealth_browser_downloaded === false) {
+        return ". Not downloaded: saving with this switch on downloads it"
+            + stealthSizeText(a) + ".";
+    }
+    return "";
+}
+
+// What saving with the Stealth browser switch on asks first while the browser
+// is not downloaded.
+function stealthPullConfirmText(a) {
+    return "The stealth browser is not downloaded. Saving downloads it now"
+        + stealthSizeText(a) + ", as a job that can be sent to the background. "
+        + "Searches run without the stealth browser until the download has finished. "
+        + "The download is kept when the runner is restarted, updated or turned off."
+        + (a.container === "running" || a.container === "stopped"
+            ? " If an earlier version or an unfinished download is there, it is replaced: "
+              + "the runner is then re-created, and running and waiting searches and "
+              + "reviews end." : "");
+}
+
+// Start the stealth browser's download after the save that switched it on
+// (`said` = what that save reported) and tail it in a box that can be sent to
+// the background. The save has redrawn the page meanwhile, so the box and a
+// refusal, shown beside the form, go to the page as it is now. Whatever comes
+// of it, the settings stay saved.
+async function searcherStealthPull(said) {
+    const { status, body } = await mcpPost("/broker/software/build",
+                                           { verb: "stealth_browser_pull" });
+    const view = hostBody();
+    const redirect = view && mgmtStatusRedirect(view, status, renderHostPage);
+    if (redirect) return redirect();
+    if (status !== 200 || !body.ok || !body.op_id) {
+        searchFlash = {
+            where: "searcher", bad: true,
+            text: `${said} The stealth browser's download could not be started: `
+                + (status === 200 ? mgmtErrText(body) : "Connection failed."),
+        };
+        return view ? rerenderView(view) : undefined;
+    }
+    return runnerJobBox(view, body.op_id, "stealth_browser_pull", renderHostPage);
 }
 
 // Searcher: the one searcher's name, its account and model (accountPicker; `a`
@@ -13069,7 +13153,8 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
             return el("div", { class: "searchsvc-tier" }, [
                 el("label", { class: "mgmt-check searchsvc-switch" }, [
                     box, el("span", {}, [label])]),
-                el("span", { class: "mgmt-settings-note" }, [note]),
+                el("span", { class: "mgmt-settings-note" }, [
+                    note + (key === "stealth" ? stealthDownloadedText(a) : "")]),
             ]);
         })), SEARCH_TIERS_HINT);
     tierCell.classList.add("searchsvc-tiers");
@@ -13123,10 +13208,8 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
                 return;
             }
         }
-        busy = true;
-        save.disabled = true;
         errEl.textContent = "";
-        const { status, body } = await mcpPost("/broker/search/settings", {
+        const fields = {
             name: name.value.trim(), ...picker.value(),
             contact: contact.value.trim(), recent: kept,
             tiers: { browser: tierBoxes.browser.checked, stealth: tierBoxes.stealth.checked },
@@ -13138,7 +13221,25 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
             // saved: the broker requires every field.
             sidebar: cur.sidebar === true,
             vpn: cur.vpn === true,
-        });
+        };
+        if (fields.tiers.stealth && a.stealth_browser_downloaded !== true) {
+            mcpConfirmDialog(view, {
+                title: "Download the stealth browser",
+                text: stealthPullConfirmText(a),
+                confirmLabel: "Save and download",
+                path: "/broker/search/settings",
+                payload: fields,
+                onOk: (body) => {
+                    const said = searchSavedText("Saved.", body.result);
+                    searchFlash = { where: "searcher", text: said };
+                    searcherStealthPull(said);
+                },
+            });
+            return;
+        }
+        busy = true;
+        save.disabled = true;
+        const { status, body } = await mcpPost("/broker/search/settings", fields);
         busy = false;
         save.disabled = false;
         const redirect = mgmtStatusRedirect(view, status, landing);
@@ -16974,7 +17075,8 @@ function swTarget(verb, arg) {
     if (verb === "rebuild") return "fleet";
     if (verb === "mcp_gateway_start") return "mcp-gateway";
     if (verb === "aldine_on" || verb === "aldine_restart") return "aldine";
-    if (verb === "runner_on" || verb === "runner_restart") return "runner";
+    if (verb === "runner_on" || verb === "runner_restart"
+        || verb === "stealth_browser_pull") return "runner";
     if (verb === "services_backup") return SERVICES_BACKUP_TARGET;
     if (verb === "services_restore") return SERVICES_RESTORE_TARGET;
     return verb;
@@ -17006,6 +17108,7 @@ function swLabel(entry) {
     if (entry.verb === "mcp_gateway_start") return "starting…";
     if (entry.verb === "aldine_on" || entry.verb === "runner_on") return "turning on…";
     if (entry.verb === "aldine_restart" || entry.verb === "runner_restart") return "restarting…";
+    if (entry.verb === "stealth_browser_pull") return "downloading the stealth browser…";
     if (entry.verb === "services_backup") return "backing up…";
     if (entry.verb === "services_restore") return "restoring…";
     return /_refresh$/.test(entry.verb) ? "refreshing…" : "pulling…";
@@ -17151,6 +17254,7 @@ function softwareTitle(verb, target) {
     if (verb === "aldine_restart") return ALDINE_RESTART_TITLE;
     if (verb === "runner_on") return RUNNER_ON_TITLE;
     if (verb === "runner_restart") return RUNNER_RESTART_TITLE;
+    if (verb === "stealth_browser_pull") return STEALTH_PULL_TITLE;
     if (verb === "services_backup") return SERVICES_BACKUP_TITLE;
     if (verb === "services_restore") return SERVICES_RESTORE_TITLE;
     return (/_refresh$/.test(verb) ? "Refreshing " : "Pulling ") + swTargetName(target);
@@ -17182,6 +17286,11 @@ function softwareNoticeText(entry, target, outcome) {
     if (entry.verb === "runner_restart") {
         if (outcome.interrupted) return "Restarting the runner was interrupted";
         return outcome.ok ? "The runner is restarted" : "The runner could not be restarted";
+    }
+    if (entry.verb === "stealth_browser_pull") {
+        if (outcome.interrupted) return "Downloading the stealth browser was interrupted";
+        return outcome.ok ? "The stealth browser is downloaded"
+                          : "The stealth browser could not be downloaded";
     }
     if (entry.verb === "services_backup") {
         if (outcome.interrupted) return "The backup of the services was interrupted";

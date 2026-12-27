@@ -28,7 +28,7 @@ The programs agents work with (Claude Code, pi, the editor, the Reader) are not 
 | `rs-search` | The [runner](Runner.md) | `rs-sandbox-dind` |
 | `rs-search-agent` | The agent of a search or a security review | Python on Debian |
 | `rs-search-browser` | The browser of a [search](Search.md) | Python on Debian |
-| `rs-search-stealth` | The second browser of a search, for sites that turn the first away | Python on Debian |
+| `rs-search-stealth` | The second browser of a search, for sites that turn the first away. The browser itself is not in the image: RS [downloads it](Search.md#the-browser-tiers) when it is switched on | Python on Debian |
 | `rs-search-vpn` | The VPN exits of searches | Alpine Linux |
 
 Each is tagged `latest`. The versions of the programs inside them come from `versions.env`: an image gets the versions its Dockerfile asks for, and no others.
@@ -55,8 +55,10 @@ It uses the versions the repository ships. A version you changed on this install
 
 **One version for the whole set.** The images are made from one checkout and belong together; RS does not track a version for each. The images carry no version number today.
 
-**A checkout always builds its images.** RS never takes a ready-made copy of its own images from the internet, so what runs is what the checkout says, changes you made included. The cost is the first build, which takes about 20 to 30 minutes for all 17, more than half of it for the search service's second browser.
+**A checkout always builds its images.** RS never takes a ready-made copy of its own images from the internet, so what runs is what the checkout says, changes you made included. The cost is the first build, which takes about 15 to 20 minutes for all 17.
 
 **amd64 only for now.** The images are built and tested on 64-bit Intel and AMD machines. Other processors are not supported yet.
 
 **No agent and no editor inside an image.** They change far more often than the images do. As separate downloads they can be renewed in one step, without building an image. The cost is that a new installation fetches them before its first project.
+
+**No stealth browser inside an image either.** With its fonts it was two thirds of the largest image, and only searches that use it need it. It is downloaded when the operator [switches it on](Search.md#the-browser-tiers), so the images carry neither the browser nor its fonts.

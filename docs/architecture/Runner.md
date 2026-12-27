@@ -38,11 +38,14 @@ flowchart TD
 
 The first Turn on builds the runner's images and copies them into it, which takes minutes. Restart builds them too, while the old runner still answers, and then brings it back on this installation's version. After an update of RS, Restart is the one step the runner needs ([After updating RS](../user-guide/after-updating.md)).
 
+Turn on, Update and Restart also download the search service's [stealth browser](Search.md#the-browser-tiers), about 1.3 GB, when its switch is on in the searcher's settings and it is not there yet. It is their last step, so the runner already works, and searches run without that browser until it has finished. Turn on and Update ask first only in that case; Restart always asks, and then names the download too. If the download fails, the job ends as failed and the runner stays up without that browser. `research start` never downloads it.
+
 | Kept, also through Turn off | Lost whenever the runner stops |
 |---|---|
 | The searcher's settings, the VPN exits, the provider API keys and the [accounts](Accounts.md) | Waiting and running jobs |
 | Quick Search's conversations and the Agent KB | The results of ended searches nobody collected |
 | The images | The list of recent searches |
+| The stealth browser, once downloaded | |
 
 Finished reviews are not affected, because the host keeps them.
 
@@ -91,7 +94,7 @@ Both run as an ordinary user, with no capabilities and no way to gain privileges
 
 ## Backup and restore
 
-The [backup of the services](../user-guide/browser-ui.md#backup) holds everything in the "Kept" column above except the images, which a restore builds again. Copying it stops the runner for a moment, so searches end; a backup does not start while a review waits or runs. A restore of all services brings the runner back on or off, and search switched on or off, as the backup had them.
+The [backup of the services](../user-guide/browser-ui.md#backup) holds everything in the "Kept" column above except the images, which a restore builds again, and the stealth browser, which the next Update or Restart of the runner downloads again when its switch is on. Copying it stops the runner for a moment, so searches end; a backup does not start while a review waits or runs. A restore of all services brings the runner back on or off, and search switched on or off, as the backup had them.
 
 ## Design decisions
 

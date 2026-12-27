@@ -161,7 +161,8 @@ accounts delete-earlier            Delete the files with tokens and keys from be
 ```
 runner on | off                    Turn the runner on (builds its images; minutes the first time) or off. Off ends every
                                    search and review and switches search off. `research start` brings a runner that is
-                                   on back on the installed version
+                                   on back on the installed version. With the stealth browser switched on and not
+                                   there yet, on also downloads it (about 1.3 GB); `research start` does not
 search on | off                    Switch search on or off: put it on the MCP gateway's list or take it off, which
                                    disconnects every project and box. On needs the runner on; off leaves it running
 search status [--json]             The runner (on or off, container, images, searches) and search (its switch, account and
