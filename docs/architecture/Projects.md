@@ -67,20 +67,25 @@ A change of either in ⚙ restarts nothing on a running project; a stopped one g
 
 RS ships a collection of **skills**, texts an agent loads for one kind of task. The user switches them on per project, in the browser or on the command line (see [Skills](../user-guide/skills.md)). A skill's name is its command: `/ootl` in Claude Code, `/skill:ootl` in pi.
 
-| Skill | What it does | On in new projects |
-|---|---|---|
-| `ootl` | Explains the agent's last message to a user who has lost the thread | dev, dev-local, lab, researcher, companion |
+| Skill | What it does | Needs | On in new projects |
+|---|---|---|---|
+| `ootl` | Explains the agent's last message to a user who has lost the thread | Nothing | dev, dev-local, lab, researcher, companion |
+| `paper-check` | Checks the citations of a paper in [Aldine](Aldine.md#checking-a-papers-citations). It brings its helper role, the `source-checker` | Aldine | lab, researcher, companion |
 
 Every inner-Docker project can have skills, whatever its workflow. A single-container project has none, since RS does not install its working-mode files there. A project created without a choice gets the defaults of its type; the user can change for which types a skill is on, and existing projects keep the skills they have.
 
-The project's record holds the whole list of the skills that are on. Create, every Start that has a change to apply, and Update bring the agents' skill folders in line with it, in Claude Code and in pi: `~/.claude/skills/<skill>/` and `~/.local/share/pi-agent/agent/skills/<skill>/`. A change on a running project is applied at once and restarts nothing; sessions started from then on follow it. A stopped project gets it at its next Start. A project last updated before RS had the collection gets no skill at a Start, which says so; its Update brings them, and so does a change of its skills while it runs. Boxes get no skills of the collection.
+The project's record holds the whole list of the skills that are on. Create, every Start that has a change to apply, and Update bring the agents' skill folders in line with it, in Claude Code and in pi: `~/.claude/skills/<skill>/` and `~/.local/share/pi-agent/agent/skills/<skill>/`. A change on a running project is applied at once and restarts nothing; sessions started from then on follow it. A stopped project gets it at its next Start. A project last updated before RS had the collection gets no skill at a Start, which says so; its Update brings them, and so does a change of its skills while it runs. The same holds for one skill that RS has added to the collection since. Boxes get no skills of the collection.
+
+**A skill can need an MCP server.** It is then of use only where the project's own agent is connected to that server on Services → MCP. While the agent is not, a skill that is switched on **waits**: the project keeps it on, and its agents do not have it. Connecting the server brings the skill to a running project at once, for sessions started from then on, and to a stopped one at its next start. Disconnecting the server takes the skill away again, and the project still keeps it on.
+
+**Research projects from before the paper check was in the collection have it on.** Until then it came with the researcher, companion and lab types. Such a project reads as having `paper-check` on, whatever else its list holds, until its skills or its agents' settings are next saved; from then on its list says so itself. Connected to Aldine, nothing changes in it. Not connected, a project updated since then loses the paper check and the `source-checker` role at its next start or change of settings, and gets them back when it is connected. A project not updated since keeps the files until its Update, or until its skills or its agents' settings are changed while it runs.
 
 RS removes only what it wrote:
 
-- **A folder that already has a skill's name** and is not RS's is left alone. Switching the skill on in a running project then fails, with an error that names the folder, and the project keeps the skills it had. At create, Start or Update it is a warning. Rename or remove the folder and switch the skill on again.
+- **A folder that already has a skill's name** and is not RS's is left alone. Switching the skill on in a running project then fails, with an error that names the folder, and the project keeps the skills it had. At create, Start or Update, or when the server a skill waits for is connected, it is a warning. Rename or remove the folder and switch the skill on again. The same holds for a role file named `source-checker` that is not RS's. A researcher, companion or lab project is the exception for `paper-check`: a folder or role of that name there is taken as RS's own, since RS wrote it before it kept a list of what it writes.
 - **A file someone added to a skill's folder** stays when the skill is switched off. RS removes its own files and says that the folder is still there.
 
-The skills that belong to a type or a setting are not in the collection and cannot be switched off: `/rs-mode`, `/rs-test` and `/rs-style` in every inner-Docker project with an agent, `/rs-plan` and `/rs-work` in researcher and lab projects, and `/paper-check` in researcher, companion and lab projects.
+The skills that belong to a type or a setting are not in the collection and cannot be switched off: `/rs-mode`, `/rs-test` and `/rs-style` in every inner-Docker project with an agent, and `/rs-plan` and `/rs-work` in researcher and lab projects.
 
 Each container's command search path holds only the RS commands a person types there: `rs-track` in a lab project, `rs-sandbox` where there is inner Docker, `rs-wt`, `rs-land`, `rs-manifest`, `rs-board` and `rs-docs` in a dev project or dev box, `rs-web-restart` where a web app runs, `rs-fetch` and `rs-sync` where fetch was chosen. A plain sandbox has none. RS's own helpers (the network guard, the web-app loop, the port forwarder) live in `/usr/local/lib/rs`.
 

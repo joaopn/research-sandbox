@@ -21,7 +21,7 @@ flowchart TD
     agent --> mode["/rs-mode<br/>working mode"]
     agent --> test["/rs-test<br/>test policy"]
     agent --> style["/rs-style<br/>writing style"]
-    agent --> skills["/ootl<br/>skill collection"]
+    agent --> skills["/ootl, /paper-check<br/>skill collection"]
   end
   subgraph fetch["Project or box created with rs-fetch"]
     person["Maintainer"] --> rsfetch["rs-fetch<br/>collect work"]
@@ -57,6 +57,7 @@ flowchart TD
 | `/rs-test` | Dev agent's session (pi: `/skill:rs-test`) | Same as `/rs-mode` |
 | `/rs-style` | The agent's session (pi: `/skill:rs-style`) | Every project with its own inner Docker and its boxes, whatever the workflow |
 | `/ootl` | The agent's session (pi: `/skill:ootl`) | Every project with its own inner Docker that has the skill on |
+| `/paper-check` | The agent's session (pi: `/skill:paper-check`) | The same, while the project's agent is connected to Aldine; and zotero boxes |
 | `rs-role` | A Claude Code session, or pi's subagent launch | Dev projects where the Doer or the Checker has a chosen agent |
 | `rs-fetch` | Maintainer | Projects and boxes created with the rs-fetch option |
 | `rs-sync` | Maintainer | Same as rs-fetch |
@@ -158,6 +159,10 @@ A repository that still has one board per `area:*` label is moved over by its fi
 ### /ootl — what your last message meant
 
 `/ootl` ("out of the loop") has the agent explain its last message to a reader who has lost the thread: what the work is, what the message said, what its labels mean and what it needs from the user. `/ootl <part>` explains that part. It does no new work. It is a skill of RS's collection, so it is there only where the project has it on: see [The skill collection](Projects.md#the-skill-collection).
+
+### /paper-check — a paper's citations
+
+`/paper-check <paper>` has the agent check the citations of a paper in Aldine and leave a review comment for each problem: see [Checking a paper's citations](Aldine.md#checking-a-papers-citations). It is a skill of RS's collection that needs Aldine.
 
 ## For the maintainer
 

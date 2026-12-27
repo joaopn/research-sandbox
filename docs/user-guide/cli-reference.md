@@ -220,13 +220,13 @@ Your styles are kept in `<data>/node/styles/`, one `<name>.json` per style. A ch
 ### Skills (RS's collection)
 
 ```
-skill list                         The skills, the project types that start with each and the projects that have it on; then the
-                                   skills RS installs by a project's type
+skill list                         The skills, what each needs, the project types that start with it and the projects that have it on,
+                                   with those where it waits for what it needs; then the skills RS installs by a project's type
 skill set <project> [<id> ...]     Which skills the project has on: its whole list (no id: none)
 skill default <id> [<type> ...]    The project types whose new projects start with the skill on (no type: none)
 ```
 
-`skill set` applies to a running project at once, for the sessions started from then on, and to a stopped one at its next start. The changed defaults are kept in `<data>/node/skill-defaults.json`; a skill without an entry there has RS's own. What the skills are: [The skill collection](../architecture/Projects.md#the-skill-collection).
+`skill set` applies to a running project at once, for the sessions started from then on, and to a stopped one at its next start. It says which of the project's skills wait for what they need. The changed defaults are kept in `<data>/node/skill-defaults.json`; a skill without an entry there has RS's own. What the skills are: [The skill collection](../architecture/Projects.md#the-skill-collection).
 
 ### `mcp` — the MCP servers of Services → MCP (the one list, behind the shared gateway)
 

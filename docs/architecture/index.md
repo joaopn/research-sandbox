@@ -88,7 +88,7 @@ Each page ends with its full list of design decisions and their costs; these are
 - Consolidation is waited for, at session end or at the next session's start, on the user's model quota; nothing runs unwatched.
 - The user reads pages written from the memory (a front page, what waits, what was accepted), not the memory itself; a page never overwrites the user's own file.
 - The logbook is the story and the record is the truth: where they disagree, the record's standing holds.
-- The companion is its own type, not a setting on the researcher, and the same memory command in a mode, so the journal, jobs, skills and paper check are shared.
+- The companion is its own type, not a setting on the researcher, and the same memory command in a mode, so the journal, jobs and skills are shared.
 
 ### [Researcher: helpers, checks and work packages](Researcher-with-subagents.md)
 
@@ -183,7 +183,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 - One shared Aldine for the installation, not one per project; every wired agent sees every paper.
 - Aldine's own login is off, so only the web interface and the MCP gateway can reach it, on its own networks.
 - Pinned by version and image digest; the papers are kept across updates and Turn off.
-- The paper check is one skill and one helper role, in researcher, companion and lab projects and zotero boxes only; no project type or box type of its own.
+- The paper check is one skill and one helper role: a skill of the collection that needs Aldine, on in new researcher, companion and lab projects, and in zotero boxes; no project type or box type of its own.
 
 ### [Search service](Search.md)
 

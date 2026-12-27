@@ -45,11 +45,11 @@ Some agents can check the citations of a paper in Aldine and leave review commen
 
 | Where | Who has the check |
 |---|---|
-| A `researcher`, `companion` or `lab` project | The project's own agent |
+| A project with its own inner Docker that has the [skill](Projects.md#the-skill-collection) `paper-check` on: new `researcher`, `companion` and `lab` projects start with it | The project's own agent, while it is connected to Aldine |
 | A zotero box | The box's agent, in every project type that holds boxes |
-| Other project types, other box types | No one |
+| Other projects, other box types | No one |
 
-The agent must be ticked for Aldine on Services → MCP. The user asks it to check a paper: `/paper-check <paper>` in Claude Code, `/skill:paper-check <paper>` in pi, or in plain words. Existing researcher, companion and lab projects and zotero boxes get the check, and later changes to it, after **Rebuild all** on **Host → Software** and an Update of the project.
+The agent must be ticked for Aldine on Services → MCP. In a project the skill waits until then; a zotero box always has it. The user asks it to check a paper: `/paper-check <paper>` in Claude Code, `/skill:paper-check <paper>` in pi, or in plain words. Later changes to the check reach existing projects and zotero boxes after **Rebuild all** on **Host → Software** and an Update of the project.
 
 ### What comes back
 
@@ -121,7 +121,7 @@ The papers are in Docker volumes, or in a folder that `RS_ALDINE_DATA` in `.env`
 - **Pinned by version and image digest.** The installation pins one Aldine version; the containers follow it at the next Turn on, Restart or start, and the papers stay in their volumes or folders across the change.
 - **A restart never disconnects a project.** The maintainer's rule: "A stop-start should never unwire MCPs, they should fail instead." So Restart leaves the server list and every connection alone, and calls fail while Aldine is down. Only Turn off disconnects, and it says so first.
 - **No Git integration yet.** Papers live in Aldine's own store; they are not mirrored to the shared Gitea or GitHub.
-- **The paper check is one skill and one helper role, with no project type or box type of its own.** The task needs only an agent wired to Aldine, so it goes to the agents that already do research work: the researcher, companion and lab projects' agent, and the zotero box's agent, which holds the user's library. The cost is that other agents wired to Aldine cannot run it.
+- **The paper check is one skill and one helper role, with no project type or box type of its own.** The task needs only an agent wired to Aldine, so in a project it is a skill of the collection that needs Aldine: on from the start in researcher, companion and lab projects, which already do research work, and switched on by the user in any other. The zotero box's agent, which holds the user's library, always has it. The cost is that the agents of other boxes wired to Aldine cannot run it.
 - **The unit of work is the source, not the citation.** One helper reads a source once and judges every sentence that cites it. The cost is that a source cited many times keeps its helper busy longer than the others.
 - **A verdict always says how the source was read.** Full text, an abstract and someone else's description are different grounds, and the user must know which one a verdict stands on. The cost is that a paper with no open copy often gets only an abstract-only verdict.
 - **The agent comments and does not edit unless asked.** Every change to the paper stays the user's, through a suggested rewording accepted with one click. The cost is that this is an instruction, not a lock: the agent keeps full edit rights.
