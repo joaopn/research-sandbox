@@ -59,8 +59,9 @@
 #       test policy} — the test-policy switch
 #     ~/.claude/skills/rs-style/{SKILL.md,styles/<style>.md for every staged
 #       writing style} — the writing-style switch
-#     ~/.claude/skills/<id>/ — each skill of RS's collection that is on
-#       (RS_HARNESS_SKILLS), with the files skills/LIST gives it. A folder of
+#     ~/.claude/skills/<id>/ — each skill of the collection that is on
+#       (RS_HARNESS_SKILLS), with the files skills/LIST gives it, or SKILL.md
+#       alone for one of the user's own (kit_skill_files). A folder of
 #       that name RS did not write is left alone and reported (skill_fault).
 #       ~/.claude/rs/skills is the record: a line a skill RS installed here, its
 #       id and then its files; without one there is no record
@@ -161,10 +162,11 @@
 #   RS_HARNESS_STYLE                  none, or a writing style this staged suite
 #                                     carries (styles/<style>.md, from RS's
 #                                     catalog, styles.json) — else none
-#   RS_HARNESS_SKILLS                 the skills of RS's collection that are on
-#                                     (ids, space separated; each one this
-#                                     staged suite carries, skills/LIST). Unset
-#                                     or empty: none
+#   RS_HARNESS_SKILLS                 the skills of the collection that are on,
+#                                     RS's and the user's own (ids, space
+#                                     separated; each one this staged suite
+#                                     carries, kit_skill_files). Unset or
+#                                     empty: none
 #   RS_HARNESS_AGENT_MODEL            the Agent's recorded Claude model (empty:
 #                                     none recorded; UNSET: the caller cannot
 #                                     say, so without a Doer model the subagents'
@@ -609,6 +611,17 @@ skill_files() {
     [ ! -f "$1" ] || sed -n "s/^$2 //p" "$1"
 }
 
+# kit_skill_files ID — the files this suite has for the skill ID: those
+# skills/LIST gives it (RS's own), or SKILL.md for one of the user's, whose text
+# is skills/<id>/SKILL.md and which has no line there, so that the host can add
+# one to a suite already in a project; nothing when it has neither. The host
+# looks for this function's name before it does (rscore.KIT_TAKES_USER_SKILLS).
+kit_skill_files() {
+    KS_FILES=$(skill_files "$SRC/skills/LIST" "$1")
+    [ -n "$KS_FILES" ] || [ ! -r "$SRC/skills/$1/SKILL.md" ] || KS_FILES=SKILL.md
+    [ -z "$KS_FILES" ] || printf '%s\n' "$KS_FILES"
+}
+
 # skill_fault KIND ID [FOLDER] — one collection skill's fault, for the host
 # (parsed by rscore._harness_skill_faults): `foreign`, FOLDER (or the paper
 # check's role file) has the skill's name and RS did not write it; `left`, the skill was taken away and FOLDER holds files
@@ -628,7 +641,7 @@ for s in ${RS_HARNESS_SKILLS:-}; do
         continue
     fi
     SKILLS_ON="$SKILLS_ON $s"
-    if [ -z "$(skill_files "$SRC/skills/LIST" "$s")" ]; then
+    if [ -z "$(kit_skill_files "$s")" ]; then
         warn "this project's copy of RS does not hold the skill $s, so it was not installed"
         skill_fault missing "$s"
     fi
@@ -721,7 +734,7 @@ skill_collection() {
             continue
         fi
         old=$(skill_files "$2" "$id")
-        files=$(skill_files "$SRC/skills/LIST" "$id")
+        files=$(kit_skill_files "$id")
         if [ -n "$files" ]; then
             CO_PUT="$CO_PUT $id"
             for f in $old; do
@@ -744,7 +757,7 @@ skill_collection() {
             skill_paper_check "$1/$id"
             continue
         fi
-        for f in $(skill_files "$SRC/skills/LIST" "$id"); do
+        for f in $(kit_skill_files "$id"); do
             put "$1/$id/$f" < "$SRC/skills/$id/$f" || FAILED=1
         done
     done

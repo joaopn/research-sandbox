@@ -1097,19 +1097,19 @@ def cmd_style_list(_args: argparse.Namespace) -> None:
         print(f"  {row['name']}  ({origin})  {row['description']}")
 
 
+def _text_arg(path: str, what: str) -> str:
+    """The text in the file `path` (`-` = standard input); `what` names it."""
+    try:
+        return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        die(f"cannot read {what} from {path}: {getattr(e, 'strerror', None) or e}")
+
+
 def cmd_style_set(args: argparse.Namespace) -> None:
     """Add or replace one of your own writing styles; its text is read from
     --file (`-` = standard input)."""
-    try:
-        if args.file == "-":
-            text = sys.stdin.read()
-        else:
-            text = Path(args.file).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
-        die(f"cannot read the style's text from {args.file}: "
-            f"{getattr(e, 'strerror', None) or e}")
-    req = _build(rscore.StyleSetRequest, name=args.name,
-                 description=args.description, text=text)
+    req = _build(rscore.StyleSetRequest, name=args.name, description=args.description,
+                 text=_text_arg(args.file, "the style's text"))
     _call(rscore.style_set, req)
     print(f"saved writing style {req.name!r}; projects and boxes set to it use it "
           "from their next start")
@@ -1125,12 +1125,14 @@ def cmd_style_remove(args: argparse.Namespace) -> None:
 
 def cmd_skill_list(_args: argparse.Namespace) -> None:
     payload = _call(rscore.skill_list, _build(rscore.SkillListRequest))
+    if payload["error"]:
+        print(f"warning: {payload['error']}", file=sys.stderr)
     for g in payload["groups"]:
         rows = [s for s in payload["skills"] if s["group"] == g["id"]]
         if rows:
             print(g["label"])
         for s in rows:
-            print(f"  {s['id']}  {s['description']}")
+            print(f"  {s['id']}  {'' if s['shipped'] else '(yours)  '}{s['description']}")
             if s["needs"]:
                 print(f"    needs: {s['needs']['label']}")
             print(f"    new projects: {', '.join(s['default_types']) or '(none)'}")
@@ -1159,6 +1161,24 @@ def cmd_skill_default(args: argparse.Namespace) -> None:
     _call(rscore.skill_default, req)
     print(f"saved: {req.name!r} is on in new projects of type "
           f"{', '.join(req.types) or '(none)'}; existing projects keep their skills")
+
+
+def cmd_skill_add(args: argparse.Namespace) -> None:
+    """Add or replace one of your own skills; its instructions are read from
+    --file (`-` = standard input)."""
+    req = _build(rscore.SkillSaveRequest, name=args.name, group=args.group,
+                 description=args.description, user_only=args.user_only,
+                 text=_text_arg(args.file, "the skill's instructions"))
+    _call(rscore.skill_save, req)
+    print(f"saved skill {req.name!r}; `research skill set` switches it on in a project, and "
+          "a project that has it on uses it as saved now from its next start or its next "
+          "change of skills")
+
+
+def cmd_skill_remove(args: argparse.Namespace) -> None:
+    req = _build(rscore.SkillNameRequest, name=args.name)
+    _call(rscore.skill_remove, req)
+    print(f"removed skill {req.name!r}")
 
 
 def cmd_project_destroy(args: argparse.Namespace) -> None:
@@ -4061,7 +4081,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     ski = sub.add_parser(
         "skill",
-        help="the skills RS ships that a project can have switched on")
+        help="the skills a project can have switched on: RS's and your own (the "
+             "webui's Host → Skills)")
     ski_sub = ski.add_subparsers(dest="skill_action", required=True)
     ski_sub.add_parser("list", help="list the skills, the project types that start with "
                                     "each and the projects that have it on, then the "
@@ -4077,6 +4098,23 @@ def build_parser() -> argparse.ArgumentParser:
     skd.add_argument("types", nargs="*", metavar="TYPE",
                      help="project types (`workflow list`); no type: off in every new project")
     skd.set_defaults(func=cmd_skill_default)
+    ska = ski_sub.add_parser("add", help="add one of your own skills, or replace it")
+    ska.add_argument("name", help="lowercase words joined by single hyphens")
+    ska.add_argument("--group", required=True,
+                     help="the group of the collection it is listed in")
+    ska.add_argument("--description", required=True,
+                     help="one line saying what the skill does and when to use it")
+    ska.add_argument("--user-only", action="store_true",
+                     help="only you start the skill, by typing its command; without this "
+                          "the agent may start it by itself too")
+    ska.add_argument("--file", required=True, metavar="PATH",
+                     help="the file holding the instructions, without a front matter "
+                          "(- reads standard input)")
+    ska.set_defaults(func=cmd_skill_add)
+    skr = ski_sub.add_parser("remove", help="remove one of your own skills (refused while a "
+                                            "project has it on)")
+    skr.add_argument("name")
+    skr.set_defaults(func=cmd_skill_remove)
 
     wu = sub.add_parser("webui", help="manage the optional browser UI container")
     wu_sub = wu.add_subparsers(dest="webui_action", required=True)

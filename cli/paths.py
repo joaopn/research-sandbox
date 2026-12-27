@@ -100,6 +100,10 @@ def styles_dir() -> Path:
     return node_dir() / "styles"
 
 
+def skills_dir() -> Path:
+    return node_dir() / "skills"
+
+
 def versions_local_file() -> Path:
     """The local version pins, over the tracked versions.env of the checkout."""
     return node_dir() / "versions.local.env"

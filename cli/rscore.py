@@ -2522,10 +2522,11 @@ def harness_style_ids() -> tuple[str, ...]:
     return tuple(s["id"] for s in harness_styles())
 
 
-# The skill collection: the skills RS ships that a project may have switched on.
-# Its own catalog (container/harness/skills.json, read lazily like the others);
-# each skill's files are under skills/<id>/, and the installer lays them into
-# each agent's skills folder under the skill's id. A skill the catalog marks
+# The skill collection: the skills a project may have switched on, RS's own and
+# then the user's (paths.skills_dir). The installer lays a skill's files into
+# each agent's skills folder under the skill's id. RS's have their own catalog
+# (container/harness/skills.json, read lazily like the others), each one's
+# files under skills/<id>/. A skill the catalog marks
 # `own_writer` has its files under skill-<id>/ instead, and the installer writes
 # it by a function of its own, which it is told of in a variable of its own.
 #
@@ -2549,6 +2550,14 @@ HARNESS_SKILL_TAKEN_PREFIXES = {
 # One segment of a skill file's path. The installer splits a skill's file list
 # on spaces, so no segment holds one.
 HARNESS_SKILL_FILE_SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
+# The user's own skills (paths.skills_dir), one for the whole installation: one
+# file <name>.json per skill, holding what its form asks for. RS writes the
+# skill's one file, SKILL.md, from them (_user_skill_bytes). Read like the
+# user's own writing styles, dot-named files included.
+USER_SKILL_KEYS = frozenset({"group", "description", "user_only", "text"})
+# Where the browser offers the user's own skills; named by every refusal whose
+# remedy is there.
+_USER_SKILLS_PLACE = "Host → Skills"
 
 
 def _skill_front_matter(text: str) -> dict[str, str]:
@@ -2570,11 +2579,36 @@ def _skill_front_matter(text: str) -> dict[str, str]:
     return out
 
 
-def harness_skills() -> tuple[list[dict], list[dict]]:
-    """The skill collection from container/harness/skills.json, checked:
+def _skill_catalog_error(why: str) -> ValidationError:
+    return ValidationError(f"RS's skill catalog is broken: {why}")
+
+
+class _UserSkillError(ValidationError):
+    """What is wrong in the folder of the user's own skills. `name`: the skill
+    it is about, when skill_remove takes that name; None for anything else."""
+
+    def __init__(self, why: str, name: "str | None" = None):
+        super().__init__(why)
+        self.name = name
+
+
+def _taken_skill_id(sid: str) -> str:
+    """Whose the name `sid` is when no skill of the collection can have it
+    (HARNESS_SKILL_TAKEN_IDS and _PREFIXES), else ""."""
+    if sid in HARNESS_SKILL_TAKEN_IDS:
+        return f"is taken by {HARNESS_SKILL_TAKEN_IDS[sid]}"
+    for prefix, owner in HARNESS_SKILL_TAKEN_PREFIXES.items():
+        if sid.startswith(prefix):
+            return f"starts with {prefix!r}, which is kept for {owner}"
+    return ""
+
+
+def _shipped_skills() -> tuple[list[dict], list[dict]]:
+    """RS's own skills from container/harness/skills.json, checked:
     (groups, skills), each in display order. A group is {id, label}; a skill is
     {id, group, dir, files, own_writer, needs, default_types, description,
-    user_only}: its folder in the suite and its files' paths under it, whether
+    user_only, shipped: True}: its folder in the suite and its files' paths
+    under it, whether
     the installer writes it itself, the MCP server a project's own agents must
     be connected to for it ({id, label}: the server's name and what a user reads;
     None: nothing), the project types it is on for by default (each one of
@@ -2582,8 +2616,7 @@ def harness_skills() -> tuple[list[dict], list[dict]]:
     the description and whether only the user can start it
     (`disable-model-invocation: true`). Raises ValidationError naming the entry
     and what is wrong (never a host path)."""
-    def bad(why: str) -> ValidationError:
-        return ValidationError(f"RS's skill catalog is broken: {why}")
+    bad = _skill_catalog_error
     try:
         raw = (HARNESS_SRC / "skills.json").read_bytes()
     except OSError as e:
@@ -2616,12 +2649,8 @@ def harness_skills() -> tuple[list[dict], list[dict]]:
             raise bad(f"skill id {sid!r} is not lowercase letters, digits and single "
                       f"hyphens, none at either end, at most {HARNESS_SKILL_ID_MAX} "
                       f"characters")
-        if sid in HARNESS_SKILL_TAKEN_IDS:
-            raise bad(f"skill id {sid!r} is taken by {HARNESS_SKILL_TAKEN_IDS[sid]}")
-        for prefix, owner in HARNESS_SKILL_TAKEN_PREFIXES.items():
-            if sid.startswith(prefix):
-                raise bad(f"skill id {sid!r} starts with {prefix!r}, which is kept for "
-                          f"{owner}")
+        if _taken_skill_id(sid):
+            raise bad(f"skill id {sid!r} {_taken_skill_id(sid)}")
         if sid in seen:
             raise bad(f"skill {sid!r} is listed twice")
         seen.add(sid)
@@ -2678,8 +2707,121 @@ def harness_skills() -> tuple[list[dict], list[dict]]:
         out.append({"id": sid, "group": s["group"], "dir": folder, "files": list(files),
                     "own_writer": own_writer, "needs": needs and dict(needs),
                     "default_types": list(types), "description": front["description"],
-                    "user_only": front.get("disable-model-invocation") == "true"})
+                    "user_only": front.get("disable-model-invocation") == "true",
+                    "shipped": True})
     return [{"id": g["id"], "label": g["label"]} for g in groups], out
+
+
+def _skill_fields(data: dict, groups: "Sequence[dict]") -> dict:
+    """What the form of one of the user's skills holds, from `data`, checked:
+    {group (the id of one of `groups`), description (one line; stripped),
+    user_only (whether only the user starts it), text (the instructions; as
+    given)}. Raises ValidationError naming the field."""
+    ids = [g["id"] for g in groups]
+    if data.get("group") not in ids:
+        raise ValidationError(f"a skill's group is one of {', '.join(ids)}")
+    if not isinstance(data.get("user_only"), bool):
+        raise ValidationError("whether only the user can start a skill must be true or false")
+    for key, what in (("description", "a description"), ("text", "instructions")):
+        value = data.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValidationError(f"a skill needs {what}")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValidationError(f"a skill's {what.split()[-1]} cannot hold characters "
+                                  "that are not text") from None
+    if "\n" in data["description"] or "\r" in data["description"]:
+        raise ValidationError("a skill's description must be a single line of text")
+    if data["text"].strip().splitlines()[0].rstrip() == "---":
+        raise ValidationError(
+            "a skill's instructions cannot begin with a front matter (a line ---): RS "
+            "writes that part itself, from the name, the description and the rest of what "
+            "you give. Leave it out and begin with the instructions")
+    return {"group": data["group"], "description": data["description"].strip(),
+            "user_only": data["user_only"], "text": data["text"]}
+
+
+def _user_skills(groups: "Sequence[dict]", shipped: "set[str]") -> list[dict]:
+    """The user's own skills (paths.skills_dir), sorted by name: each as
+    _shipped_skills has them, with shipped: False and its `text` (the
+    instructions). It needs nothing and RS starts no project type with it. No
+    folder = none. Every other entry of the folder but a dot-named one must be
+    a readable <name>.json of the stored shape whose name is not RS's: anything
+    else raises _UserSkillError naming the skill (never a host path)."""
+    try:
+        names = sorted(os.listdir(paths.skills_dir()))
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise _UserSkillError(f"the folder of your own skills cannot be read "
+                              f"({e.strerror or type(e).__name__})") from None
+    out: list[dict] = []
+    for fn in names:
+        if fn.startswith("."):
+            continue
+        sid = fn[:-len(".json")] if fn.endswith(".json") else ""
+        if len(sid) > HARNESS_SKILL_ID_MAX or not HARNESS_SKILL_ID_RE.fullmatch(sid):
+            raise _UserSkillError(
+                f"the folder of your own skills holds {fn!r}, which is not a skill (a "
+                f"skill is stored as <name>.json)")
+        why = "is one of the skills RS ships" if sid in shipped else _taken_skill_id(sid)
+        if why:
+            raise _UserSkillError(
+                f"your skill {sid!r} has a name that is RS's (it {why}); remove yours under "
+                f"{_USER_SKILLS_PLACE}, and add it again under another name", sid)
+
+        def bad(why: str) -> ValidationError:
+            return _UserSkillError(f"your skill {sid!r} {why}; save it again or remove "
+                                   f"it under {_USER_SKILLS_PLACE}", sid)
+        try:
+            data = json.loads((paths.skills_dir() / fn).read_bytes())
+        except OSError as e:
+            raise bad(f"cannot be read ({e.strerror or type(e).__name__})") from None
+        except (ValueError, RecursionError):
+            raise bad("is not valid JSON") from None
+        if not isinstance(data, dict) or set(data) != USER_SKILL_KEYS:
+            raise bad("does not hold exactly a group, a description, whether only you start "
+                      "it, and its instructions")
+        try:
+            fields = _skill_fields(data, groups)
+        except ValidationError as e:
+            raise bad(f"is not usable ({e})") from None
+        if fields != data:
+            raise bad("has a description that is not in its stored form")
+        out.append({"id": sid, "dir": f"skills/{sid}", "files": ["SKILL.md"],
+                    "own_writer": False, "needs": None, "default_types": [],
+                    "shipped": False, **fields})
+    return out
+
+
+def _front_matter_value(text: str) -> str:
+    """One line of text as a double-quoted YAML value on one line: JSON's
+    escapes are YAML's too, and what YAML does not take as it is gets one as
+    well. So does a third hyphen in a row: Claude Code ends a front matter at
+    the first `---`, even inside a value."""
+    return re.sub("(?<=--)-|[\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]",
+                  lambda m: f"\\u{ord(m[0]):04x}", json.dumps(text, ensure_ascii=False))
+
+
+def _user_skill_bytes(skill: dict) -> bytes:
+    """The SKILL.md of one of the user's own skills (_user_skills'). The name
+    is quoted too: a skill can be called `true` or `12`."""
+    text = skill["text"]
+    return "\n".join([
+        "---", f"name: {_front_matter_value(skill['id'])}",
+        f"description: {_front_matter_value(skill['description'])}",
+        *(["disable-model-invocation: true"] if skill["user_only"] else []),
+        "---", "", text if text.endswith("\n") else text + "\n"]).encode("utf-8")
+
+
+def harness_skills() -> tuple[list[dict], list[dict]]:
+    """The skill collection, (groups, skills): RS's own (_shipped_skills), then
+    the user's sorted by name (_user_skills), told apart by `shipped`. Raises
+    ValidationError naming what is wrong (never a host path) — a broken skill of
+    the user's included."""
+    groups, shipped = _shipped_skills()
+    return groups, [*shipped, *_user_skills(groups, {s["id"] for s in shipped})]
 
 
 # --- the user's own writing styles (Host → Writing styles) --------------------
@@ -2903,6 +3045,20 @@ def _saved_skill_defaults() -> dict[str, list[str]]:
     return data
 
 
+def _write_skill_defaults(name: str, data: dict[str, list[str]]) -> None:
+    """Save `data` as the operator's default project types
+    (_saved_skill_defaults); `name`: the skill whose types changed."""
+    target = paths.skill_defaults_file()
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError as e:
+        raise ValidationError(f"cannot save the default project types of the skill "
+                              f"{name!r} on the host ({e.strerror or 'write failed'})") from None
+
+
 def _skill_default_types(skill: dict, saved: dict[str, list[str]]) -> list[str]:
     """The project types `skill` is on for in a new project: the operator's
     choice where there is one, else RS's."""
@@ -3039,6 +3195,43 @@ class SkillDefaultRequest:
         return cls(name=name, types=tuple(dict.fromkeys(types)))
 
 
+def _skill_name(value: Any) -> str:
+    if (not isinstance(value, str) or len(value) > HARNESS_SKILL_ID_MAX
+            or not HARNESS_SKILL_ID_RE.fullmatch(value)):
+        raise ValidationError(
+            f"a skill's name is lowercase letters and digits, in words joined by single "
+            f"hyphens (as in lab-notes), at most {HARNESS_SKILL_ID_MAX} characters")
+    return value
+
+
+@dataclass(frozen=True)
+class SkillNameRequest:
+    name: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SkillNameRequest":
+        return cls(name=_skill_name(kw.get("name")))
+
+
+@dataclass(frozen=True)
+class SkillSaveRequest:
+    """Add one of the user's own skills, or replace it whole."""
+    name: str
+    group: str
+    description: str
+    user_only: bool
+    text: str
+
+    @classmethod
+    def from_kwargs(cls, **kw: Any) -> "SkillSaveRequest":
+        return cls(name=_skill_name(kw.get("name")),
+                   **_skill_fields(kw, _shipped_skills()[0]))
+
+
+def _shipped_skill_ids() -> set[str]:
+    return {s["id"] for s in _shipped_skills()[1]}
+
+
 # The skills RS itself installs by a project's type, as install.sh writes them:
 # (command, where its description is, when it is installed, whether that holds
 # for a project's record). The description is that of a SKILL.md of the suite,
@@ -3060,11 +3253,12 @@ _INSTALLED_SKILLS = (
 )
 
 
-def _installed_skills(marker: "dict | None") -> list[dict]:
+def _installed_skills(marker: "dict | None", skills: "Sequence[dict]") -> list[dict]:
     """_INSTALLED_SKILLS as {command, description, when}; for a project's
-    record (`marker`) also `applies`: that project's agents have it."""
+    record (`marker`) also `applies`: that project's agents have it. `skills`:
+    the collection, as skill_list has read it."""
     try:
-        files = harness_suite_files()
+        files = harness_suite_files(skills)
     except OSError as e:
         raise ValidationError("RS's working-mode files cannot be read "
                               f"({e.strerror or type(e).__name__})") from None
@@ -3117,13 +3311,20 @@ def _skills_record(project: str, workspace_path: "Path") -> dict:
 
 def skill_list(req: SkillListRequest) -> dict:
     """The skill collection: {"groups", "skills": [{id, group, description,
-    user_only, text (its SKILL.md), needs ({id, label} of the MCP server the
+    user_only, shipped (RS's own, or the user's), text (its SKILL.md),
+    instructions (a skill of the user's only: that text without the front
+    matter, as its form has it), needs ({id, label} of the MCP server the
     project's agents must be connected to, or None), default_types,
     rs_default_types (RS's own),
     projects (those that have it on)}], "types" (the project types that hold
     skills), "installed" (_installed_skills), "holders" ({project: the skills
     it has on}, every project that can have skills), "holders_waiting" ({project:
-    those of them that wait for what they need}, the same projects)}. With a
+    those of them that wait for what they need}, the same projects), "error"
+    (None, or the text naming what is wrong with a skill of the user's: RS's own
+    are then listed without the user's, so the page can still offer to save that
+    skill again or remove it; a broken catalog of RS's raises), "error_name" (the
+    name of the user's skill the error is about, when skill_remove takes it, or
+    None)}. With a
     project also "holds"
     (whether its type holds skills), "holds_why" (why not, else empty), "on"
     (the skills its record has on), "waiting" (those of them that wait) and
@@ -3134,7 +3335,12 @@ def skill_list(req: SkillListRequest) -> dict:
         if not _has_workspace_dir(project_root_for(req.project, cfg)):
             raise ValidationError(f"no project named {req.project!r}")
         marker = _skills_record(req.project, workspace_path_for(req.project, cfg))
-    groups, skills = harness_skills()
+    groups, skills = _shipped_skills()
+    error = error_name = None
+    try:
+        skills += _user_skills(groups, {s["id"] for s in skills})
+    except _UserSkillError as e:
+        error, error_name = str(e), e.name
     saved, holders, types = _saved_skill_defaults(), _skill_holders(), skill_types()
 
     def waiting(project: str, on: list[str]) -> list[str]:
@@ -3142,9 +3348,11 @@ def skill_list(req: SkillListRequest) -> dict:
     out: dict = {
         "groups": groups,
         "skills": [{"id": s["id"], "group": s["group"], "description": s["description"],
-                    "user_only": s["user_only"], "needs": s["needs"],
-                    "text": (HARNESS_SRC / s["dir"] / "SKILL.md").read_bytes()
-                    .decode("utf-8"),
+                    "user_only": s["user_only"], "shipped": s["shipped"],
+                    "needs": s["needs"],
+                    "text": ((HARNESS_SRC / s["dir"] / "SKILL.md").read_bytes()
+                             if s["shipped"] else _user_skill_bytes(s)).decode("utf-8"),
+                    **({} if s["shipped"] else {"instructions": s["text"]}),
                     "default_types": [t for t in types if t in _skill_default_types(s, saved)],
                     "rs_default_types": s["default_types"],
                     "projects": [p for p, on in holders.items() if s["id"] in on]}
@@ -3152,7 +3360,9 @@ def skill_list(req: SkillListRequest) -> dict:
         "types": types,
         "holders": holders,
         "holders_waiting": {p: waiting(p, on) for p, on in holders.items()},
-        "installed": _installed_skills(marker)}
+        "installed": _installed_skills(marker, skills),
+        "error": error,
+        "error_name": error_name}
     if marker is not None:
         holds = marker.get("substrate") != Substrate.DOCKER.value
         on = _recorded_skills(marker)
@@ -3165,16 +3375,74 @@ def skill_list(req: SkillListRequest) -> dict:
 def skill_default(req: SkillDefaultRequest) -> dict:
     """Save the project types whose new projects start with one skill on, in
     place of RS's own. Returns skill_list()."""
-    data = {**_saved_skill_defaults(), req.name: list(req.types)}
-    target = paths.skill_defaults_file()
-    tmp = target.with_name(target.name + ".tmp")
+    _write_skill_defaults(req.name, {**_saved_skill_defaults(), req.name: list(req.types)})
+    return skill_list(SkillListRequest())
+
+
+# The user's own skills (Host → Skills): file work only, like the writing
+# styles. An edit reaches a project that has the skill on at its next start
+# (_apply_saved_kit) or its next change of skills (skill_set), never a running
+# one by itself.
+
+def skill_save(req: SkillSaveRequest) -> dict:
+    """Save one of the user's own skills (add, or replace whole) as
+    <name>.json: written to a fresh temporary name in the folder, then renamed
+    into place. A name RS ships or keeps is refused. Returns skill_list()."""
+    why = ("is one of the skills RS ships" if req.name in _shipped_skill_ids()
+           else _taken_skill_id(req.name))
+    if why:
+        raise ValidationError(f"the name {req.name!r} is RS's (it {why}): give your skill "
+                              f"another name")
+    tmp = None
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp, target)
+        paths.skills_dir().mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=paths.skills_dir(), prefix=f".{req.name}.",
+                                   suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps({k: getattr(req, k) for k in USER_SKILL_KEYS},
+                               indent=2, sort_keys=True) + "\n")
+        os.replace(tmp, paths.skills_dir() / f"{req.name}.json")
     except OSError as e:
-        raise ValidationError(f"cannot save the default project types of the skill "
-                              f"{req.name!r} on the host ({e.strerror or 'write failed'})") from None
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise ValidationError(f"cannot save the skill {req.name!r} on the host "
+                              f"({e.strerror or 'write failed'})") from None
+    return skill_list(SkillListRequest())
+
+
+def skill_remove(req: SkillNameRequest) -> dict:
+    """Remove one of the user's own skills (its one file, by name) and its saved
+    default project types. Refused for a skill RS ships, for a name not among
+    the user's, and while a project has it on. A file of the user's under a name
+    that has become RS's is removed whoever has that name on: no project can
+    have the user's (_user_skills), and nothing can be switched while it is
+    there. Returns skill_list()."""
+    shipped = req.name in _shipped_skill_ids()
+    target = paths.skills_dir() / f"{req.name}.json"
+    missing = ValidationError(f"there is no skill named {req.name!r} among your own")
+    if not os.path.lexists(target):
+        raise (ValidationError(f"{req.name!r} is one of RS's own skills, which cannot be "
+                               f"removed") if shipped else missing)
+    users = [] if shipped or _taken_skill_id(req.name) else [
+        f"project {p}" for p, on in _skill_holders().items() if req.name in on]
+    if users:
+        who = users[0] if len(users) == 1 else f"{', '.join(users[:-1])} and {users[-1]}"
+        raise ValidationError(f"the skill {req.name!r} is on in {who}: switch it off there "
+                              f"first")
+    # The types first: should the file then stay, the removal can be repeated.
+    saved = _saved_skill_defaults()
+    if saved.pop(req.name, None) is not None:
+        _write_skill_defaults(req.name, saved)
+    try:
+        os.unlink(target)
+    except FileNotFoundError:
+        raise missing from None
+    except OSError as e:
+        raise ValidationError(f"cannot remove the skill {req.name!r} on the host "
+                              f"({e.strerror or 'remove failed'})") from None
     return skill_list(SkillListRequest())
 
 
@@ -14062,11 +14330,16 @@ def _user_style_files() -> dict[str, bytes]:
     return {s["id"]: _user_style_bytes(s) for s in _user_styles(_shipped_style_ids())}
 
 
-def _style_digest(data: bytes) -> str:
+def _user_skill_files(skills: "Sequence[dict]") -> dict[str, bytes]:
+    """{id: _user_skill_bytes} of the user's own skills among `skills`."""
+    return {s["id"]: _user_skill_bytes(s) for s in skills if not s["shipped"]}
+
+
+def _text_digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def harness_suite_files() -> dict[str, bytes]:
+def harness_suite_files(collection: "Sequence[dict] | None" = None) -> dict[str, bytes]:
     """Every file of the staged suite, by its path in the suite: the tracked
     HARNESS_FILES as they are, plus what the catalog generates — each mode's
     rule body modes/<id>.md (a "## <label>" heading, the subagents line, then
@@ -14079,9 +14352,12 @@ def harness_suite_files() -> dict[str, bytes]:
     from the writing styles, each non-default style's styles/<id>.md (a shipped
     one as tracked, one of the user's own from its text), styles/LIST and
     skill-style/SKILL.md (filled the same way); and from the skill collection,
-    every skill's files as tracked, skills/<id>/<file>, and skills/LIST (a line
-    a skill: its id, then its files), whichever skills a project has on, so
-    that switching one never changes the kit. Raises
+    every skill's files, skills/<id>/<file> (RS's as tracked, SKILL.md of one of
+    the user's from its form's fields), and skills/LIST (a line
+    a skill of RS's: its id, then its files; the installer's kit_skill_files
+    knows the user's by their file), whichever skills a project has on, so
+    that switching one never changes the kit; `collection`: its skills, for a
+    caller that has read them (harness_skills). Raises
     ValidationError for a broken catalog, OSError for a missing tracked file."""
     cat = harness_catalog()
     ids = [m["id"] for m in cat]
@@ -14184,17 +14460,20 @@ def harness_suite_files() -> dict[str, bytes]:
         raise ValidationError("RS's writing-style catalog is broken: the skill template "
                               "has a marker RS does not fill")
     files["skill-style/SKILL.md"] = skill.encode("utf-8")
-    # The skill collection: skills/LIST, and every skill's files as tracked
-    # (those of a skill with its own writer are among HARNESS_FILES).
-    _groups, collection = harness_skills()
+    # The skill collection: skills/LIST, and every skill's files (those of a
+    # skill with its own writer are among HARNESS_FILES).
+    if collection is None:
+        collection = harness_skills()[1]
     for s in collection:
         if s["own_writer"]:
             continue
         for f in s["files"]:
             rel = f"skills/{s['id']}/{f}"
-            files[rel] = (HARNESS_SRC / rel).read_bytes()
+            files[rel] = ((HARNESS_SRC / rel).read_bytes() if s["shipped"]
+                          else _user_skill_bytes(s))
     files["skills/LIST"] = "".join(
-        f"{' '.join([s['id'], *s['files']])}\n" for s in collection).encode("utf-8")
+        f"{' '.join([s['id'], *s['files']])}\n" for s in collection
+        if s["shipped"]).encode("utf-8")
     # The rs-mode skills of the researcher and lab types: every per-session
     # switch value's passages from the type's instructions, the switches of
     # the type's kind (its manifest's `tracking`).
@@ -14492,7 +14771,9 @@ def _stage_harness(container: str, local: "Sequence[str]",
     project half up."""
     try:
         files = harness_suite_files()
-        styles = {sid: _style_digest(d) for sid, d in _user_style_files().items()}
+        styles = {sid: _text_digest(d) for sid, d in _user_style_files().items()}
+        skills = {sid: _text_digest(d)
+                  for sid, d in _user_skill_files(harness_skills()[1]).items()}
     except OSError:
         return [_HARNESS_WARNING]
     except ValidationError as e:      # a broken catalog: say what is broken
@@ -14507,7 +14788,13 @@ def _stage_harness(container: str, local: "Sequence[str]",
         _record_applied(container, APPLIED_KIT, {"agents": [], "env": []})
     if _HARNESS_WARNING not in lines:
         _record_applied(container, APPLIED_STYLES, styles)
+        _record_applied(container, APPLIED_SKILLS, skills)
     return lines
+
+
+# What the installer of a kit that takes a skill of the user's from its file
+# alone, without a line in skills/LIST, has in its text (install.sh).
+KIT_TAKES_USER_SKILLS = "kit_skill_files"
 
 
 def _kit_installer_env(container: str, local: "Sequence[str]", workspace_path: "Path",
@@ -17389,10 +17676,12 @@ def _start_dind_plain(project: str, cfg: "Config", record: dict,  # type: ignore
 # only what differs. APPLIED_KIT: {"agents", "env"}, what the kit's installer
 # last ran with, and "owed" when a skill that is on could not be installed (so
 # that it never equals what a run is wanted with); APPLIED_STYLES: {the user's own style: its text's digest}, as
-# the kit holds them; APPLIED_SWITCHES: the Workflow switches the instructions
+# the kit holds them; APPLIED_SKILLS: the same of the user's own skills (their
+# SKILL.md); APPLIED_SWITCHES: the Workflow switches the instructions
 # were written with.
 APPLIED_DIR = "/var/lib/rs-applied"
-APPLIED_KIT, APPLIED_STYLES, APPLIED_SWITCHES = "kit", "styles", "switches"
+APPLIED_KIT, APPLIED_STYLES, APPLIED_SKILLS, APPLIED_SWITCHES = (
+    "kit", "styles", "skills", "switches")
 APPLIED_UNKNOWN = (
     "RS cannot tell which of the saved settings this project's agents already have, "
     "so none were applied; Update the project to apply them")
@@ -17414,7 +17703,7 @@ def _record_applied(container: str, name: str, value: object) -> None:
 def _read_applied(container: str) -> dict:
     """The APPLIED_DIR files of a RUNNING container, {name: object}, without
     the ones it does not have; {} when they cannot be read. Never raises."""
-    names = (APPLIED_KIT, APPLIED_STYLES, APPLIED_SWITCHES)
+    names = (APPLIED_KIT, APPLIED_STYLES, APPLIED_SKILLS, APPLIED_SWITCHES)
     script = "".join(f'printf "%s\\n" "$(head -c {AGENT_SETTINGS_MAX_BYTES} "$1/{n}" '
                      '2>/dev/null || echo null)"; ' for n in names)
     try:
@@ -17436,7 +17725,8 @@ def _apply_saved_settings(project: str, container: str, workspace_path: Path, *,
     the blocks on account links and auto mode, the Workflow switches (RS writes
     its current instructions for them, and only for them) and what the kit's
     installer writes (working mode, test policy, writing style, helper models, blocks).
-    Nothing waiting writes nothing. What cannot be applied is a warning, and
+    An edited text of the user's own (a writing style, a skill that is on) goes
+    with it. Nothing waiting writes nothing. What cannot be applied is a warning, and
     waits for the next Start. Returns (errors for the start's end, the agents
     added)."""
     found: "list[OldInstructions]" = []
@@ -17494,16 +17784,20 @@ def _apply_saved_settings(project: str, container: str, workspace_path: Path, *,
                 found += _write_project_instructions(project, container, workspace_path,
                                                      progress=progress)
     _apply_saved_kit(container, local, workspace_path, kit,
-                     applied.get(APPLIED_STYLES, {}), progress)
+                     applied.get(APPLIED_STYLES, {}), applied.get(APPLIED_SKILLS, {}),
+                     progress)
     return found, added
 
 
 def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Path,
-                     kit: dict, styles: dict, progress=None) -> None:
+                     kit: dict, styles: dict, skills: dict, progress=None) -> None:
     """Run the installer of the kit ALREADY in the project when what it would
     run with differs from its last run (`kit`), or the text of one of the
-    user's own writing styles from the kit's (`styles`): that text is the only
-    file written into the kit. A mode, a test policy or a style of RS's that
+    user's own writing styles or, of the user's own skills, of one that is on
+    from the kit's (`styles`, `skills`): those texts are the only
+    files written into the kit. A kit whose installer cannot take a skill of the
+    user's this way gets none written; the installer reports the skill as
+    missing, and what else was saved is applied. A mode, a test policy or a style of RS's that
     this kit lacks, or the skill collection when the record has skills on,
     leaves everything as it was, and says so."""
     marker = _read_marker_dict(workspace_path)
@@ -17511,6 +17805,8 @@ def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Pat
         env, unheld = _kit_installer_env(container, local, workspace_path)
         gone = _retired_skill_warnings(marker)
         own = _user_style_files()
+        own_skills = _user_skill_files(
+            _delivered_skills(marker, _harness_wired_servers(container)))
     except ValidationError as e:      # a broken style of the user's own, or skill catalog
         _report_warnings([str(e)], progress)
         return
@@ -17519,8 +17815,16 @@ def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Pat
         return
     chosen = _read_harness(workspace_path)
     texts = {sid: own[sid] for sid in sorted({*styles, chosen.get("style", "")} & set(own))
-             if styles.get(sid) != _style_digest(own[sid])}
-    if not texts and (not local or kit == {"agents": list(local), "env": env}):
+             if styles.get(sid) != _text_digest(own[sid])}
+    skill_texts = {sid: d for sid, d in own_skills.items()
+                   if skills.get(sid) != _text_digest(d)}
+    if skill_texts and run(
+            ["docker", "exec", "-u", "research", container, "grep", "-q",
+             KIT_TAKES_USER_SKILLS, HARNESS_INSTALLER], capture_output=True).returncode != 0:
+        skill_texts = {}
+    files = {**{f"styles/{sid}.md": d for sid, d in texts.items()},
+             **{f"skills/{sid}/SKILL.md": d for sid, d in skill_texts.items()}}
+    if not files and (not local or kit == {"agents": list(local), "env": env}):
         _report_warnings(gone, progress)
         return
     progress.step("agents", "applying the saved settings to the project's agents")
@@ -17540,16 +17844,19 @@ def _apply_saved_kit(container: str, local: "Sequence[str]", workspace_path: Pat
             "so the settings saved for its agents were not applied; Update the project to "
             "apply them" if lacks else _HARNESS_WARNING], progress)
         return
-    if texts and not _send_harness_files(
-            container, {f"styles/{sid}.md": data for sid, data in texts.items()}):
+    if files and not _send_harness_files(container, files):
         _report_warnings([_HARNESS_WARNING], progress)
         return
     lines = (_run_harness_installer(container, local, workspace_path, kit=(env, unheld))
              if local else [])
     _report_warnings(lines, progress)
-    if texts and _HARNESS_WARNING not in lines:
-        _record_applied(container, APPLIED_STYLES,
-                        {**styles, **{sid: _style_digest(d) for sid, d in texts.items()}})
+    if _HARNESS_WARNING in lines:
+        return
+    for name, had, sent in ((APPLIED_STYLES, styles, texts),
+                            (APPLIED_SKILLS, skills, skill_texts)):
+        if sent:
+            _record_applied(container, name,
+                            {**had, **{sid: _text_digest(d) for sid, d in sent.items()}})
 
 
 def _settle_switched_services(container: str, services: dict[str, bool]) -> None:

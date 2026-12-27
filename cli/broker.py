@@ -419,8 +419,9 @@ def _verb_style_remove(args: dict, _progress=None) -> dict:
 
 
 # --- the skill collection ---------------------------------------------------
-# All inline and token-gated. The list and the defaults are file work; a
-# project's skills reach a running project under ONE deadline, like mcp_wire.
+# All inline and token-gated. The list, the defaults and the user's own skills
+# (under paths.skills_dir only) are file work; a project's skills reach a
+# running project under ONE deadline, like mcp_wire.
 
 def _verb_skill_list(args: dict, _progress=None) -> dict:
     """The collection, its defaults and who has what on; with a project, that
@@ -444,6 +445,20 @@ def _verb_skill_default(args: dict, _progress=None) -> dict:
     safe = {k: v for k, v in args.items() if k in SKILL_DEFAULT_WEBUI_FIELDS}
     req = rscore.SkillDefaultRequest.from_kwargs(**safe)
     return rscore.skill_default(req)
+
+
+def _verb_skill_save(args: dict, _progress=None) -> dict:
+    """Add or replace one of the user's own skills."""
+    safe = {k: v for k, v in args.items() if k in SKILL_SAVE_WEBUI_FIELDS}
+    req = rscore.SkillSaveRequest.from_kwargs(**safe)
+    return rscore.skill_save(req)
+
+
+def _verb_skill_remove(args: dict, _progress=None) -> dict:
+    """Remove one of the user's own skills (refused while a project has it on)."""
+    safe = {k: v for k, v in args.items() if k in SKILL_NAME_WEBUI_FIELDS}
+    req = rscore.SkillNameRequest.from_kwargs(**safe)
+    return rscore.skill_remove(req)
 
 
 # --- the MCP gateway's server list (Services → MCP) -------------------------
@@ -2030,6 +2045,11 @@ STYLE_NAME_WEBUI_FIELDS = frozenset({"name"})
 SKILL_LIST_WEBUI_FIELDS = frozenset({"project"})
 SKILL_SET_WEBUI_FIELDS = frozenset({"project", "skills"})
 SKILL_DEFAULT_WEBUI_FIELDS = frozenset({"name", "types"})
+# The user's own skills: a name checked against the skill-name pattern (the only
+# value a file path is built from), a group of the catalog, a one-line
+# description, a yes or no, and the instructions, only ever stored as JSON values.
+SKILL_SAVE_WEBUI_FIELDS = frozenset({"name", "group", "description", "user_only", "text"})
+SKILL_NAME_WEBUI_FIELDS = frozenset({"name"})
 
 # The MCP gateway's server list (Services → MCP). An address and header
 # NAMES are operator text; header VALUES are secrets that go only into the 0600
@@ -2476,6 +2496,8 @@ VERBS = {
     "skill_list": _verb_skill_list,
     "skill_set": _verb_skill_set,
     "skill_default": _verb_skill_default,
+    "skill_save": _verb_skill_save,
+    "skill_remove": _verb_skill_remove,
     "mcp_server_list": _verb_mcp_server_list,
     "aldine_off": _verb_aldine_off,
     "aldine_status": _verb_aldine_status,
