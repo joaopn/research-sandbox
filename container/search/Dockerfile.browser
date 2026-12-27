@@ -22,22 +22,25 @@ ARG NODE_VERSION=24.18.0
 ARG SEARCH_PLAYWRIGHT_MCP_VERSION=0.0.76
 
 # Node from the official nodejs.org tarball, fetched with the base's Python
-# (the slim base has no curl), as rs-mcp-runner does.
-RUN python3 - <<'PYEOF'
+# (the slim base has no curl), as rs-mcp-runner does; fetched, unpacked and
+# removed in one step, so no layer keeps the archive.
+RUN python3 - <<'PYEOF' \
+ && mkdir -p /opt/node \
+ && tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 --no-same-owner \
+ && rm /tmp/node.tar.gz
 import os, platform, urllib.request
 ver = os.environ["NODE_VERSION"]
 arch = {"x86_64": "x64", "aarch64": "arm64"}[platform.machine()]
 urllib.request.urlretrieve(f"https://nodejs.org/dist/v{ver}/node-v{ver}-linux-{arch}.tar.gz",
                            "/tmp/node.tar.gz")
 PYEOF
-RUN mkdir -p /opt/node \
- && tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 --no-same-owner \
- && rm /tmp/node.tar.gz
 ENV PATH=/opt/node/bin:$PATH
 
 # The tool server, and the Chromium its bundled Playwright drives (with the
 # system libraries Playwright lists for it), installed at build — nothing is
 # fetched when a search starts. dumb-init reaps the browser's processes.
+# --no-shell: RS starts the tool server with --browser=chromium, which runs full
+# Chrome also when headless, so Chromium's headless shell is not installed.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers
 RUN apt-get update \
  && apt-get install -y --no-install-recommends dumb-init \
@@ -45,7 +48,7 @@ RUN apt-get update \
         "@playwright/mcp@${SEARCH_PLAYWRIGHT_MCP_VERSION}" \
  && mkdir -p "$PLAYWRIGHT_BROWSERS_PATH" \
  && cd "$(npm root -g)/@playwright/mcp" \
- && PATH="$PWD/node_modules/.bin:$PATH" playwright install --with-deps chromium \
+ && PATH="$PWD/node_modules/.bin:$PATH" playwright install --with-deps --no-shell chromium \
  && chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" \
  && npm cache clean --force \
  && rm -rf /var/lib/apt/lists/*

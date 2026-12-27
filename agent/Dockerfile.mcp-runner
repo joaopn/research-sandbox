@@ -25,17 +25,18 @@ ARG UV_VERSION=0.13.10
 ARG SUPERGATEWAY_VERSION=4.3.0
 
 # Node from the official nodejs.org tarball (self-contained, relocatable),
-# fetched with the base's Python: the slim base has no curl.
-RUN python3 - <<'PYEOF'
+# fetched with the base's Python: the slim base has no curl. Fetched, unpacked
+# and removed in one step, so no layer keeps the archive.
+RUN python3 - <<'PYEOF' \
+ && mkdir -p /opt/node \
+ && tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 --no-same-owner \
+ && rm /tmp/node.tar.gz
 import os, platform, urllib.request
 ver = os.environ["NODE_VERSION"]          # the build arg, in the environment
 arch = {"x86_64": "x64", "aarch64": "arm64"}[platform.machine()]
 url = f"https://nodejs.org/dist/v{ver}/node-v{ver}-linux-{arch}.tar.gz"
 urllib.request.urlretrieve(url, "/tmp/node.tar.gz")
 PYEOF
-RUN mkdir -p /opt/node \
- && tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 --no-same-owner \
- && rm /tmp/node.tar.gz
 ENV PATH=/opt/node/bin:$PATH
 
 RUN pip install --no-cache-dir "uv==${UV_VERSION}"

@@ -50,6 +50,10 @@ A `researcher` or `companion` project needs its image to carry the memory comman
 
 A start of all projects at once (`python research.py project start --all`) leaves out those whose container is gone. [Projects](../architecture/Projects.md) says when such a start is refused.
 
+## Once: the update that makes four images smaller
+
+An MCP server that RS runs from a package is not started after this update; its row under Services → MCP says so. Press **Update** on that row once: it installs the package again.
+
 ## Once: the update that takes the stealth browser out of the images
 
 The search service's [stealth browser](../architecture/Search.md#the-browser-tiers) is no longer part of RS's images. It is a download of about 1.3 GB, made when you ask for it, and kept when the runner is restarted, updated or turned off.
