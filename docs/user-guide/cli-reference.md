@@ -224,9 +224,16 @@ skill list                         The skills, what each needs, the project type
                                    with those where it waits for what it needs; then the skills RS installs by a project's type
 skill set <project> [<id> ...]     Which skills the project has on: its whole list (no id: none)
 skill default <id> [<type> ...]    The project types whose new projects start with the skill on (no type: none)
+skill add <name> --group GROUP --description TEXT [--user-only] --file PATH
+                                   Add one of your own skills, or replace it; its instructions are read from PATH (- reads stdin)
+skill remove <name>                Remove one of your own skills (refused while a project has it on)
 ```
 
-`skill set` applies to a running project at once, for the sessions started from then on, and to a stopped one at its next start. It says which of the project's skills wait for what they need. The changed defaults are kept in `<data>/node/skill-defaults.json`; a skill without an entry there has RS's own. What the skills are: [The skill collection](../architecture/Projects.md#the-skill-collection).
+`skill set` applies to a running project at once, for the sessions started from then on, and to a stopped one at its next start. It says which of the project's skills wait for what they need. The changed defaults are kept in `<data>/node/skill-defaults.json`; a skill without an entry there has RS's own.
+
+Your own skills are kept in `<data>/node/skills/`, one `<name>.json` per skill, and `skill list` marks them `(yours)`. The group is `development`, `research` or `general`. RS writes the skill's front matter from the name, the description and `--user-only` (only you start it, by typing its command), so the file holds the instructions alone. A new skill is on in no project and for no project type. A changed one reaches a project that has it on at the project's next start, or at its next change of skills.
+
+What the skills are: [The skill collection](../architecture/Projects.md#the-skill-collection).
 
 ### `mcp` — the MCP servers of Services → MCP (the one list, behind the shared gateway)
 

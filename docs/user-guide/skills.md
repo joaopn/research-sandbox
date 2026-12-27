@@ -5,7 +5,7 @@ nav_order: 10
 ---
 # Skills
 
-A skill is a text that tells a project's agent how to do one kind of task. The agent reads it when the skill is used. RS keeps a collection of skills, and you choose which ones each project has.
+A skill is a text that tells a project's agent how to do one kind of task. The agent reads it when the skill is used. RS keeps a collection of skills, you can [add your own](#your-own-skills) to it, and you choose which ones each project has.
 
 You start a skill by typing its command in the agent's session. Claude Code and pi write it differently:
 
@@ -53,6 +53,28 @@ A running project's agent then has the skill in its next session, and a stopped 
 ## When a skill cannot be switched on
 
 If the agent's skill folder already has a folder with the skill's name, one that you or an agent made, RS leaves that folder alone. The switch goes back to off and the card shows an error that names the folder. Rename or remove the folder in the project, then switch the skill on again. In a project that is created or started with the skill on, the same thing is a warning.
+
+## Your own skills
+
+A skill you add joins the collection beside RS's own, for the whole installation. On Host → Skills it is a row in its group, marked **yours**, with the same project and project-type badges as RS's skills, and with **Edit** and **Remove**. In every project's ⚙ → Skills and in the New Project window it is a card like the others. A new skill is on in no project and for no project type.
+
+**Add Skill**, at the top of Host → Skills, opens a form:
+
+| Field | What it holds |
+|---|---|
+| Name | Lowercase words joined by hyphens, as in `lab-notes`, at most 64 characters. The name is the command: `/lab-notes` in Claude Code, `/skill:lab-notes` in pi |
+| Group | Development, Research or General: where the skill is listed |
+| Description | One line that says what the skill does and when to use it. The agent reads it to decide whether a request fits the skill |
+| Only when I type it | Ticked, only you can start the skill. Not ticked, the agent may also start it by itself |
+| Instructions | What the agent will follow. RS writes the skill's front matter from the other fields, so begin with the instructions; a text that begins with a front matter (a line `---`) is refused |
+
+Some names are refused: those of the skills RS ships, `harness`, `ok` and `ok-ingest`, and every name that begins with `rs-` or `earned-`. A save under the name of a skill of yours replaces that skill.
+
+**Edit** opens the same form with everything but the name. To rename a skill, add it under the new name and remove the old one. An edit reaches a project that has the skill on at the project's next start, or at its next change of skills. A running project keeps the text it has until then.
+
+**Remove** asks first. It is refused while a project has the skill on, and the refusal names the projects: switch the skill off there, then remove it.
+
+If the stored file of one of your skills is damaged, Host → Skills says so at the top and names the skill. Until that is put right, none of your skills is listed, no skill can be switched on or off in any project, and no project of a type that can have skills can be created. **Remove** beside the message removes the damaged skill, unless a project has it on. Saving it again with **Add Skill** under the same name replaces it, and works in both cases.
 
 ## Which projects cannot have skills
 
