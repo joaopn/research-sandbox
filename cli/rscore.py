@@ -31517,8 +31517,7 @@ def _search_stealth_fetch(progress) -> None:
         raise search.SearchError(
             "the stealth browser could not be downloaded ("
             + (said[0] if said else f"the download was stopped, exit {r.returncode}")
-            + "); searches run without it. Turn on, Update or Restart under Services → "
-              "Runner downloads it again")
+            + "); the runner works without it")
 
 
 def _search_inject_route() -> None:

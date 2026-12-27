@@ -50,10 +50,8 @@ def main() -> None:
     found = [json.loads(p.read_text()).get("sha256") for p in
              CACHE.glob(f"camoufox/browsers/official/{VERSION}-*/version.json")]
     if found != [SHA256]:
-        sys.exit(f"the browser {VERSION} was downloaded with the checksum "
-                 f"{', '.join(map(str, found)) or '(none)'}, and this version of RS names "
-                 f"{SHA256}: the release or its index changed, so the download is not used; "
-                 "a newer version of RS may name the new one")
+        sys.exit(f"the download's checksum is {', '.join(map(str, found)) or '(none)'}, "
+                 f"not the pinned {SHA256}")
     subprocess.run(["chmod", "-R", "a+rX", str(CACHE)], check=True)
     # Last: the folder says that the download is complete (service.py
     # FONTCONFIG_DIR — MIRROR). Each sidecar mounts one of its own over it.

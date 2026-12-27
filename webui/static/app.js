@@ -12217,7 +12217,7 @@ const STEALTH_PULL_TITLE = "Downloading the stealth browser";
 // The download's size as a text names it (`a` = the search_status result);
 // empty when the page was given none.
 function stealthSizeText(a) {
-    return a.stealth_browser_size ? ` (about ${a.stealth_browser_size})` : "";
+    return a.stealth_browser_size ? `, about ${a.stealth_browser_size}` : "";
 }
 
 // Whether Turn on, Update and Restart also download the stealth browser: its
@@ -12230,7 +12230,7 @@ function runnerDownloadsStealth(a) {
 // What their confirmations say of it.
 function runnerDownloadText(a) {
     return "This also downloads the stealth browser" + stealthSizeText(a)
-        + ", after the runner is up. Searches run without it until the download has finished.";
+        + ", which takes a while.";
 }
 
 // The runner's state from one status answer (`a` = the search_status result):
@@ -13064,8 +13064,7 @@ function searchSavedFields(cur) {
 function stealthDownloadedText(a) {
     if (a.stealth_browser_downloaded === true) return ". Downloaded.";
     if (a.stealth_browser_downloaded === false) {
-        return ". Not downloaded: saving with this switch on downloads it"
-            + stealthSizeText(a) + ".";
+        return ". Not downloaded" + stealthSizeText(a) + ".";
     }
     return "";
 }
@@ -13073,14 +13072,8 @@ function stealthDownloadedText(a) {
 // What saving with the Stealth browser switch on asks first while the browser
 // is not downloaded.
 function stealthPullConfirmText(a) {
-    return "The stealth browser is not downloaded. Saving downloads it now"
-        + stealthSizeText(a) + ", as a job that can be sent to the background. "
-        + "Searches run without the stealth browser until the download has finished. "
-        + "The download is kept when the runner is restarted, updated or turned off."
-        + (a.container === "running" || a.container === "stopped"
-            ? " If an earlier version or an unfinished download is there, it is replaced: "
-              + "the runner is then re-created, and running and waiting searches and "
-              + "reviews end." : "");
+    return "Saving downloads the stealth browser" + stealthSizeText(a)
+        + ", which takes a while.";
 }
 
 // Start the stealth browser's download after the save that switched it on
