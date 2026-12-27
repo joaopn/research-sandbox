@@ -1,0 +1,108 @@
+# Builds RS's images (rs-images.json) and uploads them to GitHub's container
+# registry as ghcr.io/<owner>/<image name>:<tag>. Runs when a tag starting with
+# "v" is pushed. A release tag (v1.2.3) also moves `latest`; any other tag does
+# not. A version that is already published is never replaced.
+name: images
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: "images"
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Name the registry, the tag and the images
+        run: |
+          set -euo pipefail
+          images="$(python3 research.py images list | awk '{print $1}' | paste -sd ' ')"
+          {
+            echo "REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+            echo "TAG=$GITHUB_REF_NAME"
+            echo "IMAGES=$images"
+          } >> "$GITHUB_ENV"
+      - name: Show the free disk
+        run: |
+          set -euo pipefail
+          df -h /
+      - name: Sign in to the registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      # A package that does not exist yet can answer 401 or 403. One the job may
+      # not read it cannot overwrite either, so those two answers let it go on.
+      - name: Refuse a version that is already published
+        run: |
+          set -euo pipefail
+          published=""
+          for image in $IMAGES; do
+            ref="$REGISTRY/$image:$TAG"
+            if answer="$(docker buildx imagetools inspect "$ref" 2>&1)"; then
+              echo "$image: already published"
+              published="$published $image"
+              continue
+            fi
+            first_line="${answer%%$'\n'*}"
+            if [[ "$first_line" == "ERROR: $ref: not found" ]]; then
+              echo "$image: not published yet"
+            elif [[ "$first_line" =~ :\ (401\ Unauthorized|403\ Forbidden)$ ]]; then
+              echo "$image: the registry refused to show it (${BASH_REMATCH[1]})"
+            else
+              echo "::error::Cannot tell whether $image:$TAG is published: $answer"
+              exit 1
+            fi
+          done
+          if [[ -n "$published" ]]; then
+            echo "::error::$TAG is already published:$published. Push a new tag."
+            exit 1
+          fi
+      - name: Build the images
+        run: |
+          set -euo pipefail
+          python3 research.py images build
+          df -h /
+      - name: Upload the images
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do
+            docker tag "$image:latest" "$REGISTRY/$image:$TAG"
+            docker push "$REGISTRY/$image:$TAG"
+          done
+      - name: Move latest
+        run: |
+          set -euo pipefail
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            for image in $IMAGES; do
+              docker tag "$image:latest" "$REGISTRY/$image:latest"
+              docker push "$REGISTRY/$image:latest"
+            done
+            latest="\`latest\` now points to $TAG."
+          else
+            latest="\`latest\` did not move."
+          fi
+          echo "$latest"
+          echo "LATEST=$latest" >> "$GITHUB_ENV"
+      - name: Write the summary
+        run: |
+          set -euo pipefail
+          {
+            echo "## Published $TAG"
+            echo
+            echo "$LATEST"
+            echo
+            for image in $IMAGES; do
+              echo "- \`$REGISTRY/$image:$TAG\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

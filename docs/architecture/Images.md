@@ -49,13 +49,30 @@ Each is tagged `latest`. The versions of the programs inside them come from `ver
 
 It uses the versions the repository ships. A version you changed on this installation with **Refresh** (Host → Software) is used by all the other steps in the table and not by this command. To build with your own versions, use `research start --rebuild`.
 
+## Publishing the set
+
+Pushing a version tag (a tag starting with `v`) to the RS repository on GitHub makes GitHub build all 17 images and upload them to its container registry. Each is named `ghcr.io/<owner>/<image name>:<tag>`.
+
+| Tag | Uploads | `latest` |
+|---|---|---|
+| A release, such as `v0.11.0` | All 17 under the tag | Moves to this version |
+| Any other, such as `v0.11.0-rc1` | All 17 under the tag | Stays where it is |
+
+A version that is already published is never replaced: the run stops before it builds. A run that was cut off can leave some images uploaded, and running it again is refused too. Push the next tag, or delete those versions in the packages' settings on GitHub and run it again.
+
+GitHub may keep a new package private. Make it public once, by hand, in the package's settings on GitHub.
+
 ## Design decisions
 
 **One file names the set.** RS's own builds and `research images build` read the same list, so an image has one Dockerfile and one build rule whichever step builds it. An image RS needs that the file does not list is an error, and so is a damaged file. The router and the web interface are built by Docker Compose, whose own file names their folders as well: moving either means changing both files.
 
-**One version for the whole set.** The images are made from one checkout and belong together; RS does not track a version for each. The images carry no version number today.
+**One version for the whole set.** The images are made from one checkout and belong together; RS does not track a version for each. An image built from a checkout carries no version number; a published one has the tag it was built from.
 
 **A checkout always builds its images.** RS never takes a ready-made copy of its own images from the internet, so what runs is what the checkout says, changes you made included. The cost is the first build, which takes about 15 to 20 minutes for all 17.
+
+**GitHub builds the published set, at a version tag.** The maintainer builds and uploads nothing from their own machine. RS stores no registry credential: the run signs in with the token GitHub gives it.
+
+**A published version is not replaced.** A tag names one build for everyone who pulled it. The cost is that a cut-off run needs a new tag, or a clean-up by hand.
 
 **amd64 only for now.** The images are built and tested on 64-bit Intel and AMD machines. Other processors are not supported yet.
 
