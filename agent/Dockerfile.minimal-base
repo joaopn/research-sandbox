@@ -30,6 +30,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 # fuse-overlayfs, uidmap, iptables) — those live in rs-substrate-base. Egress
 # routing needs no in-container `ip`: inject_route runs it from an alpine
 # sidecar sharing this container's netns (research.py).
+# Installing openssh-server makes SSH host keys; they are removed in the same
+# step, so no image holds a private key. Each container makes its own at its
+# first start (the entrypoints' `ssh-keygen -A`).
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl jq nano ca-certificates gnupg \
     byobu \
@@ -39,6 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     locales \
     btop \
     tini \
+    && rm -f /etc/ssh/ssh_host_* \
     && rm -rf /var/lib/apt/lists/*
 
 # Locale (many tools expect UTF-8).

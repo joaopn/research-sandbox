@@ -189,6 +189,9 @@ echo minimal > ~/.rs-role
 if [[ -n "${SSH_PASSWORD:-}" ]]; then
     echo "research:${SSH_PASSWORD}" | sudo chpasswd
 fi
+# The image holds no SSH host key: make the missing ones, so the container's
+# first start makes its own and a later start keeps them.
+sudo ssh-keygen -A
 sudo /usr/sbin/sshd
 
 # --- code-server editor (dist) — STAGE_EDITOR_DIST. The bake is gone (slice 2);
