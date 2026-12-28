@@ -141,7 +141,7 @@ webui  stop                        Remove it until RS next starts
 webui  status | import | cert-tailscale
 ```
 
-The browser UI and the broker come up with `research start`. The address and port are `WEBUI_BIND` and `WEBUI_PORT` in `.env`.
+The browser UI and the broker come up with `research start`. The address and port are `WEBUI_BIND` and `WEBUI_PORT` in `.env`. With `WEBUI=off` there, `start` leaves the browser UI out, and removes one that is running.
 
 `cert-tailscale` stages a Tailscale certificate for the browser UI and also turns on its automatic renewal: from then on `research start` asks Tailscale for a newer certificate and installs it. An install whose Tailscale certificate was staged before this release runs `cert-tailscale` once to turn renewal on.
 

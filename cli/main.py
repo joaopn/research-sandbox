@@ -158,7 +158,12 @@ def cmd_start(args: argparse.Namespace) -> None:
 def _start_fleet(rebuild: bool) -> None:
     """Bring the shared fleet up: ensure images and the agent/editor dists, start
     the router, re-wire it and the registry to every project network, spawn the
-    enabled shared MCPs, re-wire gitea, and bring the browser UI up last."""
+    enabled shared MCPs, re-wire gitea, and bring the browser UI up last, or
+    remove it when WEBUI is off."""
+    webui = read_env_value("WEBUI") or "on"
+    if webui not in ("on", "off"):
+        die(f"WEBUI must be on or off (got {webui!r}). Correct it in RS's settings "
+            "and start RS again.")
     rscore.check_compose_projects()
     rscore.check_engine_floor()
     if not rscore.start_builds(rebuild):
@@ -183,7 +188,14 @@ def _start_fleet(rebuild: bool) -> None:
         einfo = rscore.editor_pull()
         print(f"pulled code-server {einfo['code_server_version']}")
     print("starting router...")
-    rscore.warn_unusable_webui_settings()
+    if webui == "on":
+        rscore.warn_unusable_webui_settings()
+    else:
+        # As `research webui stop` does it, the Research viewer included.
+        rscore._stop_infra_container(rscore.RESEARCH_VIEWER_CONTAINER)
+        if rscore._container_present(WEBUI_CONTAINER):
+            print("removing the webui (WEBUI=off)...")
+            run_check(["docker", "rm", "-f", WEBUI_CONTAINER])
     # First: a shared container attached to a removed network cannot start.
     for c, net in rscore.detach_dead_networks():
         print(f"{c}: detached from {net}, a network that no longer exists")
@@ -277,7 +289,8 @@ def _start_fleet(rebuild: bool) -> None:
     rscore.resume_search_with_fleet(rebuild)
     # The browser UI and the Research viewer beside it. Last: it is the
     # operator's way in, so it opens onto a fleet that is up.
-    _start_webui(rebuild)
+    if webui == "on":
+        _start_webui(rebuild)
     print("up.")
     if not_renewed:
         die("\n".join(not_renewed))
@@ -2045,8 +2058,9 @@ def cmd_project_update_agent(args: argparse.Namespace) -> None:
 
 
 def cmd_broker_staged_certificate(_: argparse.Namespace) -> None:
-    """Hidden: the name whose Tailscale certificate the web UI uses, if it does."""
-    print(rscore.staged_tailscale_name() or "")
+    """Hidden: the name whose Tailscale certificate the web UI uses, if it does.
+    None while WEBUI is off: nothing serves the certificate, so none is renewed."""
+    print("" if read_env_value("WEBUI") == "off" else rscore.staged_tailscale_name() or "")
 
 
 def cmd_broker_stage_certificate(args: argparse.Namespace) -> None:
@@ -2269,7 +2283,8 @@ def cmd_webui(args: argparse.Namespace) -> None:
             return
         print("stopping webui...")
         run(["docker", "rm", "-f", WEBUI_CONTAINER], capture_output=True)
-        print("webui stopped; it comes back when RS next starts.")
+        print("webui stopped." if read_env_value("WEBUI") == "off"
+              else "webui stopped; it comes back when RS next starts.")
         return
 
     if action == "status":

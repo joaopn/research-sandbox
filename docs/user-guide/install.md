@@ -55,4 +55,4 @@ A DIND project requires a pulled agent dist; `start` guarantees Claude Code's. U
 python research.py broker passwd
 ```
 
-Open `https://localhost:7777`, accept the self-signed certificate, and set the same master password in the browser. To reach it from another machine, set `WEBUI_BIND` in `.env` to one address of this machine and run `start` again. See [The browser UI](browser-ui.md).
+Open `https://localhost:7777`, accept the self-signed certificate, and set the same master password in the browser. To reach it from another machine, set `WEBUI_BIND` in `.env` to one address of this machine and run `start` again. To use RS from the command line only, set `WEBUI=off` in `.env` and run `start` again. See [The browser UI](browser-ui.md).
