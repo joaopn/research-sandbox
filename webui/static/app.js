@@ -691,7 +691,7 @@ async function persistVault() {
 // guarantee), so row fields never persist. Writers mirror row -> map on
 // each user action; the broker mint sites rehydrate map -> row. Both
 // directions deep-copy so a map entry never aliases a live row's arrays.
-// Non-_jit bookmark rows (manual Import) are mirrored into the map too —
+// Non-_jit bookmark rows (Connect over SSH) are mirrored into the map too —
 // harmless and self-consistent: row and map stay in step, and the row wins
 // for bookmarks since Import never rehydrates. Not duplication to "fix" in
 // either direction.
@@ -1663,7 +1663,7 @@ async function attachIntoVault(name) {
     const existing = state.vault.projects.find((p) => p.name === info.name);
     if (existing) {
         // Only a transient (_jit) row takes the keyring's coordinates. A saved
-        // bookmark (manual Import) keeps the ones the operator entered: copying
+        // bookmark (Connect over SSH) keeps the ones the operator entered: copying
         // the keyring password onto it would let persistVault write it into the
         // encrypted vault, and would overwrite what the operator typed.
         if (existing._jit) {
@@ -2118,8 +2118,8 @@ function makeProjectRail() {
     railBuiltStopped = (state.stoppedProjects || []).slice();
     const stoppedFold = makeStoppedFold();
     if (stoppedFold) rail.appendChild(stoppedFold);
-    // (Import-an-existing-project moved into the New Project page as a box —
-    // openAddProjectModal is reached from there now, not a rail button.)
+    // (Connect over SSH is a card of the New Project box — openAddProjectModal
+    // is reached from there, not a rail button.)
     rail.appendChild(el("div", { class: "rail-spacer" }));
     // Host CPU/RAM bars, directly above the nav group's divider — painted from
     // the cached sample so a rail rebuild never blanks them. While Settings →
@@ -2252,7 +2252,7 @@ function makeBottomNav() {
     });
     return el("div", { class: "rail-nav-group" }, [
         mk("workflows-entry", "newProject", "New Project",
-           "New Project — pick a workflow, or import an existing project", openWorkflows),
+           "New Project — pick a workflow, or connect to an existing project", openWorkflows),
         ...services,
         mk("services-entry", "services", "Services",
            "Services — Gitea, repos, fetch, security review, MCP, Aldine, Accounts, Runner, Search, Research", () => openServices()),
@@ -19153,16 +19153,91 @@ async function readMcpServersToPick() {
     return { listed: true, servers, error: noGateway ? MCP_GATEWAY_NOT_STARTED : "" };
 }
 
-function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEnabled) {
+// The hero of the "From a Git repository" window: the address and the branch,
+// the Docker switch, and the repositories to pick from (`repos.suggested`).
+// `onTarget(m, picked)` hears which workflow Create will name, now and at every
+// change: the picked one, else the plain or the Docker sandbox.
+function repoHero(repos, repoI, refI, onTarget) {
+    let picked = null;
+    let docker = false;
+    const dockerSw = el("button", { type: "button", class: "skill-switch", role: "switch" });
+    const dockerRow = el("label", { class: "docker-row" }, [dockerSw, "With its own Docker"]);
+    const rows = repos.suggested.map((m) => {
+        const loaded = loadsSkills(m) ? el("div", { class: "loaded" },
+            ["Its skills are loaded for the project's agents."]) : null;
+        const node = el("div", { class: "box-opt-card repo-pick", role: "button", tabindex: "0" }, [
+            el("div", {}, [
+                el("b", {}, [m.title || m.name]),
+                m.source === "byo" ? el("span", { class: "workflows-byo" }, ["byo"]) : null,
+                el("div", { class: "desc" }, [m.tagline || m.description || ""]),
+                loaded,
+            ]),
+            el("div", { class: "repo-side" }, [workflowTags(m), workflowDetailsAction(m)]),
+        ]);
+        node.onclick = () => pick(m);
+        node.onkeydown = (ev) => {
+            if (ev.target !== node || (ev.key !== "Enter" && ev.key !== " ")) return;
+            ev.preventDefault();
+            pick(m);
+        };
+        return { m, node, loaded };
+    });
+    const sync = () => {
+        rows.forEach(({ m, node, loaded }) => {
+            node.classList.toggle("selected", m === picked);
+            node.setAttribute("aria-pressed", String(m === picked));
+            if (loaded) loaded.style.display = m === picked ? "" : "none";
+        });
+        dockerSw.setAttribute("aria-checked", String(docker));
+        dockerSw.disabled = !!picked;
+        dockerRow.classList.toggle("disabled", !!picked);
+        onTarget(picked || (docker ? repos.docker : repos.plain), picked);
+    };
+    const pick = (m) => {
+        picked = m === picked ? null : m;
+        repoI.value = picked ? picked.repo : "";
+        refI.value = picked ? picked.ref : "";
+        docker = !!picked && picked.substrate !== "docker";
+        sync();
+    };
+    repoI.oninput = () => { picked = null; sync(); };
+    dockerSw.onclick = () => { docker = !docker; sync(); };
+    sync();
+    return el("div", {}, [
+        el("div", { class: "repo-row" }, [
+            el("div", { class: "field" }, [el("label", {}, ["Repository (https)"]), repoI]),
+            el("div", { class: "field" }, [el("label", {}, ["Branch"]), refI]),
+        ]),
+        dockerRow,
+        el("span", { class: "create-row-caption" }, ["Suggested"]),
+        el("div", { class: "repo-list" }, rows.map((r) => r.node)),
+    ]);
+}
+
+// Whether a workflow's setup puts skills where the project's agents load them.
+function loadsSkills(m) {
+    return ["/workspace/.claude/skills", "/workspace/.pi/skills"]
+        .every((dir) => (m.setup || "").includes(dir));
+}
+
+// The setup of a repository given by its address: its README opens as the
+// workspace's own, when it has one.
+const REPO_SETUP =
+    'if [ -f README.md ]; then ln -sf "$PWD/README.md" /workspace/README.md; fi';
+
+// `repos` (the "From a Git repository" window only): {title, text, suggested,
+// plain, docker}. That window opens on `plain` as its manifest, and the
+// workflow it creates changes while it is open (setTarget).
+function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEnabled, repos) {
     manifest = manifest || {};
     agents = Array.isArray(agents) ? agents : [];
     dataDir = typeof dataDir === "string" ? dataDir : "";
-    const workflow = manifest.name;
-    const isDocker = manifest.substrate === "docker";
+    let workflow = manifest.name;
+    let isDocker = manifest.substrate === "docker";
     // sandbox-dind is the docker `sandbox` flavor + DIND (STAGE_SANDBOX_DIND_AGENT):
     // same agents + light-path group as the docker box, plus an opt-in box-harness
     // toggle. box_capable is manifest-derived (the broker workflows verb).
-    const boxCapable = !!manifest.box_capable;
+    let boxCapable = !!manifest.box_capable;
     // Dev-flagged workflow (dev:true — built-in `dev` or a BYO sibling): the
     // form is the URL-driven dev variant. It POSTs the detached dev-project
     // provision (mirror + create as one op), so the light-path clone group is
@@ -19530,7 +19605,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // The writing style, on every workflow whose project gets RS's
     // working-mode files (the Docker-in-Docker sandbox type, dev included):
     // in the dev hero under the test policy, else the first row of Settings.
-    const styleSw = boxCapable ? styleSwitch(null) : null;
+    const styleSw = boxCapable || repos ? styleSwitch(null) : null;
     if (harnessClaude) claudePanel.appendChild(harnessClaude.node);
     if (harnessPi) piPanel.appendChild(harnessPi.node);
     // Claude's links to the operator's Anthropic account (claude.ai connectors,
@@ -19820,13 +19895,13 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         testPolicyCreateField(out, policySwitch);
         // The writing style: sent only when it is not None (CREATE_WEBUI_FIELDS
         // and DEV_PROJECT_WEBUI_FIELDS).
-        styleCreateField(out, styleSw);
+        styleCreateField(out, boxCapable ? styleSw : null);
         return out;
     };
     const repoI = el("input", { type: "text", autocomplete: "off",
                                 placeholder: "https://github.com/user/repo.git" });
     const refI = el("input", { type: "text", autocomplete: "off",
-                               placeholder: "branch / tag / commit" });
+                               placeholder: repos ? "e.g. main" : "branch / tag / commit" });
     const setupT = el("textarea", { rows: "3", autocomplete: "off",
                                     placeholder: "setup commands run inside the box" });
     const patI = el("input", {
@@ -19909,13 +19984,15 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         // rs-fetch is any-workflow-but-dev (the dev project's container is the
         // agent's own — from_kwargs refuses it, so no dead-end
         // control there). Node must appear on BOTH branches of the
-        // isDocker fork — the docker box is where node-based store
-        // workflows (open-knowledge) run.
+        // isDocker fork — the docker box is where node-based External
+        // workflows (open-knowledge) run. The repository window holds the
+        // reader card in both kinds (setTarget shows and hides it).
         el("div", { class: "box-opt-cards" },
-           isDocker ? [editorCard, statusBarCard, fetchCard, nodeCard,
-                       ...(showHistory ? [projHistoryCard] : [])]
-                    : (isDev ? [editorCard, statusBarCard, readerCard, nodeCard]
-                             : [editorCard, statusBarCard, fetchCard, readerCard, nodeCard])),
+           isDocker && !repos
+               ? [editorCard, statusBarCard, fetchCard, nodeCard,
+                  ...(showHistory ? [projHistoryCard] : [])]
+               : (isDev ? [editorCard, statusBarCard, readerCard, nodeCard]
+                        : [editorCard, statusBarCard, fetchCard, readerCard, nodeCard])),
         ...(showHistory ? [projHistoryHint] : []),
         el("div", { class: "box-opt-group" }, [
             el("div", { class: "box-opt-caption" }, ["MCP tools"]),
@@ -19930,10 +20007,13 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // sub-box, which now holds every credential/identity field for the clone.
     const cloneCb = el("input", { type: "checkbox" });
     const cloneToggle = el("label", { class: "mgmt-check" }, [cloneCb, " Clone a git repo"]);
-    const cloneGroup = el("div", { class: "mgmt-docker-group" }, [
+    const setupField = el("div", { class: "field" }, [el("label", {}, ["Setup"]), setupT]);
+    // (The repository window always clones: its address and branch are in the
+    // hero, and Settings holds the setup and the authentication as they are.)
+    const cloneGroup = repos ? null : el("div", { class: "mgmt-docker-group" }, [
         el("div", { class: "field" }, [el("label", {}, ["Repo (https)"]), repoI]),
         el("div", { class: "field" }, [el("label", {}, ["Ref"]), refI]),
-        el("div", { class: "field" }, [el("label", {}, ["Setup"]), setupT]),
+        setupField,
         authToggle,
         authGroup,
         el("div", { class: "hint" }, [
@@ -19948,8 +20028,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // Default the clone tickbox on iff the manifest carries a preset repo/ref/setup,
     // so a preset-repo workflow still POSTs those fields (request gates on cloneCb).
     const hasClonePreset = !!(manifest.repo || manifest.ref || manifest.setup);
-    cloneCb.checked = hasClonePreset;
-    cloneGroup.style.display = hasClonePreset ? "" : "none";
+    cloneCb.checked = hasClonePreset || !!repos;
+    if (cloneGroup) cloneGroup.style.display = hasClonePreset ? "" : "none";
     cloneCb.onchange = () => { cloneGroup.style.display = cloneCb.checked ? "" : "none"; };
     // A workflow that starts its own web app runs its own fixed setup in
     // /workspace and takes no repo (as the box window offers none): no clone
@@ -20056,19 +20136,31 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     const settingsBox = collapsibleBox("Settings", [
         ...(styleSw && !isDev ? [styleSw.node] : []),
         security.node,
-        ...(showClone ? [cloneToggle, cloneGroup] : []),
+        ...(repos ? [setupField, authToggle, authGroup]
+            : showClone ? [cloneToggle, cloneGroup] : []),
         mountToggle,
         mountGroup,
     ], "create-settings");
     // The Skills box (folded), on every workflow that holds skills (all but
     // the single-container ones): the ⚙ window's cards, set to what the
-    // workflow starts with. `skillsPicked` is what the create sends; null
-    // while the skills are not read, or could not be: the create then names
-    // none and the host gives the workflow's defaults.
-    let skillsPicked = null;
+    // workflow starts with. `skillsPicked` is what the create sends: the
+    // workflow's own, with what was switched here on top; null while the skills
+    // are not read, or could not be: the create then names none and the host
+    // gives the workflow's defaults.
+    let skillsRead = null;
+    const skillsSwitched = new Map();
+    const skillOn = (s) => (skillsSwitched.has(s.id) ? skillsSwitched.get(s.id)
+                                                     : s.default_types.includes(workflow));
+    const skillsPicked = () => skillsRead && skillsRead.filter(skillOn).map((s) => s.id);
+    const skillsHint = el("div", { class: "hint" });
+    const paintSkillsHint = (m) => {
+        skillsHint.textContent = `On: what a new ${m.title || m.name} project starts with `
+            + "(Host → Skills). Change them later in the project's ⚙ → Skills.";
+    };
+    paintSkillsHint(manifest);
     const skillsBody = el("div", {}, [el("div", { class: "hint" }, ["Reading the skills…"])]);
-    const skillsBox = isDocker ? null : collapsibleBox("Skills", [skillsBody], "create-skills");
-    const skillsReady = isDocker ? null : readSkills().then((r) => {
+    const skillsBox = isDocker && !repos ? null : collapsibleBox("Skills", [skillsBody], "create-skills");
+    const skillsReady = isDocker && !repos ? null : readSkills().then((r) => {
         if (!skillsReadOk(r)) {
             skillsBody.replaceChildren(el("div", { class: "error" }, [skillsReadError(r)]),
                 el("div", { class: "hint" }, ["The project starts with its type's skills. "
@@ -20076,26 +20168,23 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             return;
         }
         const { skills } = r.body.result;
-        skillsPicked = skills.filter((s) => s.default_types.includes(workflow)).map((s) => s.id);
+        skillsRead = skills;
         const cards = skillCards(r.body.result, {
-            isOn: (id) => skillsPicked.includes(id),
+            isOn: (id) => skillOn(skills.find((s) => s.id === id)),
             waits: (id) => {
                 const { needs } = skills.find((s) => s.id === id);
                 return !!needs && !mcpsPicked().includes(needs.id);
             },
             where: "the project",
             flip: (id, on) => {
-                skillsPicked = skills.map((s) => s.id)
-                    .filter((i) => i === id ? on : skillsPicked.includes(i));
+                skillsSwitched.set(id, on);
                 cards.paint();
             },
             errorOf: () => "",
         });
         paintSkills = cards.paint;
         skillsBody.replaceChildren(
-            el("div", { class: "hint" }, [
-                `On: what a new ${manifest.title || workflow} project starts with `
-                + "(Host → Skills). Change them later in the project's ⚙ → Skills."]),
+            skillsHint,
             cards.node,
             el("div", { class: "hint" }, [
                 "RS also installs skills of its own with a project's type, such as /rs-mode "
@@ -20103,7 +20192,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     });
     // Its half of the payload, the same on both create routes (in
     // CREATE_WEBUI_FIELDS and DEV_PROJECT_WEBUI_FIELDS): the whole list, [] = none.
-    const skillsPayload = () => (skillsPicked ? { skills: skillsPicked } : {});
+    const skillsPayload = () =>
+        (skillsRead && !isDocker ? { skills: skillsPicked() } : {});
     // A refusal that names a control in a folded box opens that box first,
     // so the error never points at a hidden field.
     const inSettings = (msg) => {
@@ -20120,18 +20210,38 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // their drawing (researcher, lab), the fixed figure (companion), or the
     // repo fields beside the working mode and the test policy (dev) — then
     // the name and the agent badges on one row.
-    const headText = manifest.tagline || manifest.description;
+    const headText = repos ? repos.text : manifest.tagline || manifest.description;
     const head = el("div", { class: "create-head" }, [
         el("div", { class: "create-title" }, [
             el("div", { class: "create-name" }, [
-                (manifest.title || workflow) + (manifest.source === "byo" ? " (byo)" : ""),
+                repos ? repos.title
+                    : (manifest.title || workflow) + (manifest.source === "byo" ? " (byo)" : ""),
             ]),
             headText ? el("div", { class: "create-tagline" }, [headText]) : null,
         ]),
-        workflowDetailsAction(manifest),
+        repos ? null : workflowDetailsAction(manifest),
     ]);
+    // The repository window's workflow, at each pick and each flip of its
+    // Docker switch: the parts only one kind of project has are shown or
+    // hidden, their values kept, and the setup shown is that workflow's own
+    // unless it was edited here.
+    let setupShown = setupT.value;
+    const setTarget = (m, picked) => {
+        workflow = m.name;
+        isDocker = m.substrate === "docker";
+        boxCapable = !!m.box_capable;
+        const setup = picked ? picked.setup || "" : REPO_SETUP;
+        if (setupT.value === setupShown) setupT.value = setupShown = setup;
+        [styleSw.node, readerCard, skillsBox].forEach((node) => {
+            node.style.display = isDocker ? "none" : "";
+        });
+        paintSkillsHint(m);
+        paintSkills();
+    };
     let heroContent = null;
-    if (switchBox) {
+    if (repos) {
+        heroContent = repoHero(repos, repoI, refI, setTarget);
+    } else if (switchBox) {
         heroContent = switchBox.node;
     } else if (isResearcher && !isSubagents) {
         heroContent = el("div", { class: "create-companion-figure" });
@@ -20169,8 +20279,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         lane: () => !isDev,
         project: () => requestedName,
         tailMode: () => (isDev ? "buildlog" : undefined),
-        // The docker substrate stages no inner images.
-        checklist: isDocker ? "create_docker" : undefined,
+        // The docker substrate stages no inner images. Read when the create
+        // starts: the repository window's kind can change until then.
+        get checklist() { return isDocker ? "create_docker" : undefined; },
         body: [
             head,
             heroContent ? el("div", { class: "create-hero" }, [heroContent]) : null,
@@ -20227,6 +20338,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 const bad = harnessPi.invalid();
                 if (bad) return inAgentSettings(bad);
             }
+            if (repos && !repoI.value.trim()) return "Enter the repository's address.";
+            if (repos && !refI.value.trim()) return "Enter a branch.";
             // Mirror from_kwargs: an in-box repo needs a ref (pin the clone).
             if (showClone && cloneCb.checked && repoI.value.trim() && !refI.value.trim()) {
                 return inSettings("A workflow repo requires a ref.");
@@ -20482,9 +20595,26 @@ async function renderWorkflowsInto(view) {
     renderWorkflowsScreen(view, body.result);
 }
 
+// The New Project box's sections: a manifest's `group`, and its heading.
+const WORKFLOW_SECTIONS = [["research", "Research"], ["development", "Development"],
+                           ["base", "Base"], ["store", "External"]];
+// The shipped workflows in the order the box shows them; the others follow.
+const WORKFLOW_ORDER = ["companion", "researcher", "lab", "dev", "dev-local",
+                        "sandbox", "sandbox-dind", "open-knowledge",
+                        "scientific-agent-skills", "academic-research-skills",
+                        "social-data-pipeline"];
+
+function workflowTags(m) {
+    return el("div", { class: "workflow-tags" }, (Array.isArray(m.tags) ? m.tags : [])
+        .map((t) => el("span", { class: "workflow-tag tag-" + t }, [t])));
+}
+
 function renderWorkflowsScreen(view, result) {
     view.innerHTML = "";
-    const workflows = Array.isArray(result.workflows) ? result.workflows : [];
+    const place = (m) => (WORKFLOW_ORDER.includes(m.name) ? WORKFLOW_ORDER.indexOf(m.name)
+                                                          : WORKFLOW_ORDER.length);
+    const workflows = (Array.isArray(result.workflows) ? result.workflows : [])
+        .slice().sort((a, b) => place(a) - place(b));
     const agents = Array.isArray(result.agents) ? result.agents : [];
     // The default-on agent card comes from the broker (never a literal here).
     // Fallback to the first staged agent: app.js and the broker rebuild
@@ -20500,16 +20630,13 @@ function renderWorkflowsScreen(view, result) {
     // browser folder path is relative to it). Refetched per render (no cache).
     const dataDir = typeof result.data_dir === "string" ? result.data_dir : "";
     const giteaEnabled = !!result.gitea_enabled;   // offers a history workflow's switch
-    // A card's section: its declared group, else Store — the catch-all for a
-    // group-less manifest (e.g. a future BYO entry).
+    // A card's section: its declared group, else External — the catch-all for a
+    // group-less manifest (a custom workflow).
     const bucketOf = (m) =>
-        (["research", "base", "store"].includes(m.group) ? m.group : "store");
+        (WORKFLOW_SECTIONS.some(([key]) => key === m.group) ? m.group : "store");
     const buildCard = (m) => {
         // Details, as the workflow's New Project window shows it.
         const action = workflowDetailsAction(m);
-        const tags = Array.isArray(m.tags) ? m.tags : [];
-        const tagsEl = el("div", { class: "workflow-tags" },
-            tags.map((t) => el("span", { class: "workflow-tag tag-" + t }, [t])));
         const card = el("div", { class: "workflows-card group-" + bucketOf(m),
                                  title: m.description || "" }, [
             el("div", { class: "workflows-card-name" }, [
@@ -20519,28 +20646,45 @@ function renderWorkflowsScreen(view, result) {
             // The tagline when the manifest has one (the full description is
             // one Details click away, and stays the card's hover text).
             el("div", { class: "workflows-card-desc" }, [m.tagline || m.description || ""]),
-            el("div", { class: "workflows-card-actions" }, [tagsEl, action]),
+            el("div", { class: "workflows-card-actions" }, [workflowTags(m), action]),
         ]);
         card.onclick = () => mgmtCreateDialog(view, m, agents, nodePresent, dataDir,
                                               giteaEnabled);
         return card;
     };
-    // Partition into the three sections, then render Research → Base → Store —
-    // each non-empty group under its own header.
-    const buckets = { research: [], base: [], store: [] };
-    for (const m of workflows) buckets[bucketOf(m)].push(buildCard(m));
-    // Import an existing project — a card in the Store section (imported things);
-    // was the rail's "+ Add project". Opens the SSH-coordinates modal.
+    // Partition into the sections, each non-empty one under its own header.
+    // An External workflow that clones a repository has no card: it is a
+    // suggestion of the "From a Git repository" window (a dev one keeps its
+    // card: its create goes the dev way).
+    const buckets = Object.fromEntries(WORKFLOW_SECTIONS.map(([key]) => [key, []]));
+    const suggested = workflows.filter((m) => bucketOf(m) === "store" && m.repo && !m.dev);
+    for (const m of workflows) {
+        if (!suggested.includes(m)) buckets[bucketOf(m)].push(buildCard(m));
+    }
+    const named = (name) => workflows.find((m) => m.name === name);
+    const repos = {
+        title: "From a Git repository",
+        text: "Clone a repository into a new project, from a list or by its address.",
+        suggested, plain: named("sandbox"), docker: named("sandbox-dind"),
+    };
+    const repoCard = el("div", { class: "workflows-card group-store" }, [
+        el("div", { class: "workflows-card-name" }, [repos.title]),
+        el("div", { class: "workflows-card-desc" }, [repos.text]),
+    ]);
+    repoCard.onclick = () => mgmtCreateDialog(view, repos.plain, agents, nodePresent,
+                                              dataDir, giteaEnabled, repos);
+    buckets.store.push(repoCard);
+    // A box that runs elsewhere, added by its SSH coordinates.
     const importCard = el("div", { class: "workflows-card import-card",
                                    title: "Add an existing project by its SSH coordinates" }, [
-        el("div", { class: "workflows-card-name" }, ["Import project"]),
+        el("div", { class: "workflows-card-name" }, ["Connect over SSH"]),
         el("div", { class: "workflows-card-desc" },
            ["Add a box you run elsewhere, by its SSH coordinates."]),
         el("div", { class: "workflows-card-actions" }, [null]),
     ]);
     importCard.onclick = () => openAddProjectModal();
     buckets.store.push(importCard);
-    const sections = [["research", "Research"], ["base", "Base"], ["store", "Store"]]
+    const sections = WORKFLOW_SECTIONS
         .filter(([key]) => buckets[key].length)
         .map(([key, label]) => el("div", { class: "workflows-group" }, [
             el("div", { class: "workflows-group-title" }, [label]),
@@ -20548,7 +20692,7 @@ function renderWorkflowsScreen(view, result) {
         ]));
     view.appendChild(el("div", { class: "workflows-screen" }, [
         el("div", { class: "hint workflows-sub" },
-           ["Pick a workflow to create a project, or import an existing one."]),
+           ["Pick a workflow to create a project, or connect to an existing one."]),
         ...sections,
     ]));
 }
@@ -20697,7 +20841,7 @@ async function mgmtAttach(view, name, btn) {
     const existing = state.vault.projects.find((p) => p.name === info.name);
     if (existing) {
         // Only a transient (_jit) row takes the keyring's coordinates. A saved
-        // bookmark (manual Import) keeps the ones the operator entered: copying
+        // bookmark (Connect over SSH) keeps the ones the operator entered: copying
         // the keyring password onto it would let persistVault write it into the
         // encrypted vault, and would overwrite what the operator typed.
         if (existing._jit) {
@@ -23235,7 +23379,7 @@ function openAddProjectModal() {
     const cancel = el("button", { class: "btn btn-secondary" }, ["Cancel"]);
     cancel.onclick = () => backdrop.remove();
 
-    const save = el("button", { class: "btn" }, ["Import"]);
+    const save = el("button", { class: "btn" }, ["Connect"]);
     save.onclick = async () => {
         const name = nameI.value.trim();
         const host = hostI.value.trim();
@@ -23254,7 +23398,7 @@ function openAddProjectModal() {
         try {
             await persistVault();
             backdrop.remove();
-            // The rebuild closes any open page; Import (from the New Project
+            // The rebuild closes any open page; Connect (from the New Project
             // box) must not change the page underneath, so reopen it.
             const page = state.hostPage;
             await renderDashboard();
@@ -23265,7 +23409,7 @@ function openAddProjectModal() {
     };
 
     const card = el("div", { class: "card" }, [
-        el("h2", {}, ["Import project"]),
+        el("h2", {}, ["Connect over SSH"]),
         el("div", { class: "hint" }, [
             "For a project on this sandbox, use Attach under Host → Projects — it "
             + "fetches the coordinates for you. This form is for a box you run "

@@ -78,6 +78,8 @@ If the stored file of one of your skills is damaged, Host → Skills says so at 
 
 ## Which projects cannot have skills
 
-A project type without its own inner Docker, such as `sandbox`, cannot have skills: RS does not install its agent files there. Its ⚙ → Skills says so, Host → Skills does not list it, and its New Project window has no Skills box. [Workflows](workflows.md) shows which types have an inner Docker. A project's boxes do not get skills from the collection either; a zotero box has the paper check with its type.
+A project type without its own inner Docker, such as `sandbox`, cannot have skills from the collection: RS does not install its agent files there. Its ⚙ → Skills says so, Host → Skills does not list it, and its New Project window has no Skills box. [Workflows](workflows.md) shows which types have an inner Docker. A project's boxes do not get skills from the collection either; a zotero box has the paper check with its type.
+
+A project made from one of the two suggested skill repositories (New Project → **From a Git repository**) starts with that repository's skills loaded, in Claude Code and in pi. They are links in the workspace's `.claude/skills/` and `.pi/skills/`; delete a link there to drop a skill.
 
 How RS keeps the skills in step is described in [The skill collection](../architecture/Projects.md#the-skill-collection).

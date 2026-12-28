@@ -1,9 +1,9 @@
 ---
-title: "Workflows & the store"
+title: "Workflows"
 parent: User guide
 nav_order: 2
 ---
-# Workflows & the store
+# Workflows
 
 Creating a project (a card in the New Project window, or `project create`) selects a **workflow**. The workflow decides what the project's container holds. There is no default: on the command line name it with `--workflow`; a create without it is refused.
 
@@ -18,20 +18,26 @@ A workflow runs in one of two container kinds. An **inner-Docker** project has i
 | **`sandbox`** | single | none unless chosen | locked | A bare confined container: ssh, byobu, editor. Add agents with `--agent claude` and/or `--agent pi` |
 | **`dev`** | inner Docker | Claude or pi | locked | An agent on one repository's fork in the shared Gitea, delivering through pull requests |
 | **`dev-local`** | inner Docker | Claude or pi | locked | The same work without GitHub: RS makes a new repository on the shared Gitea, named after the project, and the agent delivers through pull requests there ([how it works](../architecture/Dev-lane.md#local-projects)) |
-| **store** workflows | either | Claude | locked | Curated public projects, set up at create (table below) |
+| **External** workflows | either | Claude | locked | OpenKnowledge and the suggested repositories, set up at create (table below) |
 
 A `researcher` or `lab` project's helpers (its analysts, and its surveyor under Claude) run the model and effort set in its ⚙ Agents box, starting from the defaults under **Host → Defaults → Analyst** and **→ Surveyor**. Its planning session and work sessions (with the planner on) likewise start from **Host → Defaults → Planning session** and **→ Work session**, Opus at high effort; under pi they run the model set on pi's tab, or pi's Agent model. A `lab` project's editor, which writes the pages you read from each session's report, starts the same way from **Host → Defaults → Editor**, Sonnet at high effort, and is changed in the Editor rows of its ⚙ Agents box; under pi it runs the Editor row of pi's tab, or pi's Agent model.
 
-The New Project window groups the cards as **Research** (researcher, companion, [lab](lab.md)), **Base** (sandbox-dind, sandbox, dev, dev-local) and **Store** (the rest). The researcher, companion and lab cards show a one-line tagline, and each card's **Details** button opens the full description, or the workflow's explainer where it has one.
+The New Project window groups the cards as **Research** (companion, researcher, [lab](lab.md)), **Development** (dev, dev-local), **Base** (sandbox, sandbox-dind) and **External** (OpenKnowledge, your custom workflows without a repository, **From a Git repository** and **Connect over SSH**). The researcher, companion and lab cards show a one-line tagline, and each card's **Details** button opens the full description, or the workflow's explainer where it has one.
 
-A store workflow clones a public GitHub repository at a fixed branch into the workspace and runs its setup once, at create; `open-knowledge` clones nothing and copies in an app downloaded under Host → Software instead. The shipped store workflows (`research workflow list`):
+**From a Git repository** makes a project from a repository: pick one under **Suggested**, or type an address and a branch. The repository is cloned into the workspace and the **Setup** command (under Settings, where you can edit it) runs once, at create. A typed address makes a `sandbox` project, or a `sandbox-dind` one with **With its own Docker** on, and its `README.md` becomes the workspace's; a private repository needs a token or key under Settings → authentication. A suggestion makes a project of its own workflow. A custom External workflow that names a repository is listed under Suggested too.
 
-| Card | What it sets up | Container |
+**Connect over SSH** adds a box you run elsewhere to the sidebar, by its SSH coordinates.
+
+The shipped External workflows:
+
+| Workflow | What it sets up | Container |
 |---|---|---|
+| `open-knowledge` | copies in OpenKnowledge (downloaded under Host → Software), a markdown knowledge base kept in `notes/` and edited in its own tab; its notes' history can be kept on Gitea | single |
+| `scientific-agent-skills` | clones k-dense-ai/scientific-agent-skills and loads its skills for Claude Code and pi | single |
+| `academic-research-skills` | clones Imbad0202/academic-research-skills and loads its skills for Claude Code and pi | single |
 | `social-data-pipeline` | clones joaopn/social-data-pipeline | inner Docker |
-| `academic-research-skills` | clones Imbad0202/academic-research-skills | single |
-| `scientific-agent-skills` | clones k-dense-ai/scientific-agent-skills | single |
-| `open-knowledge` | copies in OpenKnowledge, a markdown knowledge base kept in `notes/` and edited in its own tab; its notes' history can be kept on Gitea | single |
+
+A skill that is added to one of the two skill repositories later is not loaded by itself; `git pull` in the clone updates the ones already there.
 
 ```bash
 python research.py project create pilot --workflow lab --mount ~/.research-sandbox/datasets/pilot

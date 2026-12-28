@@ -7,6 +7,6 @@
   "agents": ["claude"],
   "repo": "https://github.com/Imbad0202/academic-research-skills.git",
   "ref": "main",
-  "setup": "ln -sf \"$PWD/README.md\" /workspace/README.md",
-  "description": "Academic Research Skills for Claude Code: research → write → review → revise → finalize"
+  "setup": "ln -sf \"$PWD/README.md\" /workspace/README.md\nmkdir -p /workspace/.claude/skills /workspace/.pi/skills\nfor s in \"$PWD\"/*/SKILL.md; do\n  [ -f \"$s\" ] || { echo \"No skills found in this repository.\" >&2; exit 1; }\n  ln -s \"${s%/SKILL.md}\" /workspace/.claude/skills/ && ln -s \"${s%/SKILL.md}\" /workspace/.pi/skills/ || exit 1\ndone",
+  "description": "Skills to research, write, review and revise a paper."
 }

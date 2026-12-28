@@ -200,7 +200,7 @@ What a backup holds: [Backup](browser-ui.md#backup).
 ### Workflows
 
 ```
-workflow list                      List available workflows (built-in + store + BYO)
+workflow list                      List available workflows (built-in + BYO)
 ```
 
 ### Host settings (Host → Defaults)

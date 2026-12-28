@@ -1496,7 +1496,7 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     border-color: var(--fg-accent);
     background: var(--bg-active);
 }
-/* Import-an-existing-project card — dashed border marks it as an "add" affordance,
+/* The Connect over SSH card — dashed border marks it as an "add" affordance,
    distinct from the solid workflow cards. */
 .workflows-card.import-card { border-style: dashed; }
 .workflows-card-name {
@@ -1541,15 +1541,16 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     border-radius: 4px;
     padding: 4px 10px;
     cursor: pointer;
-    text-decoration: none;   /* the store card's Explain is an <a>, not a <button> */
+    text-decoration: none;   /* a repository's Details is an <a>, not a <button> */
 }
 .explain-btn:hover { filter: brightness(1.12); }
 
-/* New-Project sections (Research / Base / Store) + the per-section card border
-   accent + the per-card tag chips (STAGE_STORE_WORKFLOWS). Each section carries
-   its type colour: research green, base (sandbox / sandbox-dind) the sandbox cyan,
-   store violet — matching the project-list type-badge palette. The import card
-   has no group-* class, so it keeps its neutral dashed border. */
+/* New-Project sections (Research / Development / Base / External, whose group is
+   `store`) + the per-section card border accent + the per-card tag chips
+   (STAGE_STORE_WORKFLOWS). Each section carries its type colour: research green,
+   development and base the sandbox cyan, external violet — matching the
+   project-list type-badge palette. The Connect over SSH card has no group-*
+   class, so it keeps its neutral dashed border. */
 .workflows-group { margin-bottom: 20px; }
 .workflows-group-title {
     font-size: 12px;
@@ -1560,7 +1561,7 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     margin: 0 0 8px;
 }
 .workflows-card.group-research { border-color: var(--type-research-border); }
-.workflows-card.group-base { border-color: var(--type-sandbox-border); }
+.workflows-card.group-development, .workflows-card.group-base { border-color: var(--type-sandbox-border); }
 .workflows-card.group-store { border-color: var(--type-store-border); }
 .workflow-tags { display: flex; gap: 4px; flex-wrap: wrap; }
 .workflow-tag {
@@ -2410,6 +2411,18 @@ html.mobile .project-config-box .config-folders-input { font-size: 16px; }
    policy right, in two equal columns (the name row's split below); 24px keeps
    the two columns' fields visibly apart. */
 .create-card .create-dev-hero { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; }
+/* The "From a Git repository" window's hero: the address and the branch, the
+   Docker switch, and the suggested repositories, one row each. */
+.create-card .repo-row { display: grid; grid-template-columns: 2fr 1fr; gap: 0 16px; }
+.docker-row { display: flex; align-items: center; gap: 8px; width: fit-content; margin: 2px 0 16px; font-size: 13px; }
+.docker-row.disabled { opacity: 0.5; }
+.repo-list { display: flex; flex-direction: column; gap: 8px; }
+.repo-pick { display: flex; align-items: center; justify-content: space-between; gap: 6px 16px; padding: 8px 12px; }
+.repo-pick b { font-weight: 600; overflow-wrap: anywhere; }
+.repo-pick .workflows-byo { margin-left: 6px; }
+.repo-pick .desc { font-size: 12px; color: var(--fg-muted); margin-top: 2px; }
+.repo-pick .loaded { font-size: 12px; color: var(--fg-accent); margin-top: 4px; }
+.repo-side { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 /* Project name and the agent badges side by side. */
 .create-card .create-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
 /* The badges' and the worker presets' captions are <span>s (a <label> in a
@@ -3864,6 +3877,8 @@ html.mobile .create-card .create-head { flex-wrap: wrap; }
 html.mobile .create-card .research-switches { flex-basis: 100%; }
 html.mobile .create-card .create-dev-hero { grid-template-columns: 1fr; }
 html.mobile .create-card .create-row { grid-template-columns: 1fr; }
+html.mobile .create-card .repo-row { grid-template-columns: 1fr; }
+html.mobile .repo-pick { flex-direction: column; align-items: flex-start; }
 /* The floating boxes as phone sheets: full width, from just under the top. */
 html.mobile .float-backdrop { padding: 8px 3vw; }
 html.mobile .float-backdrop .float-box {

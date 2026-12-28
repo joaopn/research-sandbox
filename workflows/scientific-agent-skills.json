@@ -7,6 +7,6 @@
   "agents": ["claude"],
   "repo": "https://github.com/k-dense-ai/scientific-agent-skills.git",
   "ref": "main",
-  "setup": "ln -sf \"$PWD/README.md\" /workspace/README.md",
-  "description": "A comprehensive collection of 148 ready-to-use scientific and research skills."
+  "setup": "ln -sf \"$PWD/README.md\" /workspace/README.md\nmkdir -p /workspace/.claude/skills /workspace/.pi/skills\nfor s in \"$PWD\"/skills/*/SKILL.md; do\n  [ -f \"$s\" ] || { echo \"No skills found in this repository.\" >&2; exit 1; }\n  ln -s \"${s%/SKILL.md}\" /workspace/.claude/skills/ && ln -s \"${s%/SKILL.md}\" /workspace/.pi/skills/ || exit 1\ndone",
+  "description": "A collection of scientific and research skills."
 }

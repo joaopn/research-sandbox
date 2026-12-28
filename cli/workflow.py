@@ -61,9 +61,9 @@ ALWAYS_ON_SERVICE_IDS = ("supervisor",)
 # Create-window presentation (STAGE_STORE_WORKFLOWS). `group` buckets a workflow
 # under one of the New Project window's section headers; `tags` are the small
 # visual chips on a create card. Both are presentation-only — consumed by the
-# webui, never by the lifecycle. A group-less manifest falls into Store (the
-# webui's catch-all bucket), so `group` is optional, not required.
-GROUPS = ("research", "base", "store")
+# webui, never by the lifecycle. The webui shows `store` as External; a
+# group-less manifest falls there too, so `group` is optional, not required.
+GROUPS = ("research", "development", "base", "store")
 TAG_VALUES = ("research", "code", "dind", "data")
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -276,7 +276,7 @@ def _validate_entry(name: Any, m: Any) -> list[str]:
             out.append(p("local requires dev"))
 
     # group — the New Project window section; optional (a group-less manifest
-    # buckets into Store webui-side), ∈ GROUPS when present.
+    # buckets into External webui-side), ∈ GROUPS when present.
     if "group" in m and m["group"] not in GROUPS:
         out.append(p(f"group must be one of {GROUPS}, got {m.get('group')!r}"))
 

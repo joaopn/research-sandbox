@@ -31,7 +31,7 @@ Afterwards the old commands are gone, and an opening the older list left in the 
 
 ### Boxes
 
-A project with its own inner Docker (`researcher`, `companion`, `lab`, `sandbox-dind`, `dev`, `dev-local`, and the `social-data-pipeline` store workflow) can hold **boxes**: isolated sub-containers, each with its own workspace and no credentials. Add one from the **+** button on the project's tab strip, or with the `rs-sandbox` CLI in the project's terminal; the ✕ on the box's terminal tab removes it. A single-container project (`sandbox` and the other store workflows) cannot hold boxes.
+A project with its own inner Docker (`researcher`, `companion`, `lab`, `sandbox-dind`, `dev`, `dev-local`, and `social-data-pipeline`) can hold **boxes**: isolated sub-containers, each with its own workspace and no credentials. Add one from the **+** button on the project's tab strip, or with the `rs-sandbox` CLI in the project's terminal; the ✕ on the box's terminal tab removes it. A single-container project (`sandbox`, `open-knowledge` and the two skill repositories) cannot hold boxes.
 
 Each box comes from a **box type** over two images (base, or browser with Playwright + Chromium):
 

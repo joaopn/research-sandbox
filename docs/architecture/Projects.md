@@ -27,11 +27,11 @@ A workflow uses one of two container kinds. An **inner-Docker** project runs its
 | dev | inner Docker | Claude or pi | locked | An agent on one repository's fork; see [Dev lane](Dev-lane.md) |
 | dev-local | inner Docker | Claude or pi | locked | An agent on a repository of its own that exists only on the shared Gitea; see [Local projects](Dev-lane.md#local-projects) |
 | open-knowledge | single | Claude | locked | An OpenKnowledge notes app in its own tab, optional history on Gitea |
-| academic-research-skills | single | Claude | locked | A collection of research-writing skills |
-| scientific-agent-skills | single | Claude | locked | A collection of scientific skills |
+| academic-research-skills | single | Claude | locked | A collection of research-writing skills, loaded for the project's agents |
+| scientific-agent-skills | single | Claude | locked | A collection of scientific skills, loaded for the project's agents |
 | social-data-pipeline | inner Docker | Claude | locked | A social-data processing pipeline |
 
-The New Project window groups them as Research (researcher, companion, lab), Base (sandbox-dind, sandbox, dev, dev-local) and Store (the rest). A store workflow clones a public repository at a fixed branch into the workspace and runs its setup once, at create; open-knowledge clones nothing and copies in OpenKnowledge's download instead. Long-lived extra containers inside a project are [Boxes](Boxes.md).
+The New Project window groups them as Research (companion, researcher, lab), Development (dev, dev-local), Base (sandbox, sandbox-dind) and External (the rest; the group's value in the files is `store`). An External workflow that names a repository has no card: it is a suggestion in the window **From a Git repository**, which also takes any other address and then creates a sandbox project, or a sandbox-dind one. The repository is cloned at its branch into the workspace and the workflow's setup runs once, at create; the setup of the two skill repositories links each of their skill folders into the workspace's skill folders of Claude Code and of pi. open-knowledge clones nothing and copies in OpenKnowledge's download instead. Long-lived extra containers inside a project are [Boxes](Boxes.md).
 
 ## Agents
 
