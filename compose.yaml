@@ -1,0 +1,33 @@
+# RS on this machine: its control code, in one container. `python3 research.py
+# start` brings it up, and RS makes every other container it needs itself.
+#
+# A cache, datasets or service data folder outside the data folder needs a mount
+# of its own, under the same path, in a compose.override.yaml beside this file.
+name: rs-control
+
+services:
+  broker:
+    image: rs-broker:latest
+    build:
+      context: .
+      dockerfile: agent/Dockerfile.broker
+    container_name: rs-broker
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    # Stopping, it stops the web UI and the Research viewer first: two `docker
+    # stop` of up to 10 s each, and the calls themselves.
+    stop_grace_period: 30s
+    # What this container was made from, filled in by research.py, which leaves a
+    # running container alone while it is the same.
+    labels:
+      research.broker.entry: "${RS_BROKER_ENTRY:-}"
+    env_file: .env
+    environment:
+      RS_DATA: ${RS_DATA:?set it in .env}
+      # The user RS runs as: the one who runs research.py.
+      RS_UID: ${RS_UID:-1000}
+      RS_GID: ${RS_GID:-1000}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${RS_DATA}:${RS_DATA}

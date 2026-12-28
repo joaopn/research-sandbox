@@ -38,11 +38,9 @@ import os
 import re
 import secrets
 import shlex
-import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 from pathlib import Path
@@ -139,10 +137,7 @@ def cmd_images_outdated(args: argparse.Namespace) -> None:
 
 def cmd_start(args: argparse.Namespace) -> None:
     """`_start_fleet`, one at a time, with its outcome recorded (broker.set_start_state)."""
-    rscore.check_not_root()
     _preflight()
-    load_config()           # a .env the preflight just made was not read yet
-    _require_locations()
     paths.start_lock().parent.mkdir(parents=True, exist_ok=True)
     with open(paths.start_lock(), "a") as lock_f:
         try:
@@ -347,6 +342,12 @@ def cmd_broker_run_container(_: argparse.Namespace) -> None:
 def cmd_broker_start_state(_: argparse.Namespace) -> None:
     """Hidden: one word, how RS's last start went: running, ok or failed."""
     print(broker.start_state())
+
+
+def cmd_broker_jobs(_: argparse.Namespace) -> None:
+    """Hidden: the jobs that end when this container does, one a line."""
+    for job in broker.running_jobs():
+        print(job)
 
 
 def cmd_broker_passwd(_: argparse.Namespace) -> None:
@@ -2041,61 +2042,41 @@ def cmd_project_update_agent(args: argparse.Namespace) -> None:
           "catches up at the next update while it runs, or when re-created.")
 
 
-def cmd_webui_cert_tailscale() -> None:
-    """Stage a Tailscale-issued Let's Encrypt cert into rs-webui-tls,
-    replacing the auto-generated self-signed cert. Browser ServiceWorker
+def cmd_broker_staged_certificate(_: argparse.Namespace) -> None:
+    """Hidden: the name whose Tailscale certificate the web UI uses, if it does."""
+    print(rscore.staged_tailscale_name() or "")
+
+
+def cmd_broker_stage_certificate(args: argparse.Namespace) -> None:
+    """Hidden: stage the Tailscale certificate given on stdin, as JSON {name, cert,
+    key, address?}, into rs-webui-tls, replacing the auto-generated self-signed
+    cert, and re-create the web UI on it. Browser ServiceWorker
     registration (markdown preview, notebook output rendering, Data
     Wrangler webview, …) requires a publicly-trusted cert; Tailscale
     serves this for free on tailnet names with zero per-device CA
-    install."""
-    # The in-place recreate below rebuilds the webui from .env, so a wildcard
-    # (or non-address) bind is refused before anything is requested or staged
-    # (B162).
+    install. With --renewal, the certificate already staged changes nothing."""
+    given = json.load(sys.stdin)
+    fqdn, cert_pem = given["name"], given["cert"].encode()
+    if args.renewal and rscore.webui_certificate_is_staged(cert_pem):
+        return
+    # The in-place recreate below rebuilds the webui from the settings, so a
+    # wildcard (or non-address) bind is refused before anything is staged (B162).
     bind = read_env_value("WEBUI_BIND") or "127.0.0.1"
     try:
         rscore.webui_bind_address(bind)
     except ValidationError as e:
         die(str(e))
-    if shutil.which("tailscale") is None:
-        die("tailscale CLI not on PATH. Install Tailscale first: "
-            "https://tailscale.com/download")
-    fqdn = _detect_tailscale_fqdn()
-    if not fqdn:
-        die("could not detect tailnet FQDN. Verify with `tailscale status` "
-            "that the daemon is running and the host is registered.")
-
-    print(f"requesting Tailscale cert for {fqdn}...")
-    with tempfile.TemporaryDirectory() as td:
-        cert_path = Path(td) / "cert.pem"
-        key_path = Path(td) / "key.pem"
-        r = run([
-            "tailscale", "cert",
-            "--cert-file", str(cert_path),
-            "--key-file", str(key_path),
-            fqdn,
-        ], capture_output=True)
-        if r.returncode != 0:
-            err = (r.stderr or r.stdout).strip()
-            low = err.lower()
-            if "https" in low and ("not enabled" in low or "not configured" in low):
-                die("HTTPS is not enabled for your tailnet. Toggle it on at "
-                    "https://login.tailscale.com/admin/dns then re-run.\n"
-                    f"  tailscale: {err}")
-            if "operator" in low or "permission" in low or "denied" in low:
-                die("`tailscale cert` requires sudo unless you're the "
-                    "configured tailscaled operator. One-time fix:\n"
-                    "  sudo tailscale up --operator=$USER\n"
-                    f"(raw error: {err})")
-            die(f"tailscale cert failed: {err}")
-        cert_pem = cert_path.read_bytes()
-        key_pem = key_path.read_bytes()
-
-    _stage_webui_cert(cert_pem, key_pem, provider=f"tailscale:{fqdn}")
-    print(f"staged Tailscale cert for {fqdn} into rs-webui-tls")
+    _stage_webui_cert(cert_pem, given["key"].encode(), provider=f"tailscale:{fqdn}")
+    if args.renewal:
+        print(f"renewed the webui's Tailscale certificate for {fqdn}")
+    else:
+        print(f"staged Tailscale cert for {fqdn} into rs-webui-tls")
 
     if container_running(WEBUI_CONTAINER):
         print("recreating webui to pick up new cert...")
         _webui_recreate_in_place()
+    if args.renewal:
+        return
 
     port = read_env_value("WEBUI_PORT") or "7777"
     print()
@@ -2104,7 +2085,7 @@ def cmd_webui_cert_tailscale() -> None:
         print(f"  note: WEBUI_BIND={bind} only accepts loopback connections")
         # Never recommend 0.0.0.0 here: a webui published on every address
         # is reachable from every project at its own bridge gateway.
-        ts_ip = (_detect_tailscale_ipv4()
+        ts_ip = (given.get("address")
                  or "<this host's tailnet address, from `tailscale ip -4`>")
         print(f"  to reach it over the tailnet, set WEBUI_BIND={ts_ip} in RS's "
               "settings and start RS again")
@@ -2183,7 +2164,7 @@ def _start_webui(rebuild: bool) -> None:
     origin_lo, origin_hi = _webui_origin_port_range()
     if origin_lo <= int(port) <= origin_hi:
         die(f"WEBUI_PORT={port} falls inside the origin port range "
-            f"{origin_lo}-{origin_hi}; move one of them in .env")
+            f"{origin_lo}-{origin_hi}; move one of them in RS's settings")
     # The pass-through block, through the helper PortAddRequest's validation
     # uses. These are HOST-netns overlap checks against the HOST port numbers;
     # webui/server.py keeps its own IN-container guard against the fixed
@@ -2191,13 +2172,13 @@ def _start_webui(rebuild: bool) -> None:
     try:
         pt_lo, pt_hi = webui_passthrough_port_range()
     except ValidationError as e:
-        die(f"{e} — fix WEBUI_PASSTHROUGH_PORT_LO/HI in .env")
+        die(f"{e} — fix WEBUI_PASSTHROUGH_PORT_LO/HI in RS's settings")
     if pt_lo <= int(port) <= pt_hi:
         die(f"WEBUI_PORT={port} falls inside the pass-through block "
-            f"{pt_lo}-{pt_hi}; move one of them in .env")
+            f"{pt_lo}-{pt_hi}; move one of them in RS's settings")
     if not (pt_hi < origin_lo or origin_hi < pt_lo):
         die(f"the pass-through block {pt_lo}-{pt_hi} overlaps the origin "
-            f"port range {origin_lo}-{origin_hi}; move one of them in .env")
+            f"port range {origin_lo}-{origin_hi}; move one of them in RS's settings")
     # Built while the old one still runs, and not by compose, whose labels would
     # make it another image than the same tree's `images build`. An image
     # without the listen contract is older and binds every address (B156).
@@ -2205,14 +2186,12 @@ def _start_webui(rebuild: bool) -> None:
         rscore._build_image(WEBUI_IMAGE)
     # After the build: it carries the image's content.
     os.environ.update(rscore.webui_compose_env(bind, port, listen_subnet))
-    # A renewed Tailscale certificate is read by a new container (B58).
-    renewed = rscore.refresh_webui_tailscale_cert()
     # The webui reads each project's port list beside its workspace: the
     # ones an earlier RS kept inside it are taken over before it starts.
     _call(rscore.take_over_port_lists, rscore.load_config())
     there = rscore._container_present(WEBUI_CONTAINER)
-    if there and (renewed or rscore.webui_entry_changed()):
-        print("the webui's image, settings or certificate changed; recreating it...")
+    if there and rscore.webui_entry_changed():
+        print("the webui's image or settings changed; recreating it...")
         run_check(["docker", "rm", "-f", WEBUI_CONTAINER])
         there = False
     if there and container_running(WEBUI_CONTAINER):
@@ -2241,8 +2220,9 @@ def cmd_webui(args: argparse.Namespace) -> None:
     cert-tailscale)."""
     action = args.webui_action
     if action == "cert-tailscale":
-        cmd_webui_cert_tailscale()
-        return
+        # Tailscale is on the machine, and research.py there does this command.
+        die("run this on the machine, in RS's checkout: "
+            "python3 research.py webui cert-tailscale")
     if action == "import":
         target = getattr(args, "project", None)
         if target:
@@ -2897,6 +2877,12 @@ def build_parser() -> argparse.ArgumentParser:
         func=cmd_broker_run_container)
     brk_sub.add_parser("__start-state", help=argparse.SUPPRESS).set_defaults(
         func=cmd_broker_start_state)
+    brk_sub.add_parser("__jobs", help=argparse.SUPPRESS).set_defaults(func=cmd_broker_jobs)
+    brk_sub.add_parser("__staged-certificate", help=argparse.SUPPRESS).set_defaults(
+        func=cmd_broker_staged_certificate)
+    sc = brk_sub.add_parser("__stage-certificate", help=argparse.SUPPRESS)
+    sc.add_argument("--renewal", action="store_true")
+    sc.set_defaults(func=cmd_broker_stage_certificate)
     rb = brk_sub.add_parser("__run-build", help=argparse.SUPPRESS)  # detached build child
     rb.add_argument("op_id")
     rb.add_argument("verb")
@@ -4079,8 +4065,9 @@ def _require_locations() -> None:
 def main() -> None:
     args = build_parser().parse_args()
     # The container's own process goes on with a setting RS refuses: the start it
-    # runs ends with that error, and the record of that start is what tells.
-    if args.func in (cmd_broker_run_container, cmd_broker_start_state):
+    # runs ends with that error, and the record of that start is what tells. Its
+    # jobs are asked for before a corrected setting makes the container again.
+    if args.func in (cmd_broker_run_container, cmd_broker_start_state, cmd_broker_jobs):
         args.func(args)
         return
     try:
@@ -4089,10 +4076,10 @@ def main() -> None:
         # A refused .env value (e.g. a SANDBOX_DNS entry that is not a public
         # IPv4 address) is one line, before anything is touched, on every verb.
         die(str(e))
-    # Where RS keeps its files, checked before anything is touched, on every verb;
-    # `start` checks it itself, once it has made a missing .env. The two commands
-    # on the image set use none of those files, so they run without the settings.
-    if args.func not in (cmd_start, cmd_images_list, cmd_images_build):
+    # Where RS keeps its files, checked before anything is touched, on every verb.
+    # The two commands on the image set use none of those files, so they run
+    # without the settings.
+    if args.func not in (cmd_images_list, cmd_images_build):
         _require_locations()
     args.func(args)
 

@@ -11578,23 +11578,12 @@ def build_project_container_docker_args(
 
 
 def _preflight() -> None:
-    """Sanity checks + idempotent one-time bootstrap (.env, images)."""
+    """Sanity checks."""
     if not shutil.which("docker"):
         die("docker not found on PATH. Install Docker Engine first.")
     r = run(["docker", "info"], capture_output=True)
     if r.returncode != 0:
         die("docker daemon is not reachable. Start it and try again.")
-
-    env_path = SCRIPT_DIR / ".env"
-    # With RS_DATA in the environment the settings come from there: no file to make.
-    if not env_path.exists() and not os.environ.get("RS_DATA"):
-        example = SCRIPT_DIR / ".env.example"
-        if example.exists():
-            env_path.write_text(example.read_text())
-            print(f"created {env_path.name} (copied from .env.example)")
-        else:
-            env_path.write_text("")
-            print(f"created empty {env_path.name}")
 
 
 def _parse_env_pins(path: Path) -> dict[str, str]:
@@ -40947,15 +40936,6 @@ def _version_from_output(r: subprocess.CompletedProcess) -> str | None:
     return m.group(1) if m else None
 
 
-def check_not_root() -> None:
-    """Refuse `research start` for root: the user inside every project gets the
-    ids of the user RS runs as, and no project runs as root (agent/rs-boot-user)."""
-    if 0 in (os.getuid(), os.getgid()):
-        die("research-sandbox is not run as root: the user inside every project gets "
-            "the user and group ids RS runs under. Run it as an ordinary user who may "
-            "use Docker, without sudo; see docs/user-guide/prerequisites.md.")
-
-
 def check_engine_floor() -> None:
     """Refuse `research start` below the Engine / compose versions that honour
     gateway priority (see GATEWAY_PRIORITY). Fail-closed: an unreadable
@@ -41131,41 +41111,6 @@ def wire_registry_to_projects() -> None:
     if not container_running(REGISTRY_CONTAINER):
         return
     _attach_registry_to_all_projects()
-
-
-def _detect_tailscale_fqdn() -> str | None:
-    """Read the host's tailnet FQDN from `tailscale status --json`. Returns
-    None if tailscale isn't installed, the daemon isn't running, or the
-    host hasn't joined a tailnet."""
-    if shutil.which("tailscale") is None:
-        return None
-    r = run(["tailscale", "status", "--json"], capture_output=True)
-    if r.returncode != 0:
-        return None
-    try:
-        data = json.loads(r.stdout)
-    except json.JSONDecodeError:
-        return None
-    fqdn = (data.get("Self") or {}).get("DNSName", "")
-    return fqdn.rstrip(".") or None
-
-
-def _detect_tailscale_ipv4() -> str | None:
-    """Read the host's tailnet IPv4 from `tailscale ip -4` (one bare
-    address per line). Returns the first line that parses as an IPv4
-    address, or None if tailscale isn't installed, the command fails, or
-    no line parses. No range check: a tailnet can use a custom IP pool."""
-    if shutil.which("tailscale") is None:
-        return None
-    r = run(["tailscale", "ip", "-4"], capture_output=True)
-    if r.returncode != 0:
-        return None
-    for line in (r.stdout or "").splitlines():
-        try:
-            return str(ipaddress.IPv4Address(line.strip()))
-        except ValueError:
-            continue
-    return None
 
 
 def _webui_tls_volume() -> str:
@@ -41431,100 +41376,47 @@ def _read_webui_tls_marker(volume: str) -> str | None:
         return None
 
 
-def _fetch_tailscale_cert(fqdn: str) -> tuple[bytes | None, bytes | None, str]:
-    """`tailscale cert` for `fqdn` into a temp dir: (cert, key, "") or
-    (None, None, the error). The same invocation `research webui
-    cert-tailscale` makes; never raises for a missing binary or file."""
-    with tempfile.TemporaryDirectory() as td:
-        cert_path = Path(td) / "cert.pem"
-        key_path = Path(td) / "key.pem"
-        try:
-            r = run(["tailscale", "cert",
-                     "--cert-file", str(cert_path),
-                     "--key-file", str(key_path),
-                     fqdn], capture_output=True)
-            if r.returncode != 0:
-                return None, None, ((r.stderr or r.stdout or "").strip()
-                                    or f"exit {r.returncode}")
-            return cert_path.read_bytes(), key_path.read_bytes(), ""
-        except OSError as e:
-            return None, None, f"{type(e).__name__}: {e}"
-
-
-def _webui_container_ids() -> tuple[int, int] | None:
-    """The uid:gid the existing webui container runs as; None when there is no
-    webui container. No recorded user, or a user NAME, is the image's uid."""
-    u = webui_container_user()
-    if u is None:
-        return None
-    uid_s, _, gid_s = u.partition(":")
-    if not gid_s:
-        gid_s = uid_s
-    if uid_s.isdigit() and gid_s.isdigit():
-        return int(uid_s), int(gid_s)
-    return WEBUI_IMAGE_UID, WEBUI_IMAGE_UID
-
-
-def refresh_webui_tailscale_cert() -> bool:
-    """Ask Tailscale for the current certificate of the name the operator
-    staged with `research webui cert-tailscale`, and install it when it is a
-    different one. True only when a new certificate was staged. Warns on
-    stderr and returns False on every failure; never aborts the caller."""
+def staged_tailscale_name() -> str | None:
+    """The host name whose Tailscale certificate the operator staged with
+    `research webui cert-tailscale` and the webui still has, for its renewal;
+    None when there is none. Warns on stderr when the record or the volume is
+    not what RS wrote."""
     rec = _read_webui_tls_record()
     if rec is None:
-        return False
+        return None
     if not run_quiet(["docker", "image", "inspect", WEBUI_IMAGE]):
-        return False
+        return None
     volume = _webui_tls_volume()
     if not run_quiet(["docker", "volume", "inspect", volume]):
-        return False
+        return None
     path = paths.webui_tls_record_file()
     if not rec:
         print(f"warning: {path} is not a record RS wrote; renewal skipped "
               f"(run 'research webui cert-tailscale' to rewrite it)", file=sys.stderr)
-        return False
+        return None
     provider = rec["provider"]
     if not provider.startswith("tailscale:"):
-        return False
+        return None
     fqdn = provider[len("tailscale:"):]
     if not _valid_tailscale_fqdn(fqdn):
         print(f"warning: {path} does not hold a valid Tailscale host name; renewal "
               f"skipped (run 'research webui cert-tailscale' to rewrite it)",
               file=sys.stderr)
-        return False
+        return None
     marker = _read_webui_tls_marker(volume)
     if (marker or "").strip() != provider:
         print(f"warning: the webui's certificate is no longer the Tailscale "
               f"certificate RS staged for {fqdn}; renewal skipped. Run 'research "
               f"webui cert-tailscale' to restage it, or delete {path} to stop "
               f"renewing", file=sys.stderr)
-        return False
-    if shutil.which("tailscale") is None:
-        print(f"warning: the tailscale CLI is not on PATH, so the webui's "
-              f"certificate for {fqdn} is not renewed; browsers refuse it once it "
-              f"expires (run 'research webui cert-tailscale' once tailscale is "
-              f"back)", file=sys.stderr)
-        return False
-    cert, key, err = _fetch_tailscale_cert(fqdn)
-    if cert is None or key is None:
-        print(f"warning: could not renew the webui's Tailscale certificate for "
-              f"{fqdn}: {err} (run 'research webui cert-tailscale' to retry)",
-              file=sys.stderr)
-        return False
-    if hashlib.sha256(cert).hexdigest() == rec["cert_sha256"]:
-        return False
-    try:
-        _stage_webui_cert(cert, key, provider=provider)
-        ids = _webui_container_ids()
-        if ids is not None:
-            _ensure_webui_volume_ownership(*ids)
-    except (SystemExit, OSError) as e:
-        detail = f" ({e})" if isinstance(e, OSError) else " (see the error above)"
-        print(f"warning: could not install the renewed Tailscale certificate for "
-              f"{fqdn}{detail}; the webui keeps the one it has", file=sys.stderr)
-        return False
-    print(f"renewed the webui's Tailscale certificate for {fqdn}")
-    return True
+        return None
+    return fqdn
+
+
+def webui_certificate_is_staged(cert_pem: bytes) -> bool:
+    """Is this the certificate RS staged last?"""
+    return ((_read_webui_tls_record() or {}).get("cert_sha256")
+            == hashlib.sha256(cert_pem).hexdigest())
 
 
 def webui_listen_subnet() -> str:
@@ -41558,21 +41450,6 @@ def webui_image_has_listen_contract() -> bool:
              f'{{{{index .Config.Labels "{WEBUI_LISTEN_LABEL}"}}}}'],
             capture_output=True)
     return r.returncode == 0 and r.stdout.strip() == WEBUI_LISTEN_LABEL_VALUE
-
-
-def webui_container_user() -> str | None:
-    """The `uid:gid` the existing webui container runs as (its Config.User).
-
-    None when the container-scoped inspect fails, i.e. there is no webui
-    container (a bare inspect would also answer for the rs-webui IMAGE); ""
-    when the container carries no user (it then runs as the image's baked
-    uid). The None/str split IS the presence read, so callers need no second
-    inspect."""
-    r = run(["docker", "container", "inspect", WEBUI_CONTAINER,
-             "-f", "{{.Config.User}}"], capture_output=True)
-    if r.returncode != 0:
-        return None
-    return (r.stdout or "").strip()
 
 
 def _parse_webui_address(value: str):

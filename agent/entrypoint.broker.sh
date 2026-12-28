@@ -37,7 +37,11 @@ if [ "$(id -u)" = 0 ]; then
             0* | *[!0-9]*) fail "RS_UID and RS_GID must be the ids of an ordinary user and group, and they are $uid and $gid." ;;
         esac
     done
-    [ "$*" != "broker __run-container" ] || check_data_folder
+    if [ "$*" = "broker __run-container" ]; then
+        check_data_folder
+        # How an earlier start went, left by a container that was killed.
+        rm -f "${RS_CACHE:-$RS_DATA/cache}/run/start-state"
+    fi
     socket=/var/run/docker.sock
     if [ -S "$socket" ]; then
         groups=--groups=$(stat -L -c %g "$socket")

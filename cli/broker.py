@@ -3335,9 +3335,10 @@ def _dev_box_lock_path(op_id: str) -> Path:
 def _write_dev_box_lock(op_id: str, pid: int, verb: str = "",
                         target: str = "", cancelled: bool = False) -> None:
     # The verb is recorded so the Gitea gate can see an upgrade from its spawn,
-    # before its child reaches the gitea lock; the target (a build's repo) so
-    # a reader can say what each job works on; `cancelled` is the Cancel
-    # verb's record, which the job reads to say how it ended.
+    # before its child reaches the gitea lock; the target (a build's repo, a
+    # provision's project) so a reader can say what each job works on;
+    # `cancelled` is the Cancel verb's record, which the job reads to say how it
+    # ended.
     paths.dev_box_locks_dir().mkdir(parents=True, exist_ok=True)
     record = {"pid": pid, "verb": verb}
     if target:
@@ -3364,8 +3365,8 @@ def _read_dev_box_lock(op_id: str) -> dict:
 
 
 def _live_dev_lane_ops() -> list[dict]:
-    """Every dev-lane op whose child is alive: [{op_id, verb}], plus `target`
-    (the repo) for an image build."""
+    """Every dev-lane op whose child is alive: [{op_id, verb}], plus `target`:
+    the repo of an image build, the project of a provision."""
     out = []
     try:
         names = sorted(paths.dev_box_locks_dir().glob("*.json"))
@@ -3378,7 +3379,7 @@ def _live_dev_lane_ops() -> list[dict]:
         holder = _read_dev_box_lock(op_id)
         op = {"op_id": op_id, "verb": holder.get("verb") or ""}
         if holder.get("target"):
-            op["target"] = holder["target"]     # a build's repo
+            op["target"] = holder["target"]
         out.append(op)
     return out
 
@@ -4381,10 +4382,9 @@ def dispatch(verb, args, token=None, tokens=None, *, op_id=None,
                             {"ok": True, "result": {"op_id": op_id, "started": True}})
         _prune_dead_dev_box_locks()
         pid = spawn_dev_box(op_id, verb, safe)   # detached child, args via stdin
-        if verb == "dev_image_build":            # PARENT writes, post-spawn only
-            _write_dev_box_lock(op_id, pid, verb, target=safe.get("repo") or "")
-        else:
-            _write_dev_box_lock(op_id, pid, verb)
+        # PARENT writes, post-spawn only
+        _write_dev_box_lock(op_id, pid, verb, target=safe.get("repo") or
+                            safe.get("project") or safe.get("name") or "")
         return _audited(principal, "ok",
                         {"ok": True, "result": {"op_id": op_id, "started": True}})
 
@@ -4856,6 +4856,44 @@ def _stop_webui() -> None:
 # The container's own process
 # ---------------------------------------------------------------------------
 
+# What each detached job does, for running_jobs; {} is what it works on.
+_JOB_TEXTS = {
+    "create": "creating project {}", "destroy": "destroying project {}",
+    "start": "starting project {}", "stop": "stopping project {}",
+    "update": "updating project {}",
+    "agents_update": "updating the agents of project {}",
+    "dev_project_provision": "creating project {}",
+    "dev_box_provision": "creating a dev box in project {}",
+    "dev_image_build": "building the image of {}",
+    "dev_gitea_upgrade": "upgrading Gitea",
+    "dev_gitea_rollback": "going back to the previous Gitea",
+    "rebuild": "rebuilding all images",
+    "services_backup": "backing up the services",
+    "services_backup_copy": "preparing a backup for its download",
+    "services_restore": "restoring the services",
+    "stealth_browser_pull": "downloading the stealth browser",
+    **{verb: "starting {}" for verb in ("mcp_gateway_start", "aldine_on", "runner_on",
+                                        "mcp_server_start")},
+    **{verb: "restarting {}" for verb in ("aldine_restart", "runner_restart",
+                                          "mcp_server_restart")},
+    "mcp_run_add": "adding {}", "mcp_run_edit": "changing {}", "mcp_run_update": "updating {}",
+}
+
+
+def running_jobs() -> list[str]:
+    """Every detached job in flight, waiting ones included, in the operator's
+    words: a stop of the container ends them all."""
+    jobs = [(op["verb"], op["project"])
+            for op in [*_live_create_import_records(), *_live_lifecycle_ops()]]
+    jobs += [(op["verb"], op.get("target", "")) for op in _live_dev_lane_ops()]
+    jobs += [(op["verb"], _build_target_name(op["target"])) for op in _live_build_ops()]
+    texts = [_JOB_TEXTS.get(verb, "making {}").format(target) for verb, target in jobs]
+    for op_id in _live_review_ops():
+        rec = _read_review_lock(op_id)
+        what = f"commit {rec['commit']}" if rec.get("commit") else f"pull request {rec.get('pr')}"
+        texts.append(f"reviewing {what} of {rec.get('repo')}")
+    return texts
+
 
 def set_start_state(state: str) -> None:
     """Record how RS's start goes: `running`, `ok` or `failed`. The image's
@@ -4868,9 +4906,14 @@ def start_state() -> str:
     """The recorded word; `running` when there is none: the container removes it
     when it ends, and its next start has not written one yet."""
     try:
-        return paths.start_state_file().read_text().strip()
+        state = paths.start_state_file().read_text().strip()
     except FileNotFoundError:
         return "running"
+    # The container's own start ends before its broker answers: until then a
+    # login in the web UI fails, so the start is not over for whoever waits on it.
+    if state == "ok" and not paths.broker_socket_file().exists():
+        return "running"
+    return state
 
 
 def run_container() -> None:
