@@ -7,6 +7,10 @@ to the root. Its optional `pins` names a file of KEY=VALUE lines. An image is
 built with `--build-arg KEY=VALUE` for each pin whose `ARG KEY` its Dockerfile
 declares, and with nothing else. Compose builds the router from
 cli/docker-compose.yml, which names the same folder.
+
+A published set is in a registry as `<registry>/<name>:<version>`, and its
+rs-broker image names both (agent/Dockerfile.broker): that RS pulls the set
+instead of building it.
 """
 
 from __future__ import annotations

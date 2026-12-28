@@ -109,6 +109,11 @@ def versions_local_file() -> Path:
     return node_dir() / "versions.local.env"
 
 
+def pulled_version_file() -> Path:
+    """The version of the images the last start pulled (rscore.pull_image_set)."""
+    return node_dir() / "pulled-version"
+
+
 def broker_passwd_file() -> Path:
     return node_dir() / "broker-passwd.json"
 

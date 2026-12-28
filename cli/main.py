@@ -161,6 +161,8 @@ def _start_fleet(rebuild: bool) -> None:
     enabled shared MCPs, re-wire gitea, and bring the browser UI up last."""
     rscore.check_compose_projects()
     rscore.check_engine_floor()
+    if not rscore.start_builds(rebuild):
+        _call(rscore.pull_image_set)
     _build_images(force=rebuild)
     # A rebuild renews the stale downloads too. One that fails keeps its old
     # copy, RS still comes up, and the command ends with the error (below).
@@ -185,10 +187,9 @@ def _start_fleet(rebuild: bool) -> None:
     # First: a shared container attached to a removed network cannot start.
     for c, net in rscore.detach_dead_networks():
         print(f"{c}: detached from {net}, a network that no longer exists")
-    # Built from this tree at every start, re-created only when what it is
-    # built from (or its compose entry) changed: every running project's open
-    # connections pass through it.
-    rscore.start_router()
+    # Re-created only when its image's content (or its compose entry) changed:
+    # every running project's open connections pass through it.
+    rscore.start_router(rebuild)
     # Every shared container RS connects to project networks must keep its
     # default route on rs-sandbox (docker would otherwise pick the first
     # project network by name). New containers are born pinned; this heals the
@@ -253,7 +254,7 @@ def _start_fleet(rebuild: bool) -> None:
     # failure warns and the start carries on.
     rscore.start_mcp_gateway_with_fleet(rebuild=rebuild)
     # RS's image for MCP servers run from a package (cached; a failure warns).
-    rscore.start_mcp_runner_with_fleet()
+    rscore.start_mcp_runner_with_fleet(rebuild)
     # The MCP servers RS runs (each not stopped by the operator): back up with
     # their route out re-injected and the gateway on their networks. A
     # failure warns and the start carries on. Rebuild all never touches them
@@ -270,9 +271,10 @@ def _start_fleet(rebuild: bool) -> None:
     # failure warns.
     rscore.resume_aldine_with_fleet()
     # The search service, only when the operator turned it on: rebuilt from
-    # this tree (cached), re-created when its code or pins changed (the staged
-    # images are kept), its route re-injected. A failure warns.
-    rscore.resume_search_with_fleet()
+    # this tree (cached) unless RS pulls its images, re-created when its code or
+    # pins changed (the staged images are kept), its route re-injected. A
+    # failure warns.
+    rscore.resume_search_with_fleet(rebuild)
     # The browser UI and the Research viewer beside it. Last: it is the
     # operator's way in, so it opens onto a fleet that is up.
     _start_webui(rebuild)

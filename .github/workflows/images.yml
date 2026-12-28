@@ -71,7 +71,7 @@ jobs:
       - name: Build the images
         run: |
           set -euo pipefail
-          python3 research.py images build
+          RS_VERSION="$TAG" RS_REGISTRY="$REGISTRY" python3 research.py images build
           df -h /
       - name: Upload the images
         run: |

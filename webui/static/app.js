@@ -5348,6 +5348,9 @@ function renderSoftwareScreen(view, result) {
     const refreshAllBtn = el("button", { class: "btn-small" }, ["Refresh all"]);
     refreshAllBtn.onclick = () => swRefreshAllDialog(view, refreshTargets);
     view.appendChild(el("div", { class: "sw-section" }, [
+        result.version ? "RS " + result.version : "RS, built from a checkout",
+    ]));
+    view.appendChild(el("div", { class: "sw-section" }, [
         el("div", { class: "sw-section-head" }, [el("h3", {}, ["Dists"]), refreshAllBtn]),
         el("div", { class: "sw-table sw-dists" }, distRows),
         ...distHints,
@@ -12293,7 +12296,7 @@ function runnerBarParts(view, a, refresh) {
             confirmLabel: "Restart",
             payload: { verb: "runner_restart" },
             landing: view.__rsRender || renderRunnerInto,
-            body: [el("p", {}, ["The runner's images are built first, then it stops "
+            body: [el("p", {}, ["The runner's images are prepared first, then it stops "
                 + "and comes back on this installation's version. While it restarts, "
                 + "calls to it fail. Running and waiting searches and reviews end, and the results "
                 + "nobody collected are lost. Every project and box stays connected."

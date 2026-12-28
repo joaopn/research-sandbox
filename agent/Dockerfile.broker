@@ -17,6 +17,12 @@ COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec
 RUN mkdir -m 1777 /home/broker
 ENV HOME=/home/broker PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
+# The version RS was published as and the registry its images are in, given by the
+# job that publishes them; empty in an image built from a checkout.
+ARG RS_VERSION=
+ARG RS_REGISTRY=
+ENV RS_VERSION=$RS_VERSION RS_REGISTRY=$RS_REGISTRY
+
 COPY . /opt/research-sandbox
 COPY --chmod=755 agent/entrypoint.broker.sh /usr/local/bin/research
 WORKDIR /opt/research-sandbox

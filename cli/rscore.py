@@ -9946,9 +9946,10 @@ def _image_content(ref: str) -> str:
 ROUTER_KEPT_IMAGE = "rs-router-kept"
 
 
-def start_router() -> None:
-    """Build the router's image from this tree (cached: seconds) and bring the
-    router up, re-creating it only when something changed.
+def start_router(rebuild: bool) -> None:
+    """Build the router's image from this tree (cached: seconds), unless RS pulls
+    its images (start_builds), and bring the router up, re-creating it only when
+    something changed.
 
     Built at every start because its firewall scripts live in its image: an
     older image would hand the current resolver list to a script that ignores
@@ -9968,7 +9969,8 @@ def start_router() -> None:
     image_id, _, name = (r.stdout or "").strip().partition(" ")
     kept = bool(name) and run_quiet(["docker", "tag", image_id, ROUTER_KEPT_IMAGE])
     try:
-        run_check([*COMPOSE_CMD, "build", "router"], env=env)
+        if start_builds(rebuild):
+            run_check([*COMPOSE_CMD, "build", "router"], env=env)
         if kept:
             before = _image_content(ROUTER_KEPT_IMAGE)
             if before and before == _image_content(name):
@@ -16625,6 +16627,55 @@ def _image_set_refusals():
         die(str(e))
 
 
+# What a published rs-broker image has in its environment (agent/Dockerfile.broker):
+# the version RS was published as, and the registry that holds the set.
+_PUBLISHED_KEYS = ("RS_VERSION", "RS_REGISTRY")
+
+
+def rs_version() -> str:
+    """The version this RS was published as, "" when it was built from a checkout."""
+    return os.environ.get("RS_VERSION", "")
+
+
+def start_builds(rebuild: bool) -> bool:
+    """Whether a start builds RS's images: always from a checkout, and for a
+    published RS, which pulls them (pull_image_set), only when asked to."""
+    return rebuild or not rs_version()
+
+
+def pull_image_set() -> None:
+    """Have the images of this RS's version on the machine: the ones that are
+    missing, or the whole set when the last start had another version."""
+    with _image_set_refusals():
+        images = image_set.images()
+    record = paths.pulled_version_file()
+    if record.exists() and record.read_text().strip() == rs_version():
+        _pull_images(_missing_images(images))
+        return
+    _pull_images(images)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    _write_whole(record, rs_version() + "\n")
+
+
+def _missing_images(images: "list[image_set.Image]") -> "list[image_set.Image]":
+    return [i for i in images if not run_quiet(["docker", "image", "inspect", i.tag])]
+
+
+def _pull_images(images: "list[image_set.Image]") -> None:
+    """Pull images of the published set, and only then give each its local name:
+    a pull that fails leaves the images there were, all of one version."""
+    refs = {i.tag: f"{os.environ.get('RS_REGISTRY', '')}/{i.name}:{rs_version()}"
+            for i in images}
+    for ref in refs.values():
+        print(f"downloading {ref}...", flush=True)
+        r = run(["docker", "pull", "--quiet", ref], capture_output=True)
+        if r.returncode != 0:
+            raise ValidationError(f"RS's image {ref} could not be downloaded: "
+                                  + " ".join(r.stderr.split()))
+    for tag, ref in refs.items():
+        run_check(["docker", "tag", ref, tag])
+
+
 def _fleet_images() -> list[str]:
     """The images Rebuild all builds first, bottom-up so each FROM resolves to
     the just-built layer rather than a stale cached copy: the project and box
@@ -16688,7 +16739,8 @@ def images_build(names: Sequence[str]) -> None:
     """`research images build`: the named images, or the whole set, in the
     file's order. It reads no setting and nothing in RS's data folder, so a
     fresh clone can run it: the pins are the tracked ones, without this
-    installation's local versions. Starts no container."""
+    installation's local versions, and what the publishing job, or a published
+    RS, has in its environment. Starts no container."""
     with _image_set_refusals():
         images = image_set.images()
         pins_file = image_set.pins_file()
@@ -16697,6 +16749,7 @@ def images_build(names: Sequence[str]) -> None:
             die(f"no such image: {', '.join(unknown)}. The images are: "
                 f"{', '.join(i.name for i in images)}")
         pins = _parse_env_pins(pins_file) if pins_file else {}
+        pins.update({k: os.environ[k] for k in _PUBLISHED_KEYS if k in os.environ})
         builds = [(i.tag, image_set.build_argv(i, pins)) for i in images
                   if not names or i.name in names]
     if not shutil.which("docker"):
@@ -17024,6 +17077,7 @@ def software_status() -> dict:
         a.update(override=a["key"] in override, base=base.get(a["key"]))
 
     return {
+        "version": rs_version() or None,
         "docker_ok": docker_ok,
         **downloads,
         "images": images,
@@ -27566,13 +27620,13 @@ def _mcp_gateway_build() -> bool:
 def start_mcp_gateway_with_fleet(rebuild: bool = False) -> None:
     """`research start`'s step: build the gateway's image and bring the gateway
     up — or WARN and carry on: nothing else in the fleet depends on it. The
-    image is built at EVERY start (cached: seconds), as the router's is: the
-    host's wiring code and the gateway's program must be the same version, and
-    a start after an upgrade would otherwise keep running the old program.
-    `rebuild` is accepted for the caller's symmetry; the build is the same."""
+    image is built at EVERY start (cached: seconds), as the router's is, unless
+    RS pulls its images (start_builds): the host's wiring code and the gateway's
+    program must be the same version, and a start after an upgrade would
+    otherwise keep running the old program."""
     try:
         _clear_cut_off_restore()
-        if True:
+        if start_builds(rebuild):
             print(f"building {MCP_GATEWAY_IMAGE}...")
             if not _mcp_gateway_build():
                 if not _mcp_gateway_image_id(None):
@@ -28904,10 +28958,13 @@ def _mcp_runner_build() -> bool:
     return _build_here(mcp_run.RUNNER_IMAGE)
 
 
-def start_mcp_runner_with_fleet() -> None:
-    """`research start`'s step: build RS's image for package servers (cached),
-    or WARN and carry on — the servers already installed keep the image they
-    were installed with; only a new install needs it."""
+def start_mcp_runner_with_fleet(rebuild: bool) -> None:
+    """`research start`'s step: build RS's image for package servers (cached)
+    unless RS pulls its images (start_builds), or WARN and carry on — the
+    servers already installed keep the image they were installed with; only a
+    new install needs it."""
+    if not start_builds(rebuild):
+        return
     print(f"building {mcp_run.RUNNER_IMAGE}...")
     if _mcp_runner_build():
         return
@@ -31025,12 +31082,21 @@ def _search_image_content(ref: str, deadline: float | None = None) -> str:
     return mcp_run.runner_identity(r.stdout or "")[1] if r.returncode == 0 else ""
 
 
-def _search_build_images(pins: dict) -> None:
+def _search_ensure_images(progress, pins: dict, rebuild: bool = False) -> None:
     """Build the service, the search agent's and the two browser sidecars'
     images from this tree, the sidecars with their checked pins as build args
     (cached: seconds when nothing changed; the first browser build fetches
-    Chromium, minutes). Unbounded: the build lane, the host command and
+    Chromium, minutes), or, when RS pulls its images (start_builds), pull the
+    ones that are missing. Unbounded: the build lane, the host command and
     `research start`."""
+    if not start_builds(rebuild):
+        try:
+            _pull_images(_missing_images([image_set.find(i)
+                                         for i in search.SEARCH_IMAGES]))
+        except (ValidationError, image_set.ImageSetError) as e:
+            raise search.SearchError(str(e)) from None
+        return
+    progress.step("build", "building the runner's images")
     if not _search_image_id(SANDBOX_DIND_IMAGE):
         raise search.SearchError(
             "the project images are not built on this computer, and the "
@@ -31454,7 +31520,8 @@ def _search_ensure_searxng() -> None:
                                  + (f" ({ensured.get('searxng')})" if ensured else ""))
 
 
-def _search_up(progress, *, restart: bool = False, stealth: bool = False) -> None:
+def _search_up(progress, *, restart: bool = False, stealth: bool = False,
+               rebuild: bool = False) -> None:
     """Make the service run this installation's code and pins, answering,
     staged, handed its settings and token. Idempotent. The gateway's list is
     left as it is: Search's switch decides what is on it.
@@ -31462,7 +31529,8 @@ def _search_up(progress, *, restart: bool = False, stealth: bool = False) -> Non
     refusal is a SearchError. `restart`: the running service is stopped once
     its images are built (it answers until then). `stealth`: the pinned stealth
     browser is downloaded when it is not there, last, so a download that fails
-    leaves the service up without that tier."""
+    leaves the service up without that tier. `rebuild`: its images are built
+    even when RS pulls them."""
     pins = _search_pins()
     agent = _search_harness(_search_settings())     # a damaged settings file refuses first
     _search_accounts()                  # so does a damaged account
@@ -31485,8 +31553,7 @@ def _search_up(progress, *, restart: bool = False, stealth: bool = False) -> Non
         raise search.SearchError("cannot record on the host that the runner "
                                  f"is on ({e.strerror or 'write failed'})") from None
 
-    progress.step("build", "building the runner's images")
-    _search_build_images(pins)
+    _search_ensure_images(progress, pins, rebuild)
     progress.step("pull", "fetching SearXNG")
     _search_pull_searxng(pins)
 
@@ -31599,8 +31666,7 @@ def stealth_browser_pull(progress=None) -> dict:
     try:
         _clear_cut_off_restore(progress)
         pins = _search_pins()
-        progress.step("build", "building the runner's images")
-        _search_build_images(pins)
+        _search_ensure_images(progress, pins)
         _search_stealth_item_up()
         held = _search_stealth_state(pins)
         if held == "downloaded":
@@ -31814,7 +31880,7 @@ def search_status(deadline: float | None = None) -> dict:
     return out
 
 
-def resume_search_with_fleet() -> None:
+def resume_search_with_fleet(rebuild: bool) -> None:
     """`research start`'s step: bring a turned-on search service back onto
     this installation's code and pins (re-created when they changed; the
     staged images are kept), or WARN and carry on — nothing else in the fleet
@@ -31822,7 +31888,7 @@ def resume_search_with_fleet() -> None:
     if not _cut_off_restore_cleared("the runner") or not search.is_on():
         return
     try:
-        _search_up(_NULL_PROGRESS)
+        _search_up(_NULL_PROGRESS, rebuild=rebuild)
         print(f"{search.SERVICE_CONTAINER} is running")
     except search.SearchError as e:
         print(f"warning: the runner could not be resumed: {e}", file=sys.stderr)
