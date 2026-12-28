@@ -6820,9 +6820,6 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # is honest and build_project_container_docker_args skips the runtime block.
     dind_mode = "none" if is_docker else select_dind_mode(
         (req.dind.value if req.dind is not None else None) or cfg.default_dind)
-    refusal = sysbox_refusal(dind_mode)
-    if refusal:
-        raise ValidationError(refusal)
 
     # Egress: locked unless the create names another mode.
     egress = req.egress.value if req.egress is not None else Egress.LOCKED.value
@@ -7892,14 +7889,13 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
     RS made (a Docker-in-Docker one in another shape, a plain Docker one from
     before RS's helper-command layout), one of the old research type, one whose
     last Update did not finish, one whose folder or container record is missing
-    from the host, one whose container was made for another data folder, and one
-    the machine's Sysbox is too old for, are refused before anything of them is
-    touched, and the refusals are raised once, after every other project
-    started. What was saved for a project while it was stopped is applied as it
-    starts; what cannot be is reported and waits for the next start. A named
-    project whose container is gone gets a new one from its records
-    (_start_lost_container); a start of all makes none. Fail-explicit: a start
-    that dies aborts (no swallow)."""
+    from the host, and one whose container was made for another data folder, are
+    refused before anything of them is touched, and the refusals are raised once,
+    after every other project started. What was saved for a project while it was
+    stopped is applied as it starts; what cannot be is reported and waits for the
+    next start. A named project whose container is gone gets a new one from its
+    records (_start_lost_container); a start of all makes none. Fail-explicit: a
+    start that dies aborts (no swallow)."""
     if cfg is None:
         cfg = load_config()
     progress = progress or _NULL_PROGRESS
@@ -7985,12 +7981,6 @@ def start(req: StartStopRequest, cfg: "Config" | None = None,
             found.append(OldInstructions("start-refused", c["project"],
                                          reason=PROJECT_OLD_SHAPE))
             continue
-        if dind:
-            refusal = sysbox_refusal(record["dind_mode"])
-            if refusal:
-                found.append(OldInstructions("start-refused", c["project"],
-                                             reason=refusal))
-                continue
         # A reserved entry left in the port list is dropped and said once; the
         # start reconciles from the clean file.
         _drop_reserved_port_entries(c["project"], cfg, progress)
@@ -8579,12 +8569,6 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
             return UpdateResult(project=project, rebuilt=False,
                                 effort_dropped=effort_dropped)
 
-    # Everything below makes the new container: a Sysbox it cannot run on is
-    # refused here, before the rebuild and before the project is touched.
-    refusal = sysbox_refusal(record["dind_mode"])
-    if refusal:
-        raise ValidationError(refusal)
-
     if req.rebuild:
         progress.step("rebuild", "rebuilding images")
         print("rebuilding images...")
@@ -8842,12 +8826,6 @@ FORWARDING_SYSCTL = "net.ipv4.ip_forward"
 NO_FORWARDING_RUN_ARGS = ("--sysctl", f"{FORWARDING_SYSCTL}=0")
 ENGINE_VERSION_FLOOR = "29.0.0"
 COMPOSE_VERSION_FLOOR = "2.33.1"
-# The oldest Sysbox RS runs a project with its own Docker under. With an older
-# one, or one whose version cannot be read, such a project is refused at
-# create, Start and Update, and so are the runner and an image build
-# (sysbox_refusal); none of them runs privileged instead. Versions up to 0.7.1
-# have published holes that let root in a project take over the host.
-SYSBOX_VERSION_FLOOR = "0.7.2"
 
 
 def bridge_ifname(network: str) -> str:
@@ -10255,40 +10233,6 @@ def _attached_network_id(container: str, network: str) -> "str | None":
 def sysbox_available() -> bool:
     r = run(["docker", "info", "--format", "{{json .Runtimes}}"], capture_output=True)
     return '"sysbox-runc"' in r.stdout
-
-
-# `sysbox-runc --version` prints a line with its name, then one tab-indented
-# "field: value" line each for edition, version, commit, build and oci-specs.
-_SYSBOX_VERSION_RE = re.compile(r"^\s*version:\s*v?(\d+(?:\.\d+)*)", re.MULTILINE)
-
-
-def _sysbox_version() -> "str | None":
-    """The version of the Sysbox that Docker runs, asked of the program at the
-    path Docker reports for its runtime; None when it cannot be read."""
-    r = run(["docker", "info", "--format", "{{json .Runtimes}}"], capture_output=True)
-    try:
-        path = json.loads(r.stdout)["sysbox-runc"]["path"]
-        r = run([path, "--version"], capture_output=True)
-    except (ValueError, KeyError, TypeError, OSError):
-        return None
-    m = _SYSBOX_VERSION_RE.search(r.stdout) if r.returncode == 0 else None
-    return m.group(1) if m else None
-
-
-def sysbox_refusal(dind_mode: str, what: str = "a project with its own Docker") -> str:
-    """Why `what`, run in this dind mode, cannot run on this machine's Sysbox
-    (SYSBOX_VERSION_FLOOR); "" when it can, and for every mode but sysbox. The
-    text reaches the browser."""
-    if dind_mode != "sysbox":
-        return ""
-    got = _sysbox_version()
-    if got is not None and not _version_older(got, SYSBOX_VERSION_FLOOR):
-        return ""
-    found = (f"this machine has Sysbox {got}" if got is not None
-             else "the version of Sysbox on this machine could not be read")
-    return (f"{found}, and {what} needs Sysbox "
-            f"{SYSBOX_VERSION_FLOOR} or newer to run isolated from the machine. "
-            f"Sysbox has to be updated on the machine; then try again.")
 
 
 def select_dind_mode(mode: str) -> str:
@@ -19191,9 +19135,6 @@ def _start_lost_container(project: str, cfg: "Config",  # type: ignore[name-defi
         _require_agent_downloads(_read_dind_agent_sets(workspace_path)[0])
     # Here too, not only where the container is made: the record is written first.
     _require_boot_user_image(SANDBOX_DIND_IMAGE if dind else MINIMAL_IMAGE)
-    refusal = sysbox_refusal(record["dind_mode"])
-    if refusal:
-        raise ValidationError(refusal)
     port = record["ssh_port"]
     owner = next((f"project {name!r}" for name, p in
                   _recorded_ssh_ports(cfg, exclude=project).items() if p == port), "")
@@ -31742,15 +31683,12 @@ def _search_up(progress, *, restart: bool = False, stealth: bool = False) -> Non
                                  "on this computer; pull it under Host → Software, then "
                                  "try again")
     # The Docker-in-Docker mode too, whatever container is there: a runner this
-    # machine's Sysbox cannot run is neither recorded as on nor stopped.
+    # machine cannot run is neither recorded as on nor stopped.
     try:
         dind_mode = select_dind_mode(load_config().default_dind)
     except SystemExit:
         raise search.SearchError("the configured Docker-in-Docker mode cannot run on this "
                                  "machine, so the runner was left as it is") from None
-    refusal = sysbox_refusal(dind_mode, "the runner")
-    if refusal:
-        raise search.SearchError(refusal)
     try:
         search.set_on(True)
     except OSError as e:
@@ -37699,9 +37637,6 @@ def _builder_run_argv(builder: str) -> "tuple[list[str], str]":
     except SystemExit:
         _build_die("the configured Docker-in-Docker mode cannot run on this "
                    "machine, so nothing was built")
-    refusal = sysbox_refusal(dind_mode, "an image build")
-    if refusal:
-        _build_die(f"{refusal} Nothing was built.")
     pids = project_pids_limit()             # a damaged setting refuses here
     if not container_running(ROUTER_CONTAINER):
         _build_die("the egress router is not running, so nothing was built")

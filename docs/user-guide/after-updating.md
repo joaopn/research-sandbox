@@ -80,9 +80,9 @@ The user inside every project and box now gets the user and group ids of the use
 
 In an updated project, a `docker exec` that names no user runs as root; [Debugging](debugging.md#a-command-in-a-project-or-box-from-the-host) shows how to name the user.
 
-## Once: the update that checks Sysbox
+## Once: Sysbox 0.7.2 or newer
 
-RS now needs Sysbox 0.7.2 or newer where it uses Sysbox. Version 0.7.1 is no longer enough, because it has published security holes that let root in a project take over the host. With a version older than 0.7.2, creating, starting and updating a project with its own inner Docker is refused. Turning on or restarting the runner and building an image from a repository are refused too. The message names the version it found. Projects that are running keep running, and so does the runner. Update Sysbox on the machine as [Updating Sysbox](#updating-sysbox) describes, because the update can remove the projects' containers; then press **Start** again. A machine without Sysbox is not affected.
+If the machine has Sysbox, it has to be 0.7.2 or newer: older versions have published security holes that let root in a project take over the machine. RS does not check the version. To update it, follow [Updating Sysbox](#updating-sysbox).
 
 ## Once: the update that makes Start a plain start
 
