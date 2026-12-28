@@ -2,8 +2,8 @@
 over a unix-domain socket, so a future browser surface can drive project
 lifecycle without ever holding a docker socket.
 
-Runs as the user, with the user's existing docker access. Opt-in
-(`research broker start`); with it stopped the CLI-first system is unchanged.
+Runs as the user, with the user's docker access, in the container that holds
+RS's control code (run_container).
 
 Wire protocol — length-prefixed JSON over a unix socket (no HTTP, no network
 listener). One request per connection:
@@ -40,9 +40,8 @@ while they work.
 The daemon imports its `cli/` modules once, at start, and serves those bytes
 until it is restarted. So it records what it loaded (a content hash per loaded
 `cli/` file, in paths.broker_code_file) and says when the files on disk no longer
-match: `broker status` / `broker start` print it, and every reply from such a
-daemon carries `"stale": true` (absent otherwise). It keeps serving either way;
-restarting is the operator's call.
+match: every reply from such a daemon carries `"stale": true` (absent otherwise).
+It keeps serving either way; restarting is the operator's call.
 """
 
 from __future__ import annotations
@@ -86,7 +85,7 @@ import service_backup  # noqa: E402
 # is inode-safe across daemon restarts, a mount of the socket file is not.
 # paths.broker_code_file: what the running daemon loaded, {"pid", "root", "files":
 # {"cli/x.py": sha256}}. Host-only (NOT under run/): it names repo paths. Written
-# by serve() before the socket exists, removed by name with the pidfile.
+# by serve() before the socket exists, removed by name when it ends.
 #
 # Per-operation progress logs, on both sides of that mount on purpose:
 #   * View log → paths.broker_oplogs_dir (in the webui at /run/rs-broker/oplogs).
@@ -142,7 +141,10 @@ MAX_REQUEST_BYTES = 64 * 1024
 #     wait is the queue). The kernel drops it when its holder dies, so a hard-killed
 #     build can never wedge the builds behind it.
 
-# The argv marker each detached lane child carries (`research.py broker <marker>
+# The control code's entry, as a child process of the broker.
+_RESEARCH = (sys.executable, str(rscore.SCRIPT_DIR / "cli" / "main.py"))
+
+# The argv marker each detached lane child carries (`research broker <marker>
 # <op_id> …`). The spawn puts it there and the liveness check reads it back from
 # /proc, so one constant per lane keeps the two from drifting. The build marker
 # is rscore's, which an agent update reads through rscore.agent_build_running.
@@ -202,12 +204,6 @@ OP_TAIL_MAX_BYTES = 64 * 1024
 # 4-byte unsigned big-endian length prefix on every frame, both directions.
 _LEN = struct.Struct(">I")
 _LEN_SIZE = _LEN.size
-
-# Seconds to wait for the socket to appear after `start` (resp. for the process
-# to exit after `stop`). Startup is an import + bind (sub-second); 5 s is
-# comfortable headroom on a loaded host and still fails fast if it crashed on
-# boot. Polled in 0.1 s steps.
-BROKER_WAIT_S = 5
 
 # Default client read timeout. A read-only verb is instant; 10 s tolerates a
 # momentarily-busy daemon (serial handling) without hanging a caller forever.
@@ -2985,8 +2981,8 @@ def _prune_dead_build_locks() -> None:
 
 
 def _spawn_build_child(op_id: str, verb: str, args: dict) -> int:
-    """Spawn the DETACHED build child (`broker __run-build`). Mirrors start()'s
-    Popen: start_new_session=True so a SIGTERM to the daemon's process group (or a
+    """Spawn the DETACHED build child (`broker __run-build`):
+    start_new_session=True so a SIGTERM to the daemon's process group (or a
     broker restart) doesn't kill an in-flight build; stdout/stderr → paths.broker_log_file is
     only a startup backstop — run_build re-points fd 1/2 at its host-only full log
     once it has an _OpLog. Returns the child pid the parent records in the op's
@@ -2996,11 +2992,10 @@ def _spawn_build_child(op_id: str, verb: str, args: dict) -> int:
     is BrokenPipe-tolerant (a child dying at exec must not raise on the accept
     thread)."""
     paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
-    research_py = rscore.SCRIPT_DIR / "research.py"
     log = open(paths.broker_log_file(), "a")
     try:
         proc = subprocess.Popen(
-            [sys.executable, str(research_py), "broker", _BUILD_CHILD_ARG,
+            [*_RESEARCH, "broker", _BUILD_CHILD_ARG,
              op_id, verb],
             stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True,
             cwd=str(rscore.SCRIPT_DIR))
@@ -3159,11 +3154,10 @@ def _spawn_review_child(op_id: str, args: dict) -> int:
     in-flight review; paths.broker_log_file is only the startup backstop — run_review
     re-points fd 1/2 at its host-only full log."""
     paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
-    research_py = rscore.SCRIPT_DIR / "research.py"
     log = open(paths.broker_log_file(), "a")
     try:
         proc = subprocess.Popen(
-            [sys.executable, str(research_py), "broker", _REVIEW_CHILD_ARG,
+            [*_RESEARCH, "broker", _REVIEW_CHILD_ARG,
              op_id, json.dumps(args)],
             stdout=log, stderr=log, start_new_session=True,
             cwd=str(rscore.SCRIPT_DIR))
@@ -3490,11 +3484,10 @@ def _spawn_dev_box_child(op_id: str, verb: str, args: dict) -> int:
     into socketserver and truncate the client reply) — the op then degrades
     through the never-alive per-op lock into the tail's wedge-escape."""
     paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
-    research_py = rscore.SCRIPT_DIR / "research.py"
     log = open(paths.broker_log_file(), "a")
     try:
         proc = subprocess.Popen(
-            [sys.executable, str(research_py), "broker", _DEV_BOX_CHILD_ARG,
+            [*_RESEARCH, "broker", _DEV_BOX_CHILD_ARG,
              op_id, verb],
             stdin=subprocess.PIPE, stdout=log, stderr=log,
             start_new_session=True, cwd=str(rscore.SCRIPT_DIR))
@@ -3631,7 +3624,7 @@ _LIFECYCLE_VERBS = {
 }
 LIFECYCLE_DISPATCH = {v: spec[2] for v, spec in _LIFECYCLE_VERBS.items()}
 
-# The argv marker a live lane child carries (`research.py broker
+# The argv marker a live lane child carries (`research broker
 # __run-lifecycle <op_id> …`) — the liveness check reads it back from /proc.
 _LIFECYCLE_CHILD_ARG = "__run-lifecycle"
 
@@ -3790,11 +3783,10 @@ def _spawn_lifecycle_child(op_id: str, verb: str, args: dict) -> int:
     backstop. The args ride argv — the filtered start/stop/update fields carry
     no secret (a name, component tokens, model choices, an agent set)."""
     paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
-    research_py = rscore.SCRIPT_DIR / "research.py"
     log = open(paths.broker_log_file(), "a")
     try:
         proc = subprocess.Popen(
-            [sys.executable, str(research_py), "broker", _LIFECYCLE_CHILD_ARG,
+            [*_RESEARCH, "broker", _LIFECYCLE_CHILD_ARG,
              op_id, verb, json.dumps(args)],
             stdout=log, stderr=log, start_new_session=True,
             cwd=str(rscore.SCRIPT_DIR))
@@ -3983,11 +3975,10 @@ def _spawn_create_import_child(op_id: str, verb: str, args: dict, lock_fd: int) 
     restart does not kill an in-flight create. BrokenPipe-tolerant like the
     dev lane's spawn."""
     paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
-    research_py = rscore.SCRIPT_DIR / "research.py"
     log = open(paths.broker_log_file(), "a")
     try:
         proc = subprocess.Popen(
-            [sys.executable, str(research_py), "broker", _CREATE_IMPORT_CHILD_ARG,
+            [*_RESEARCH, "broker", _CREATE_IMPORT_CHILD_ARG,
              op_id, str(lock_fd), verb],
             stdin=subprocess.PIPE, stdout=log, stderr=log, pass_fds=(lock_fd,),
             start_new_session=True, cwd=str(rscore.SCRIPT_DIR))
@@ -4806,7 +4797,8 @@ class _Server(socketserver.UnixStreamServer):
 
 
 def serve() -> None:
-    """Run the daemon loop in the foreground (what `start` spawns detached)."""
+    """Run the daemon loop in the foreground. A stop signal first takes the web
+    UI down, which can do nothing without the broker."""
     # Every folder of RS's own records and keys is the operator's alone. Not the
     # data folder itself: the projects and the datasets are in it.
     for folder in (paths.node_dir(), paths.project_keys_dir(), paths.services_dir(),
@@ -4818,9 +4810,8 @@ def serve() -> None:
     # under run/ (webui-mounted RO); full log under logs/ (host-only).
     paths.broker_oplogs_dir().mkdir(parents=True, exist_ok=True)
     paths.broker_full_oplogs_dir().mkdir(parents=True, exist_ok=True)
-    # Record what this daemon loaded BEFORE binding: `start()` reports the
-    # broker started as soon as the socket exists, and a `status` right after
-    # must find the record. A failed bind removes our own record again.
+    # Record what this daemon loaded BEFORE binding. A failed bind removes our
+    # own record again.
     stamp = _CodeStamp.capture()
     _write_code_stamp(stamp)
     try:
@@ -4829,31 +4820,84 @@ def serve() -> None:
         _drop_own_code_stamp()
         raise
     server.code_stamp = stamp
-    # `start` writes it too, but `serve` can also be run directly.
-    paths.broker_pid_file().write_text(str(os.getpid()))
     # In-daemon session-token store: issued on login, never persisted, flushed
     # by construction on restart. The handler reaches it via self.server.tokens.
     server.tokens = broker_auth.TokenStore()
 
+    def _end():
+        # The web UI first: shutdown() waits for the request being served.
+        _stop_webui()
+        server.shutdown()
+
     def _stop(_signum, _frame):
         # shutdown() must run off the serve_forever() thread to avoid deadlock.
-        threading.Thread(target=server.shutdown, daemon=True).start()
+        threading.Thread(target=_end, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    print(f"broker listening on {paths.broker_socket_file()}", flush=True)
     try:
         server.serve_forever()
     finally:
         server.server_close()
         with contextlib.suppress(FileNotFoundError):
             os.unlink(paths.broker_socket_file())
-        # Its own records too: when it is a container's own process, `stop` ends
-        # with the container, before it can remove them.
         _drop_own_code_stamp()
-        if _read_pid() == os.getpid():
-            paths.broker_pid_file().unlink(missing_ok=True)
         print("broker stopped", flush=True)
+
+
+def _stop_webui() -> None:
+    """Stop the web UI and the Research viewer; the next start brings them back.
+    The router and everything else keep running."""
+    for container in (rscore.WEBUI_CONTAINER, rscore.RESEARCH_VIEWER_CONTAINER):
+        rscore._stop_infra_container(container)
+
+
+# ---------------------------------------------------------------------------
+# The container's own process
+# ---------------------------------------------------------------------------
+
+
+def set_start_state(state: str) -> None:
+    """Record how RS's start goes: `running`, `ok` or `failed`. The image's
+    health check reads the file too (agent/Dockerfile.broker)."""
+    paths.run_dir().mkdir(parents=True, exist_ok=True)
+    rscore._write_whole(paths.start_state_file(), state + "\n")
+
+
+def start_state() -> str:
+    """The recorded word; `running` when there is none: the container removes it
+    when it ends, and its next start has not written one yet."""
+    try:
+        return paths.start_state_file().read_text().strip()
+    except FileNotFoundError:
+        return "running"
+
+
+def run_container() -> None:
+    """What the rs-broker container runs: `research start`, then the broker. A
+    start that failed has printed its error and left its record, and the broker
+    serves all the same: a container that exits is started again by Docker, and
+    would repeat the start without end."""
+    set_start_state("running")
+    stopped = threading.Event()
+    child = subprocess.Popen([*_RESEARCH, "start"])
+
+    def _stop(_signum, _frame):
+        stopped.set()
+        child.terminate()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    try:
+        code = child.wait()
+        if stopped.is_set():
+            _stop_webui()
+            return
+        if code != 0:
+            set_start_state("failed")   # `start` records it, unless it was killed
+        serve()
+    finally:
+        paths.start_state_file().unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -4897,7 +4941,7 @@ def client_call(verb: str, args: dict | None = None, *,
 
 
 # ---------------------------------------------------------------------------
-# Lifecycle (research broker {start,stop,status})
+# The code this daemon loaded, and `research broker passwd`
 # ---------------------------------------------------------------------------
 
 
@@ -5009,51 +5053,6 @@ def _drop_own_code_stamp() -> None:
         print(f"broker: could not clear {paths.broker_code_file()}: {e}", flush=True)
 
 
-_RESTART = "research broker stop && research broker start"
-
-
-def _code_report(pid: int, caller_root=None) -> tuple:
-    """Lines saying whether the daemon `pid` runs the code on disk, and whether
-    that is an alarm. Compared against the tree the daemon was started from;
-    when the caller is in another tree, that tree is compared too."""
-    caller = Path(caller_root if caller_root is not None else rscore.SCRIPT_DIR).resolve()
-    try:
-        rec = json.loads(paths.broker_code_file().read_text())
-        rec_pid = rec.get("pid") if isinstance(rec, dict) else None
-        if type(rec_pid) is not int or rec_pid != pid:
-            raise ValueError("record names another daemon")
-        stamp = _CodeStamp.from_record(rec)
-    except (OSError, ValueError):
-        return ([ "  code: UNKNOWN — no record of the code this broker loaded "
-                  "(it predates code tracking)",
-                 f"    restart it to load the code on disk: {_RESTART}"], True)
-    lines, alarm = [], False
-    stale = stamp.stale_files()
-    if stale:
-        lines += [f"  code: STALE — changed since the broker started: {', '.join(stale)}",
-                  f"    restart it to load the code on disk: {_RESTART}"]
-        alarm = True
-    else:
-        lines.append("  code: current")
-    if caller != stamp.root:
-        lines.append(f"  started from: {stamp.root} (not this tree)")
-        mine = _CodeStamp.from_record(rec, root=caller).stale_files()
-        if mine:
-            lines += [f"  this tree: DIFFERS from the code the broker loaded: {', '.join(mine)}",
-                      f"    to run this tree's code, restart the broker from here: {_RESTART}"]
-            alarm = True
-        else:
-            lines.append("  this tree: matches the code the broker loaded")
-    return lines, alarm
-
-
-def _read_pid():
-    try:
-        return int(paths.broker_pid_file().read_text().strip())
-    except (FileNotFoundError, ValueError):
-        return None
-
-
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -5062,77 +5061,6 @@ def _alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
-
-
-def _running() -> bool:
-    pid = _read_pid()
-    return pid is not None and _alive(pid)
-
-
-def _clear_pidfile() -> None:
-    with contextlib.suppress(FileNotFoundError):
-        paths.broker_pid_file().unlink()
-    with contextlib.suppress(FileNotFoundError):
-        paths.broker_code_file().unlink()
-
-
-def start() -> None:
-    if _running():
-        pid = _read_pid()
-        print(f"broker already running (pid {pid}, socket {paths.broker_socket_file()})")
-        lines, alarm = _code_report(pid)
-        if alarm:
-            print("\n".join(lines))
-        return
-    paths.broker_log_file().parent.mkdir(parents=True, exist_ok=True)
-    research_py = rscore.SCRIPT_DIR / "research.py"
-    log = open(paths.broker_log_file(), "a")
-    proc = subprocess.Popen(
-        [sys.executable, str(research_py), "broker", "serve"],
-        stdout=log, stderr=log, start_new_session=True, cwd=str(rscore.SCRIPT_DIR))
-    paths.broker_pid_file().write_text(str(proc.pid))
-    for _ in range(BROKER_WAIT_S * 10):
-        if paths.broker_socket_file().exists():
-            print(f"broker started (pid {proc.pid}, socket {paths.broker_socket_file()})")
-            return
-        if proc.poll() is not None:
-            _clear_pidfile()
-            print(f"broker failed to start (exited {proc.returncode}); see {paths.broker_log_file()}")
-            return
-        time.sleep(0.1)
-    print(f"broker started (pid {proc.pid}) but socket did not appear within "
-          f"{BROKER_WAIT_S}s; see {paths.broker_log_file()}")
-
-
-def stop() -> None:
-    pid = _read_pid()
-    if pid is None or not _alive(pid):
-        _clear_pidfile()
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(paths.broker_socket_file())
-        print("broker not running")
-        return
-    with contextlib.suppress(ProcessLookupError):
-        os.kill(pid, signal.SIGTERM)
-    for _ in range(BROKER_WAIT_S * 10):
-        if not _alive(pid):
-            break
-        time.sleep(0.1)
-    _clear_pidfile()
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(paths.broker_socket_file())
-    print("broker stopped")
-
-
-def status() -> None:
-    pid = _read_pid()
-    if pid is not None and _alive(pid):
-        missing = "" if paths.broker_socket_file().exists() else "  (MISSING!)"
-        print(f"broker running (pid {pid})")
-        print(f"  socket: {paths.broker_socket_file()}{missing}")
-        print("\n".join(_code_report(pid)[0]))
-    else:
-        print("broker not running")
 
 
 def passwd() -> None:
@@ -5162,7 +5090,6 @@ def passwd() -> None:
     print(f"broker password set ({paths.broker_passwd_file()})")
     # Tokens live only in the running daemon's memory and are not bound to the
     # password — rotating the secret does NOT drop sessions already issued.
-    if _running():
-        print("note: the broker is running — existing session tokens stay valid "
-              "until they expire or the broker is restarted. To revoke live "
-              "sessions now: research broker stop && research broker start")
+    if paths.broker_socket_file().exists():
+        print("note: a browser that is signed in now stays signed in until its session "
+              "ends. Restart RS's container to sign every browser out.")

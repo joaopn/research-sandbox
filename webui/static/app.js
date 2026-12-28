@@ -6530,11 +6530,7 @@ async function renderMgmtLogin(view, onSuccess) {
 function renderMgmtUnavailable(view) {
     mgmtCard(view, [
         el("h2", {}, ["Host unavailable"]),
-        el("p", {}, ["The broker isn’t reachable. Start it on the host:"]),
-        el("pre", {}, ["research broker start"]),
-        el("div", { class: "hint" }, [
-            "Host and Services are opt-in; the rest of the webui is unaffected.",
-        ]),
+        el("p", {}, ["RS's broker is not answering. Restart RS's container, rs-broker."]),
     ]);
 }
 
@@ -8124,8 +8120,7 @@ async function renderDevGiteaTab(view, body) {
     if (devRes.status === 403) return renderMgmtRejected(body);
     // _relay's 503 body is PARSEABLE JSON ({ok:false, broker_unavailable}) —
     // without this peel a broker outage would fall through to the verb-error
-    // arm below, inverting the split on the ONE surface allowed to name
-    // `research broker start`.
+    // arm below, inverting the split.
     if (devRes.status === 503) return renderMgmtUnavailable(body);
     let dev;
     try { dev = await devRes.json(); } catch (e) { return renderMgmtUnavailable(body); }

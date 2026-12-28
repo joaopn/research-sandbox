@@ -11,7 +11,7 @@ Per-project enabled state lives in
 ``<workspace>/.orchestrator/extensions.json`` — one entry per box, keyed by
 name, carrying ``kind="sandbox"`` + resolved runtime fields.
 
-Stdlib only. Imported by research.py + rscore.py (box lifecycle) and by
+Stdlib only. Imported by main.py + rscore.py (box lifecycle) and by
 ``_recreate_project_container``'s restart loop.
 """
 

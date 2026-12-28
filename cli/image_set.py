@@ -5,8 +5,8 @@ order (an image comes after the one its FROM names), each with its name
 (built as `<name>:latest`), its Dockerfile and its build context, both relative
 to the root. Its optional `pins` names a file of KEY=VALUE lines. An image is
 built with `--build-arg KEY=VALUE` for each pin whose `ARG KEY` its Dockerfile
-declares, and with nothing else. Compose builds the router and the web UI from
-docker-compose.yml, which names the same two folders.
+declares, and with nothing else. Compose builds the router from
+cli/docker-compose.yml, which names the same folder.
 """
 
 from __future__ import annotations

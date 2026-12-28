@@ -1,0 +1,4101 @@
+#!/usr/bin/env python3
+"""research — CLI for Research Sandbox.
+
+Stdlib only. Subcommand layout:
+
+    research start                     # start shared infra (router, web UI)
+    research stop                      # stop shared infra
+    research project create <name> [--mount PATHS] [--profile python]
+                                   [--dind auto|sysbox|privileged]
+                                   [--memory SIZE] [--cpus N]
+                                   [--egress open|locked] [--ssh-port N]
+    research project attach  <name>
+    research project list
+    research project status  <name>
+    research project stop    <name> | --all
+    research project start   <name> | --all
+    research project destroy <name>
+    research project ssh     <name>
+
+State is stored in ``.env`` at the repository's root, plus Docker labels on the
+project's container (``sandbox.project=<name>``). Per-project host
+directory ``<RS_DATA>/projects/<name>/workspace/`` is bind-mounted into the
+project container's ``/workspace``; named volume ``rs-docker-<name>`` (or a folder of that name
+where ``RS_INNER_DOCKER`` says) holds the inner Docker daemon state of a
+Docker-in-Docker project.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime
+import errno
+import fcntl
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+from pathlib import Path
+
+# Make cli/ helpers importable.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import extension  # noqa: E402  (per-project box surface)
+import workflow  # noqa: E402  (workflow manifest schema + store catalog; read-only here)
+import accounts  # noqa: E402  (the harnesses an account can have, for the parser)
+import gitea  # noqa: E402  (STAGE_DEV_GITEA: dev-lane host state paths for the CLI shims)
+import aldine  # noqa: E402  (the shared Aldine editor: container names for the fleet stop)
+import search  # noqa: E402  (the search service: its container name for the fleet stop)
+import broker  # noqa: E402  (host-side lifecycle-verb daemon over a unix socket; opt-in)
+
+# --- lifecycle core ---------------------------------------------------------
+# rscore holds the validated request objects + the lifecycle verbs (one
+# implementation shared by the CLI and the future browser surface). The
+# star-import re-binds the relocated substrate helpers so the cmd_* below
+# resolve them unchanged.
+import rscore  # noqa: E402
+from rscore import *  # noqa: E402,F401,F403
+import service_backup  # noqa: E402  (one backup and restore of every shared service)
+
+
+
+def confirm(prompt: str) -> bool:
+    try:
+        return input(prompt).strip() == "yes"
+    except EOFError:
+        return False
+
+
+def cmd_images_list(_: argparse.Namespace) -> None:
+    rscore.images_list()
+
+
+def cmd_images_build(args: argparse.Namespace) -> None:
+    rscore.images_build(args.images)
+
+
+def cmd_images_versions(args: argparse.Namespace) -> None:
+    """Print the current image version pins from versions.env."""
+    pins = load_versions()
+    if not pins:
+        die(f"no pins found at {VERSIONS_FILE}")
+    width = max(len(k) for k in pins)
+    for key, value in pins.items():
+        print(f"{key.ljust(width)}  {value}")
+
+
+def cmd_images_outdated(args: argparse.Namespace) -> None:
+    """Query each pin's upstream and report current vs latest. Pull-model
+    freshness check — no PR noise, run when a bump is being considered."""
+    pins = load_versions()
+    if not pins:
+        die(f"no pins found at {VERSIONS_FILE}")
+    width = max(len(k) for k in pins)
+    cur_w = max((len(v) for v in pins.values()), default=7)
+    print(f"{'PIN'.ljust(width)}  {'CURRENT'.ljust(cur_w)}  "
+          f"{'LATEST'.ljust(cur_w)}  STATUS")
+    any_update = False
+    for key, current in pins.items():
+        source = VERSION_SOURCES.get(key)
+        if source is None:
+            print(f"{key.ljust(width)}  {current.ljust(cur_w)}  "
+                  f"{'?'.ljust(cur_w)}  no source configured")
+            continue
+        if source["kind"] == "manual":
+            print(f"{key.ljust(width)}  {current.ljust(cur_w)}  "
+                  f"{'manual'.ljust(cur_w)}  check: {source['url']}")
+            continue
+        try:
+            latest = _latest_version(source)
+        except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+            print(f"{key.ljust(width)}  {current.ljust(cur_w)}  "
+                  f"{'?'.ljust(cur_w)}  unreachable: {e}")
+            continue
+        if latest == current:
+            status = "up to date"
+        else:
+            status = "UPDATE AVAILABLE"
+            any_update = True
+            note = source.get("note")
+            if note:
+                status += f"  ({note})"
+        print(f"{key.ljust(width)}  {current.ljust(cur_w)}  "
+              f"{latest.ljust(cur_w)}  {status}")
+    if any_update:
+        print("\nbump a pin in versions.env, then propagate:")
+        print("  new projects:      `research start --rebuild`")
+        print("  running projects:  `research project update --rebuild <name>` "
+              "(recreates the project's container + re-stages inner images)")
+
+
+def cmd_start(args: argparse.Namespace) -> None:
+    """`_start_fleet`, one at a time, with its outcome recorded (broker.set_start_state)."""
+    rscore.check_not_root()
+    _preflight()
+    load_config()           # a .env the preflight just made was not read yet
+    _require_locations()
+    paths.start_lock().parent.mkdir(parents=True, exist_ok=True)
+    with open(paths.start_lock(), "a") as lock_f:
+        try:
+            fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("RS is already starting; this start waits until that one has finished",
+                  flush=True)
+            fcntl.flock(lock_f, fcntl.LOCK_EX)
+        broker.set_start_state("running")
+        try:
+            _start_fleet(args.rebuild)
+        except BaseException:
+            broker.set_start_state("failed")
+            raise
+        broker.set_start_state("ok")
+
+
+def _start_fleet(rebuild: bool) -> None:
+    """Bring the shared fleet up: ensure images and the agent/editor dists, start
+    the router, re-wire it and the registry to every project network, spawn the
+    enabled shared MCPs, re-wire gitea, and bring the browser UI up last."""
+    rscore.check_compose_projects()
+    rscore.check_engine_floor()
+    _build_images(force=rebuild)
+    # A rebuild renews the stale downloads too. One that fails keeps its old
+    # copy, RS still comes up, and the command ends with the error (below).
+    not_renewed = rscore.renew_stale_downloads() if rebuild else []
+    # Ensure the fleet agent dist exists so projects can deploy claude at
+    # create/boot (no bake; STAGE_AGENT_DIST slice 2). PULL-ONLY-IF-ABSENT — never
+    # every-start (a re-pull is `agent pull`/`refresh`, or --rebuild when it is
+    # stale; a multi-minute build on each `start` is wrong). Needs rs-minimal-base,
+    # which _build_images just ensured.
+    if not rscore.dist_present(rscore.DEFAULT_AGENT):
+        print(f"pulling {rscore.DEFAULT_AGENT} agent dist (first run)...")
+        info = rscore.agent_pull(rscore.DEFAULT_AGENT)
+        print(f"pulled {info['agent']} {info['version']}")
+    # Same model for the editor dist (no bake; STAGE_EDITOR_DIST slice 2) so the
+    # create-time editor floor is satisfied in the common path. PULL-ONLY-IF-ABSENT.
+    if not rscore.editor_dist_present():
+        print("pulling code-server editor dist (first run)...")
+        einfo = rscore.editor_pull()
+        print(f"pulled code-server {einfo['code_server_version']}")
+    print("starting router...")
+    rscore.warn_unusable_webui_settings()
+    # First: a shared container attached to a removed network cannot start.
+    for c, net in rscore.detach_dead_networks():
+        print(f"{c}: detached from {net}, a network that no longer exists")
+    # Built from this tree at every start, re-created only when what it is
+    # built from (or its compose entry) changed: every running project's open
+    # connections pass through it.
+    rscore.start_router()
+    # Every shared container RS connects to project networks must keep its
+    # default route on rs-sandbox (docker would otherwise pick the first
+    # project network by name). New containers are born pinned; this heals the
+    # ones created before gateway pinning, running or stopped, FIRST — before
+    # any step below that could die and skip it.
+    for c in rscore.pin_shared_gateways():
+        print(f"pinned {c}'s default gateway to {rscore.ROUTER_NETWORK}")
+    # Same reason to run first: a shared container on project networks that
+    # still forwards packets lets a project's root route past the router.
+    for c in rscore.recreate_forwarding_shared_containers():
+        print(f"re-created {c} with packet forwarding off")
+    # If the router was re-created (its image or its compose entry changed),
+    # it lost its `docker network connect` attachments to
+    # every per-project network. Re-attach so subsequent `project update`
+    # calls find rs-router on rs-net-<project>.
+    wire_router_to_projects()
+    # A recreated router can come back on a project's network at another
+    # address; a running project's route still names the old one. Point each
+    # running project at the router's current address. A failure warns.
+    fixed, failed = rscore.heal_project_routes()
+    for project, _old in fixed:
+        print(f"{project}: its route to the internet named an old address of the "
+              f"router; fixed")
+    for project, reason in failed:
+        print(f"warning: {project}: {reason}", file=sys.stderr)
+    # The network reviews ran on before they ran in the search service.
+    if rscore.remove_old_reviewer_network():
+        print("removed the network security reviews no longer use")
+    # Every bridge's rules re-applied with the configured resolvers, from the
+    # router's own records (the shared services' bridges have no other): a
+    # SANDBOX_DNS change, or an upgrade whose records predate the
+    # resolver-pinned rules, takes effect here. Projects keep their previous resolvers until their
+    # Update, so say so when something moved.
+    changed = rscore.reapply_firewall_rules(rscore.load_config().sandbox_dns)
+    if changed:
+        print(f"re-applied the router's rules: {len(changed)} bridge(s) now allow DNS "
+              f"to {','.join(rscore.load_config().sandbox_dns)} only; a project keeps "
+              f"the resolvers its container was made with until its Update")
+    # Each project's egress from its own record: the rules the router kept are a
+    # copy, which can be gone.
+    for project, reason in rscore.apply_recorded_egress():
+        print(f"warning: {project}: its egress could not be applied: {reason}",
+              file=sys.stderr)
+    # The Allowlist pushed again to every allowlist project, its pinned hosts
+    # looked up again: the router's replay kept the last list it was given.
+    # One that fails is named; the others still get theirs.
+    pushed, failed = rscore.push_allowlist_projects()
+    if pushed:
+        print(f"allowlist re-applied for {len(pushed)} project(s): {', '.join(pushed)}")
+    for project, reason in failed:
+        print(f"warning: {project}: its allowlist could not be re-applied: {reason}",
+              file=sys.stderr)
+    # The port lists an earlier RS kept in the projects' workspaces, taken over
+    # once, before the browser UI and anything that bridges a project's ports
+    # reads them. What is not taken over is warned about.
+    _call(rscore.take_over_port_lists, rscore.load_config())
+    # Re-attach the image registry to existing projects after a restart that
+    # recreated it. LAZY: no-op until a project has stood the registry up (first
+    # box delivery — sandbox-dind create or research box_add). STAGE_FEATURE_STAGING C1.
+    wire_registry_to_projects()
+    # The shared MCP gateway: nothing above or below depends on it, so a
+    # failure warns and the start carries on.
+    rscore.start_mcp_gateway_with_fleet(rebuild=rebuild)
+    # RS's image for MCP servers run from a package (cached; a failure warns).
+    rscore.start_mcp_runner_with_fleet()
+    # The MCP servers RS runs (each not stopped by the operator): back up with
+    # their route out re-injected and the gateway on their networks. A
+    # failure warns and the start carries on. Rebuild all never touches them
+    # (third-party images, pinned by digest).
+    rscore.resume_mcp_run_servers_with_fleet()
+    # Re-attach shared rs-gitea to the projects in the dev-lane attachment record.
+    # SELECTIVE (only recorded projects), unlike the registry. No-op until a dev
+    # repo has been attached. Runs LAST of the wiring passes: it is the only one
+    # that can wait on a readiness probe, and nothing above depends on it, so an
+    # unhealthy gitea must not delay work that never needed it.
+    wire_gitea_to_projects()
+    # The shared Aldine editor, only when the operator turned it on: back onto
+    # the installation's pinned images (data kept). Never blocks the fleet: a
+    # failure warns.
+    rscore.resume_aldine_with_fleet()
+    # The search service, only when the operator turned it on: rebuilt from
+    # this tree (cached), re-created when its code or pins changed (the staged
+    # images are kept), its route re-injected. A failure warns.
+    rscore.resume_search_with_fleet()
+    # The browser UI and the Research viewer beside it. Last: it is the
+    # operator's way in, so it opens onto a fleet that is up.
+    _start_webui(rebuild)
+    print("up.")
+    if not_renewed:
+        die("\n".join(not_renewed))
+
+
+def cmd_stop(_: argparse.Namespace) -> None:
+    """Tear the whole shared fleet down: the browser UI, the shared MCP
+    services, gitea, the image registry and the router. Images, volumes and
+    projects are left untouched — per-project shutdown is `research project
+    stop`, and the broker is its container's own process.
+
+    Every service is attempted independently: one that refuses to stop warns and
+    the teardown carries on, because the operator asked for the whole fleet down
+    and stranding the services behind the first refusal is worse than finishing
+    and reporting. Survivors are named at the end and the command exits
+    non-zero, so `stopped.` can never again mean "one of five containers".
+
+    Issues no docker call of its own: every step goes through a helper in rscore
+    so the whole teardown has a single interception point."""
+    # Probe the daemon ONCE up front. container_running() cannot tell "not
+    # running" from "cannot reach the daemon", so without this a dead daemon
+    # would make every per-service check read as already-stopped and the summary
+    # would name only the router while all five were still up — the exact
+    # misreport this change exists to remove.
+    if not run_quiet(["docker", "info"]):
+        die("cannot reach the docker daemon; nothing was stopped")
+    failed: list[str] = []
+    # Reverse of the start order, front-to-back: the operator's entry point goes
+    # dark first, so nothing half-serves a request against a fleet that is
+    # already coming apart.
+    if not _stop_infra_container(WEBUI_CONTAINER):
+        failed.append(WEBUI_CONTAINER)
+    if not _stop_infra_container(rscore.RESEARCH_VIEWER_CONTAINER):
+        failed.append(rscore.RESEARCH_VIEWER_CONTAINER)
+    failed += _stop_mcp_run_servers()
+    if not _stop_infra_container(rscore.MCP_GATEWAY_CONTAINER):
+        failed.append(rscore.MCP_GATEWAY_CONTAINER)
+    for cname in (aldine.APP_CONTAINER, aldine.COMPILER_CONTAINER,
+                  search.SERVICE_CONTAINER, gitea.GITEA_CONTAINER, REGISTRY_PUSH_CONTAINER, REGISTRY_CONTAINER):
+        if not _stop_infra_container(cname):
+            failed.append(cname)
+    # The router leg keeps its return inspected so a compose-level refusal is
+    # named like any other survivor rather than vanishing into a zero exit.
+    if not _stop_router():
+        failed.append(ROUTER_CONTAINER)
+    if failed:
+        die("still running: " + ", ".join(failed))
+    print("stopped.")
+
+
+def cmd_broker_serve(_: argparse.Namespace) -> None:
+    broker.serve()
+
+
+def cmd_broker_run_container(_: argparse.Namespace) -> None:
+    """Hidden: what the rs-broker container runs."""
+    try:
+        paths.check()       # everything else `research start` checks, and records
+    except paths.LocationError as e:
+        die(str(e))
+    broker.run_container()
+
+
+def cmd_broker_start_state(_: argparse.Namespace) -> None:
+    """Hidden: one word, how RS's last start went: running, ok or failed."""
+    print(broker.start_state())
+
+
+def cmd_broker_passwd(_: argparse.Namespace) -> None:
+    broker.passwd()
+
+
+def cmd_broker_run_build(args: argparse.Namespace) -> None:
+    """Hidden: the detached build-lane child. The running broker daemon spawns
+    this via _spawn_build_child (one per pull/rebuild); never an operator command."""
+    broker.run_build(args.op_id, args.verb, args.args_json)
+
+
+def cmd_broker_run_review(args: argparse.Namespace) -> None:
+    """Hidden: the detached review-lane child (one per PR review, parallel).
+    Spawned by the daemon via _spawn_review_child; never an operator command."""
+    broker.run_review(args.op_id, args.args_json)
+
+
+def cmd_broker_run_dev_box(args: argparse.Namespace) -> None:
+    """Hidden: the detached dev-lane provision child (one per op, parallel —
+    dev box OR dev project, selected by the verb argv). Spawned by the daemon
+    via _spawn_dev_box_child; never an operator command. The args JSON
+    arrives on STDIN, never argv — it carries the per-repo PAT."""
+    broker.run_dev_box(args.op_id, args.verb)
+
+
+def cmd_broker_run_create_import(args: argparse.Namespace) -> None:
+    """Hidden: the detached child of a browser-relayed create or destroy.
+    Spawned by the daemon via _spawn_create_import_child, holding the
+    lifecycle flock through the inherited `lock_fd`; never an operator
+    command. The args JSON arrives on STDIN (a create can carry secrets)."""
+    broker.run_create_import(args.op_id, args.lock_fd, args.verb)
+
+
+def cmd_broker_run_lifecycle(args: argparse.Namespace) -> None:
+    """Hidden: the detached lifecycle-lane child (one per project start / stop /
+    update; they run one at a time host-wide, a later one waiting its turn).
+    Spawned by the daemon via _spawn_lifecycle_child; never an operator command."""
+    broker.run_lifecycle(args.op_id, args.verb, args.args_json)
+
+
+def _build(reqcls, **kw):
+    """Build a validated rscore request from CLI args, mapping the
+    input-validation channel (ValidationError) to the terminal's die()."""
+    try:
+        return reqcls.from_kwargs(**kw)
+    except rscore.ValidationError as e:
+        die(str(e))
+
+
+def _add_model_flags(p: argparse.ArgumentParser, *, unset_note: str) -> None:
+    """The agent's model/effort flags, shared by `project create` and
+    `project update`. The two parsers differ ONLY in what an unset flag means:
+    at create it falls back to the type's configured default; at update it means
+    LEAVE UNCHANGED."""
+    p.add_argument("--user-model", default="", metavar="MODEL",
+                   help=f"model for the user agent, the agent you talk to ({unset_note})")
+    p.add_argument("--user-effort", default="", metavar="LEVEL",
+                   help=f"effort level for the user agent, the agent you talk to ({unset_note}; "
+                        f"ignored for a model with no effort levels)")
+
+
+def _call(fn, *args):
+    """Invoke an rscore verb, mapping a mid-verb ValidationError to die(). The
+    dev verbs are the first to re-raise (e.g. a GiteaError→ValidationError inside
+    the verb), which _build (from_kwargs-only) and main() do not net."""
+    try:
+        return fn(*args)
+    except rscore.ValidationError as e:
+        die(str(e))
+
+
+def _print_create_report(res, cfg) -> None:
+    """Format rscore.create()'s CreateResult into the terminal report. The
+    browser front-end serialises the same dataclass instead."""
+    if res.mounts:
+        mount_lines = "\n".join(
+            f"             /workspace/mnt/{b}/  ←  {src}"
+            for b, src in sorted(res.mounts.items()))
+        mount_block = f"  Mounted folders (RO):\n{mount_lines}\n"
+    else:
+        mount_block = ""
+
+    # Webui block — show URL + import string only when rs-webui is up.
+    if container_running(WEBUI_CONTAINER):
+        webui_bind = read_env_value("WEBUI_BIND") or "127.0.0.1"
+        webui_port = read_env_value("WEBUI_PORT") or "7777"
+        import_str = _webui_import_string(res.project, res.ssh_password)
+        webui_block = (
+            f"  Webui:     https://{webui_bind}:{webui_port}\n"
+            f"  Import:    {import_str}\n"
+        )
+    else:
+        webui_block = ""
+
+    is_docker = res.substrate == rscore.Substrate.DOCKER.value
+    agents = list(getattr(res, "agents", None) or [])
+    agent_cmds = " or ".join(f"`{a}`" for a in agents)
+    which_agent = "the agent" if len(agents) == 1 else "one of its agents"
+    steps: list[str] = []
+    if is_docker and agents:
+        steps.append(
+            "  1. Open the box: `python research.py project attach "
+            f"{res.project}` (a plain shell) or the Editor tab. It runs no\n"
+            "     inner docker — a single confined container. Start "
+            f"{which_agent} there:\n"
+            f"     {agent_cmds}. Sign in with /login before anything "
+            "else: the project\n"
+            "     starts signed out."
+        )
+    elif is_docker:
+        steps.append(
+            "  1. Open the box: `python research.py project attach "
+            f"{res.project}` (a plain shell) or the Editor tab. It runs no\n"
+            "     inner docker and no agent — a single confined container."
+        )
+    elif agents:
+        steps.append(
+            "  1. Open the project's terminal: `python research.py project "
+            f"attach {res.project}`\n"
+            f"     (or its tab in the web interface) and start {which_agent} "
+            "there:\n"
+            f"     {agent_cmds}. Sign in with /login before anything "
+            "else:\n"
+            "     the project starts signed out. Boxes are optional: "
+            "`rs-sandbox create`\n"
+            "     spins one."
+        )
+    else:
+        steps.append(
+            "  1. Open the Management shell and spin a box:\n"
+            f"     `python research.py project attach {res.project}`, then run\n"
+            "     `rs-sandbox create` (auto-named) — see `rs-sandbox` for the "
+            "cheatsheet.\n"
+            "     Boxes are auth-free; run `claude` + /login inside one if you "
+            "want an LLM. Management runs no agent by design."
+        )
+    next_steps = "\n".join(steps)
+
+    # Light-path harness (WORKFLOW_TAXONOMY_S4): show the clone only when a repo
+    # was actually cloned. Non-secret — the report never carries the PAT.
+    clone_block = (f"  Cloned:    {res.repo} → {res.clone_dir}\n"
+                   if getattr(res, "clone_dir", "") else "")
+    history_block = (f"  {res.history_line}\n"
+                     if getattr(res, "history_line", "") else "")
+    # Agent dists (STAGE_MULTI_AGENT): shown when the create deployed some — a
+    # docker box's set, or sandbox-dind's selection (exactly what its own
+    # ~/.local gets).
+    agent_block = (f"  Agents:    {', '.join(res.agents)} (deployed to ~/.local)\n"
+                   if getattr(res, "agents", None) else "")
+
+    print(f"""
+Project '{res.project}' is running.
+
+  Container: {res.container}
+  Workspace: {res.workspace}
+  Workflow:  {res.workflow}
+{clone_block}{history_block}{agent_block}  Network:   {res.network} (egress: {res.egress})
+  Substrate: {res.substrate}
+  DIND mode: {res.dind_mode}
+{mount_block}  SSH:       research@localhost -p {res.ssh_port}   password: {res.ssh_password}
+{webui_block}
+Next steps:
+{next_steps}
+""")
+
+
+class _AppendAgents(argparse.Action):
+    """`--agent claude --agent codex` AND `--agents claude,codex` both accumulate
+    into one list (STAGE_MULTI_AGENT). Comma-splits each value and extends.
+    from_kwargs is the validation choke point (per-agent enum + dist-present), so
+    no argparse `choices` here — known agents are named in the help text."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        cur = list(getattr(namespace, self.dest) or [])
+        cur += [v.strip() for v in str(values).split(",") if v.strip()]
+        setattr(namespace, self.dest, cur)
+
+
+def _read_github_ssh_key() -> str:
+    """Read the optional GitHub SSH private key from the path in
+    RS_GITHUB_SSH_KEY_FILE. A PATH, not the key itself: an env var holding key
+    MATERIAL is readable via /proc/<pid>/environ for the process's lifetime and
+    tends to end up in shell history and CI logs, and a CLI flag would leak via
+    `ps` — so the key never becomes an argv or env VALUE anywhere in the chain
+    (rscore stages it into the container over stdin for the same reason).
+    Unset => "" (the feature is optional). Set-but-unreadable dies rather than
+    silently creating a project without the auth the operator asked for."""
+    path = os.environ.get("RS_GITHUB_SSH_KEY_FILE") or ""
+    if not path:
+        return ""
+    try:
+        return rscore.path_in_rs_folders(path).read_text()
+    except rscore.ValidationError as e:
+        die(str(e))
+    except OSError as e:
+        die(f"RS_GITHUB_SSH_KEY_FILE={path!r} could not be read: {e}")
+
+
+def cmd_project_create(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    req = _build(
+        rscore.CreateRequest,
+        name=args.name, workflow=args.workflow,
+        egress=args.egress, dind=args.dind,
+        # --mount, --enable and --disable are repeatable; join the flags into
+        # the comma form so the request sees exactly what one comma-separated
+        # flag produces (a list would be taken element-by-element, leaving
+        # "/b,/c" or "websearcher,reader" as one token).
+        profile=args.profile,
+        mount=",".join(args.mount) if args.mount else None,
+        memory=args.memory,
+        cpus=args.cpus, ssh_port=args.ssh_port,
+        enable=",".join(args.enable) if args.enable else None,
+        disable=",".join(args.disable) if args.disable else None,
+        repo=args.repo, ref=args.ref, setup=args.setup_script,
+        fetch=args.fetch,
+        history=args.history,
+        github_pat=os.environ.get("RS_GITHUB_PAT") or "",   # never a CLI flag
+        # Key material never rides a flag or an env VALUE — only a file path
+        # (RS_GITHUB_SSH_KEY_FILE). The identity is not secret, so plain flags.
+        github_ssh_key=_read_github_ssh_key(),
+        git_user_name=args.git_user_name or "",
+        git_user_email=args.git_user_email or "",
+        # repeatable --agent + --agents a,b feed the list; --no-agents (mutually
+        # exclusive with them) sends the EXPLICIT empty set, which from_kwargs
+        # keeps distinct from None/unset (unset => the workflow's preset).
+        agents=([] if args.no_agents else args.agents),
+        dev_repo=args.dev_repo,
+        dev_branch=args.dev_branch,
+        import_from=args.import_from,
+        user_model=args.user_model,
+        user_effort=args.user_effort,
+        pi_model=args.pi_model, pi_thinking=args.pi_thinking,
+        referee_model=args.referee_model, referee_effort=args.referee_effort,
+        analyst_model=args.analyst_model, analyst_effort=args.analyst_effort,
+        surveyor_model=args.surveyor_model, surveyor_effort=args.surveyor_effort,
+        pi_referee_model=args.pi_referee_model, pi_referee_thinking=args.pi_referee_thinking,
+        editor_model=args.editor_model, editor_effort=args.editor_effort,
+        pi_editor_model=args.pi_editor_model, pi_editor_thinking=args.pi_editor_thinking,
+        pi_analyst_model=args.pi_analyst_model, pi_analyst_thinking=args.pi_analyst_thinking,
+        planner_model=args.planner_model, planner_effort=args.planner_effort,
+        work_model=args.work_model, work_effort=args.work_effort,
+        pi_planner_model=args.pi_planner_model, pi_planner_thinking=args.pi_planner_thinking,
+        pi_work_model=args.pi_work_model, pi_work_thinking=args.pi_work_thinking,
+        subagents_switch=args.subagents_switch, checks_switch=args.checks_switch,
+        planner_switch=args.planner_switch,
+        status_bar=args.status_bar,
+        block_account_links=args.block_account_links,
+        block_auto_mode=args.block_auto_mode,
+        skills=(None if args.skills is None
+                else [n.strip() for n in args.skills.split(",") if n.strip()]),
+        **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
+        **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
+    )
+    # The host-wide lock the browser's creates hold too: a create picks its SSH
+    # port well before it takes it, so two at once would pick the same one.
+    paths.lifecycle_lock().parent.mkdir(parents=True, exist_ok=True)
+    with open(paths.lifecycle_lock(), "a") as lock_f:
+        try:
+            fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another project operation is running; this create waits until it "
+                  "has finished", flush=True)
+            fcntl.flock(lock_f, fcntl.LOCK_EX)
+        try:
+            res = rscore.create(req, cfg)
+        except rscore.ValidationError as e:
+            # create() re-raises for its PRE-side-effect dev-lane refusals (branch
+            # resolution; a retired dev identity). _build nets from_kwargs only and
+            # main() nets nothing, so without this arm an ordinary refusal reaches
+            # the operator as a traceback — and a harness asserting the refusal text
+            # would happily match it.
+            die(str(e))
+        except rscore.HarnessError as e:
+            # Off-broker there is no durable webui sink, so the diagnostic on the
+            # operator's own terminal is fine (WORKFLOW_TAXONOMY_S4 rule 4).
+            die(f"{e.log_msg}: {e.client_detail}" if e.client_detail else e.log_msg)
+    _print_create_report(res, cfg)
+    if req.block_own_web and not req.mcp_servers:
+        print("note: the agent has no web until it is connected to the search service: "
+              f"`research mcp wire {res.project} --set search` (or search-vpn)")
+    # The import's end-of-operation error, after the project's details.
+    if res.import_error:
+        die(res.import_error)
+
+
+def cmd_agent_pull(args: argparse.Namespace) -> None:
+    res = rscore.agent_pull(agent=args.agent)
+    print(f"pulled {res['agent']} {res['version']} → {res['path']}")
+
+
+def cmd_agent_show(args: argparse.Namespace) -> None:
+    rows = rscore.agent_list()
+    if not rows:
+        print("no agent dists pulled yet — run `research agent pull`")
+        return
+    for r in rows:
+        # ext_version is absent on a pre-tandem sidecar and None for an agent with
+        # no companion extension — both render as a bare row, unchanged.
+        ext = r.get("ext_version")
+        print(f"  {r.get('agent', '?'):10} {r.get('version', '?'):14} "
+              f"pulled {r.get('pulled_at', '?')}"
+              + (f"\n  {'':10} extension {ext}" if ext else ""))
+
+
+def _print_hold_line(prefix: str, held, days, latest: str) -> None:
+    """The held-back line of a Refresh under the hold on new releases (the
+    build lane's text), when a release is held back."""
+    if held:
+        print(f"{prefix}{rscore._hold_line(held, days, latest)}")
+
+
+def cmd_agent_refresh(args: argparse.Namespace) -> None:
+    """HITL: check upstream, offer to bump the local pins + re-pull. The bumps
+    (CLAUDE_CODE_VERSION and, in tandem, CLAUDE_CODE_EXT_VERSION for the companion
+    editor extension) land in the untracked versions.local.env override, not the
+    tracked base — so it's a per-instance change, never a committed one — and it
+    also moves this instance's next `start --rebuild` version (load_versions
+    overlays the override for build-arg threading). Either pin moving is enough to
+    offer the bump: the CLI and the extension publish independently. A pin never
+    moves to an OLDER upstream (rscore.refresh_target, the policy every Refresh
+    surface shares): that pin is "nothing to do"."""
+    agent = args.agent
+    chk = _call(rscore.agent_refresh_check, agent)
+    current, latest = chk["current"], chk["latest"]
+    ext_current, ext_latest = chk["ext_current"], chk["ext_latest"]
+    days, held, ext_held = chk["min_age_days"], chk["held_back"], chk["ext_held_back"]
+    cli_to = rscore.refresh_target(current, latest)
+    ext_to = rscore.refresh_target(ext_current, ext_latest) if ext_latest else ext_current
+    cli_moved = cli_to != current
+    ext_moved = bool(ext_latest) and ext_to != ext_current
+    up = "upstream " if days is None else ""
+    if not cli_moved and not ext_moved and days is not None:
+        # The hold on new releases is on: the same lines the build lane writes.
+        print(f"{agent}: {rscore._hold_nothing_line(current, held, days)}")
+        _print_hold_line(f"{agent}: ", held, days, cli_to)
+        if ext_latest or ext_current:
+            print(f"  extension: {rscore._hold_reason(ext_current, ext_held, days)}")
+            _print_hold_line("  extension: ", ext_held, days, ext_to)
+        if not rscore.dist_present(agent):
+            print(f"  (no dist cached yet — run `research agent pull --agent {agent}`)")
+        return
+    if not cli_moved and not ext_moved:
+        if current == latest:
+            print(f"{agent}: up to date (effective pin {current} == upstream {latest})")
+        else:
+            print(f"{agent}: upstream latest {latest} is older than the effective "
+                  f"pin {current} — nothing to do")
+        if ext_latest:
+            if ext_current == ext_latest:
+                print(f"  extension: {ext_current} == upstream {ext_latest}")
+            else:
+                print(f"  extension: upstream latest {ext_latest} is older than the "
+                      f"pin {ext_current} — nothing to do")
+        if not rscore.dist_present(agent):
+            print(f"  (no dist cached yet — run `research agent pull --agent {agent}`)")
+        return
+    # Either-moved got us here, so ONE of these may not have moved — say so rather
+    # than printing `X → upstream X`, which reads as a transition that isn't one
+    # (and no longer happens: an unchanged pin is not written to the override).
+    if cli_moved:
+        print(f"{agent}: effective pin {current or '(unset)'} → {up}{latest}")
+    elif current == latest:
+        print(f"{agent}: pin {current} already at "
+              f"{up.strip() or 'the newest release you can take'} (unchanged)")
+    else:
+        print(f"{agent}: pin {current} kept (upstream {latest} is older)")
+    _print_hold_line(f"{agent}: ", held, days, cli_to)
+    if ext_latest:
+        if ext_moved:
+            print(f"  extension: {ext_current or '(unset)'} → {up}{ext_latest}")
+        elif ext_current == ext_latest:
+            print(f"  extension: {ext_current} already at "
+                  f"{up.strip() or 'the newest release you can take'} (unchanged)")
+        else:
+            print(f"  extension: pin {ext_current} kept (upstream {ext_latest} is older)")
+        _print_hold_line("  extension: ", ext_held, days, ext_to)
+    print("  (this also moves this instance's next `start --rebuild` version)")
+    if not args.yes:
+        try:
+            resp = input("bump the pin(s) (writes versions.local.env) + pull it? [y/N] ").strip().lower()
+        except EOFError:
+            resp = "n"
+        if resp not in ("y", "yes"):
+            print("aborted; versions.local.env unchanged")
+            return
+    rscore.agent_apply_refresh(agent, cli_to, ext_to)
+    print(f"bumped versions.local.env + pulled {agent} {cli_to}"
+          + (f" (extension {ext_to})" if ext_latest else "")
+          + " (untracked; no commit needed)")
+
+
+def cmd_editor_pull(args: argparse.Namespace) -> None:
+    res = rscore.editor_pull()
+    print(f"pulled editor code-server {res['code_server_version']} → {res['path']}")
+
+
+def cmd_editor_show(args: argparse.Namespace) -> None:
+    s = rscore.editor_show()
+    if not s:
+        print("no editor dist pulled yet — run `research editor pull`")
+        return
+    exts = s.get("extensions") or {}
+    print(f"  code-server {s.get('code_server_version', '?')} "
+          f"({len(exts)} bundled extension(s)) "
+          f"pulled {s.get('pulled_at', '?')}")
+    for name, ver in sorted(exts.items()):
+        print(f"    {name} {ver}")
+
+
+def cmd_editor_refresh(args: argparse.Namespace) -> None:
+    """HITL: check upstream code-server, offer to bump the local pin + re-pull.
+    The bump (CODE_SERVER_VERSION) lands in the untracked versions.local.env
+    override, not the tracked base — a per-instance change, never a committed one
+    — and it also moves this instance's next `start --rebuild` version. An OLDER
+    upstream is "nothing to do" (rscore.refresh_target)."""
+    chk = _call(rscore.editor_refresh_check)
+    current, latest = chk["current"], chk["latest"]
+    days, held = chk["min_age_days"], chk["held_back"]
+    target = rscore.refresh_target(current, latest)
+    if target == current:
+        if days is not None:
+            print(f"editor: {rscore._hold_nothing_line(current, held, days)}")
+        elif current == latest:
+            print(f"editor: up to date (effective pin {current} == upstream {latest})")
+        else:
+            print(f"editor: upstream latest {latest} is older than the effective "
+                  f"CODE_SERVER_VERSION {current} — nothing to do")
+        _print_hold_line("editor: ", held, days, target)
+        if not rscore.editor_dist_present():
+            print("  (no dist cached yet — run `research editor pull`)")
+        return
+    print(f"editor: effective CODE_SERVER_VERSION {current or '(unset)'} → "
+          f"{'upstream ' if days is None else ''}{latest}")
+    _print_hold_line("editor: ", held, days, target)
+    print("  (this also moves this instance's next `start --rebuild` version)")
+    if not args.yes:
+        try:
+            resp = input("bump the pin (writes versions.local.env) + pull it? [y/N] ").strip().lower()
+        except EOFError:
+            resp = "n"
+        if resp not in ("y", "yes"):
+            print("aborted; versions.local.env unchanged")
+            return
+    rscore.editor_apply_refresh(target)
+    print(f"bumped versions.local.env + pulled editor code-server {target} "
+          "(untracked; no commit needed)")
+
+
+def cmd_reader_pull(args: argparse.Namespace) -> None:
+    res = rscore.reader_pull()
+    print(f"pulled reader dist (nbconvert {res['nbconvert_version']}, "
+          f"markdown {res['markdown_version']}, duckdb {res['duckdb_version']}) → {res['path']}")
+
+
+def cmd_reader_show(args: argparse.Namespace) -> None:
+    s = rscore.reader_show()
+    if not s:
+        print("no reader dist pulled yet — run `research reader pull`")
+        return
+    print(f"  nbconvert {s.get('nbconvert_version', '?')}, "
+          f"markdown {s.get('markdown_version', '?')}, "
+          f"duckdb {s.get('duckdb_version', '?')} "
+          f"(python {s.get('python', '?')}) pulled {s.get('pulled_at', '?')}")
+
+
+def cmd_reader_refresh(args: argparse.Namespace) -> None:
+    """HITL: check upstream nbconvert, offer to bump the local pin + re-pull. The
+    bump (NBCONVERT_VERSION) lands in the untracked versions.local.env override,
+    never the tracked base. markdown and duckdb are bundled pins — bump them by
+    hand-editing versions.env, then `research reader pull` (mirrors the editor's extensions).
+    An OLDER upstream is "nothing to do" (rscore.refresh_target)."""
+    chk = _call(rscore.reader_refresh_check)
+    current, latest = chk["current"], chk["latest"]
+    days, held = chk["min_age_days"], chk["held_back"]
+    target = rscore.refresh_target(current, latest)
+    if target == current:
+        if days is not None:
+            print(f"reader: {rscore._hold_nothing_line(current, held, days)}")
+        elif current == latest:
+            print(f"reader: up to date (effective nbconvert pin {current} == upstream {latest})")
+        else:
+            print(f"reader: upstream latest {latest} is older than the effective "
+                  f"NBCONVERT_VERSION {current} — nothing to do")
+        _print_hold_line("reader: ", held, days, target)
+        if not rscore.reader_dist_present():
+            print("  (no dist cached yet — run `research reader pull`)")
+        return
+    print(f"reader: effective NBCONVERT_VERSION {current or '(unset)'} → "
+          f"{'upstream ' if days is None else ''}{latest}")
+    _print_hold_line("reader: ", held, days, target)
+    if not args.yes:
+        try:
+            resp = input("bump the pin (writes versions.local.env) + pull it? [y/N] ").strip().lower()
+        except EOFError:
+            resp = "n"
+        if resp not in ("y", "yes"):
+            print("aborted; versions.local.env unchanged")
+            return
+    rscore.reader_apply_refresh(target)
+    print(f"bumped versions.local.env + pulled reader dist (nbconvert {target}) "
+          "(untracked; no commit needed)")
+
+
+def cmd_node_pull(args: argparse.Namespace) -> None:
+    res = rscore.node_pull()
+    print(f"seeded node {res['node_version']} → {res['path']}")
+
+
+def cmd_node_show(args: argparse.Namespace) -> None:
+    # No `node refresh` (STAGE_NODE_SEED): node is a seed, not a managed dist. To
+    # move the version, hand-edit NODE_VERSION in versions.env, then `research node
+    # pull` to re-seed the host cache. Existing boxes keep their node (detach).
+    s = rscore.node_show()
+    if not s:
+        print("no node seed pulled yet — run `research node pull`")
+        return
+    print(f"  node {s.get('node_version', '?')} "
+          f"(npm {s.get('npm_version', '?')}) pulled {s.get('pulled_at', '?')}")
+
+
+def _app_pin_key(name: str) -> str:
+    for key, spec in rscore.APP_PINS.items():
+        if spec["name"] == name:
+            return key
+    die(f"unknown app {name!r} (known: "
+        f"{', '.join(s['name'] for s in rscore.APP_PINS.values())})")
+
+
+def cmd_app_check(args: argparse.Namespace) -> None:
+    # Host → Software's OpenKnowledge row, the Refresh preview: npm's latest beside the version in
+    # effect; changes nothing.
+    key = _app_pin_key(args.app)
+    try:
+        chk = rscore.app_refresh_check(key)
+    except rscore.ValidationError as e:
+        die(str(e))
+    current, latest = chk["current"], chk["latest"]
+    days, held = chk["min_age_days"], chk["held_back"]
+    if days is not None:
+        print(f"{args.app}: in effect {current or '(unset)'}; "
+              + (rscore._hold_nothing_line(current, held, days)
+                 if rscore.refresh_target(current, latest) == current
+                 else f"with the {days}-day hold Refresh takes {latest}"))
+        _print_hold_line(f"{args.app}: ", held, days, latest)
+        return
+    print(f"{args.app}: in effect {current or '(unset)'}, latest on npm {latest}"
+          + ("" if rscore.refresh_target(current, latest) == latest or current == latest
+             else " (older than the version in effect: nothing to do)"))
+
+
+def cmd_app_pull(args: argparse.Namespace) -> None:
+    # The row's Pull: build the app's host download at the version
+    # in effect (paths.app_dist_dir).
+    key = _app_pin_key(args.app)
+    try:
+        r = rscore.app_pull(key)
+    except rscore.ValidationError as e:
+        die(str(e))
+    print(f"{args.app}: downloaded {r['version']} → {r['path']}")
+
+
+def cmd_app_refresh(args: argparse.Namespace) -> None:
+    # The row's Refresh: move the app pin to npm's latest in the
+    # untracked versions.local.env (never down) and rebuild the host download
+    # at it. Projects and boxes using it move at the project's Update (an
+    # OpenKnowledge project rebuilds once).
+    key = _app_pin_key(args.app)
+    try:
+        r = rscore.app_refresh(key)
+    except rscore.ValidationError as e:
+        die(str(e))
+    days, held = r["min_age_days"], r["held_back"]
+    if r["changed"]:
+        print(f"{args.app}: {r['previous'] or '(unset)'} -> {r['version']} "
+              "(versions.local.env); projects and boxes using it move at the project's Update")
+        _print_hold_line(f"{args.app}: ", held, days, r["version"])
+        print(f"{args.app}: downloaded {r['version']} → {rscore.app_dist_dir(key)}")
+    elif days is not None:
+        print(f"{args.app}: {rscore._hold_nothing_line(r['version'], held, days)}")
+        _print_hold_line(f"{args.app}: ", held, days, r["version"])
+    elif r["downgrade"]:
+        print(f"{args.app}: npm's latest {r['latest']} is older than the version in "
+              f"effect {r['version']}; nothing to do")
+    else:
+        print(f"{args.app}: already {r['version']}; nothing to do")
+
+
+def cmd_project_attach(args: argparse.Namespace) -> None:
+    container = container_name_for(args.name)
+    if not container_running(container):
+        die(f"project {args.name!r} is not running (use `research project start` first)")
+    # Sandbox-dind projects: attach lands in the Management console (no
+    # agent). Print the rs-sandbox cheatsheet first so SSH/attach matches the
+    # webui Management tab. Read the flavor off the container label.
+    ptype = run(["docker", "inspect", "-f",
+                 f"{{{{index .Config.Labels \"{PROJECT_TYPE_LABEL}\"}}}}", container],
+                capture_output=True)
+    if ptype.returncode == 0 and ptype.stdout.strip() == PROJECT_TYPE_SANDBOX_DIND:
+        run(["docker", "exec", "-u", "research", container, "rs-sandbox"], capture_output=False)
+    # Ensure a session exists (entrypoint creates one, but if byobu was closed…).
+    run(["docker", "exec", "-u", "research", container, "bash", "-lc",
+         "byobu list-sessions 2>/dev/null | grep -q '^main:' || "
+         "byobu new-session -d -s main -c /workspace -x 200 -y 50"],
+        capture_output=True)
+    os.execvp("docker", [
+        "docker", "exec", "-it", "-u", "research", container,
+        "byobu", "attach", "-t", "main",
+    ])
+
+
+def cmd_project_list(_: argparse.Namespace) -> None:
+    rows = rscore.list_projects()
+    if not rows:
+        print("no projects")
+        return
+    w_name = max(len("PROJECT"), *(len(r.project) for r in rows))
+    w_state = max(len("STATE"), *(len(r.state) for r in rows))
+    header = f"{'PROJECT':<{w_name}}  {'STATE':<{w_state}}  SSH"
+    print(header)
+    print("-" * len(header))
+    for r in sorted(rows, key=lambda x: x.project):
+        print(f"{r.project:<{w_name}}  {r.state:<{w_state}}  {r.ssh or '-'}")
+
+
+def cmd_project_status(args: argparse.Namespace) -> None:
+    req = _build(rscore.StatusRequest, name=args.name)
+    s = rscore.status(req)
+    print(f"Project:   {s.project}")
+    print(f"Container: {s.container}")
+    print(f"State:     {s.state}")
+    if s.ssh_port:
+        print(f"SSH:       localhost:{s.ssh_port}")
+    print(f"Workspace: {s.workspace}")
+    if s.inner_workers:
+        print("\nContainers inside the project:")
+        for line in s.inner_workers:
+            print(f"  {line}")
+
+
+def cmd_project_stop(args: argparse.Namespace) -> None:
+    req = _build(rscore.StartStopRequest, name=args.name, all=args.all)
+    results = rscore.stop(req)
+    if not results:
+        print("no projects to act on")
+        return
+    for r in results:
+        if r.outcome == "skip:absent":
+            print(f"skip: {r.name} does not exist")
+        else:
+            print(f"stop: {r.name}")
+
+
+def cmd_project_start(args: argparse.Namespace) -> None:
+    req = _build(rscore.StartStopRequest, name=args.name, all=args.all)
+    # _call: start reads the host task cap, and a damaged settings file is a
+    # ValidationError — one line, not a traceback.
+    for r in _call(rscore.start, req):
+        if r.outcome == "skip:absent":
+            print(f"skip: {r.name} does not exist")
+        elif r.outcome == "skip:already":
+            print(f"skip: {r.project} already running")
+        else:
+            print(f"start: {r.project}")
+
+
+# The `research settings` verb of each host setting, by its settings-file key.
+_SETTINGS_VERBS = {"pids_limit": "pids-limit", "release_min_age_days": "release-min-age",
+                   "allowlist": "allowlist"}
+
+
+def _print_host_settings(s: dict) -> None:
+    if s.get("error"):
+        # Name the reset of each damaged setting (a damaged file: either reset
+        # replaces it).
+        _data, file_problem, problems = rscore._read_host_settings()
+        keys = list(_SETTINGS_VERBS) if file_problem else [k for k in _SETTINGS_VERBS
+                                                           if k in problems]
+        die(f"{s['error']}; "
+            + " or ".join(f"`research settings {_SETTINGS_VERBS[k]} default`" for k in keys)
+            + " replaces it")
+    p = s["pids_limit"]
+    origin = (f"saved; the default is {p['default']}" if p["saved"]
+              else "the default")
+    print(f"pids-limit: {p['value']} ({origin}; allowed {p['min']}-{p['max']})")
+    a = s["release_min_age_days"]
+    print("release-min-age: "
+          + (f"{a['value']} days (saved; off by default" if a["saved"]
+             else "off (the default")
+          + f"; allowed {a['min']}-{a['max']} days)")
+    d = s["allowlist"]
+    print("allowlist: " + (", ".join(d["value"]) if d["value"] else "empty")
+          + (" (saved)" if d["saved"] else " (the default values)"))
+
+
+def cmd_settings(args: argparse.Namespace) -> None:
+    """Show or change the host settings (the webui's Host → Defaults: the task
+    limit, the hold on new releases). Projects pick a task limit change up at
+    their next start; the hold applies from the next Refresh, Pull or check."""
+    if args.settings_action is None:
+        _print_host_settings(rscore.host_settings())
+        return
+    if args.settings_action == "allowlist":
+        lines = args.lines
+        if lines == ["default"]:
+            req = _build(rscore.HostSettingsSetRequest, reset_allowlist=True)
+        else:
+            req = _build(rscore.HostSettingsSetRequest, allowlist=lines)
+        out = _call(rscore.host_settings_set, req)
+        _print_host_settings(out)
+        push = out.get("allowlist_push") or {}
+        if push.get("pushed"):
+            print(f"pushed to {len(push['pushed'])} allowlist project(s): "
+                  f"{', '.join(push['pushed'])}")
+        for row in push.get("failed", []):
+            print(f"warning: {row['project']}: {row['error']}", file=sys.stderr)
+        if push.get("failed"):
+            die(f"{len(push['failed'])} allowlist project(s) did not get the new Allowlist")
+        return
+    age = args.settings_action == "release-min-age"
+    raw = args.value.strip().lower()
+    if raw == "default":
+        req = _build(rscore.HostSettingsSetRequest,
+                     **({"reset_release_min_age": True} if age else {"reset": True}))
+    else:
+        # Plain ASCII digits only, as the webui field accepts: int() alone
+        # would also take "1_000" and non-ASCII digits.
+        if not re.fullmatch(r"[0-9]+", raw):
+            die(f"{args.settings_action} takes a whole number or 'default', "
+                f"not {args.value!r}")
+        req = _build(rscore.HostSettingsSetRequest,
+                     **({"release_min_age_days": int(raw)} if age
+                        else {"pids_limit": int(raw)}))
+    _print_host_settings(_call(rscore.host_settings_set, req))
+    if age:
+        print("Refresh, and the pi, OpenKnowledge and reader downloads' Pull and "
+              "Refresh, use it from their next run")
+    else:
+        print("each project uses it from its next start (running projects keep "
+              "their current limit until then)")
+
+
+# --- the user's own writing styles (`research style ...`) ---------------------
+
+def cmd_style_list(_args: argparse.Namespace) -> None:
+    payload = _call(rscore.style_list)
+    if payload.get("error"):
+        print(f"warning: {payload['error']}", file=sys.stderr)
+    for row in payload["styles"]:
+        origin = "RS" if row["shipped"] else "yours"
+        print(f"  {row['name']}  ({origin})  {row['description']}")
+
+
+def _text_arg(path: str, what: str) -> str:
+    """The text in the file `path` (`-` = standard input); `what` names it."""
+    try:
+        return (sys.stdin.read() if path == "-"
+                else rscore.path_in_rs_folders(path).read_text(encoding="utf-8"))
+    except rscore.ValidationError as e:
+        die(str(e))
+    except (OSError, UnicodeDecodeError) as e:
+        die(f"cannot read {what} from {path}: {getattr(e, 'strerror', None) or e}")
+
+
+def cmd_style_set(args: argparse.Namespace) -> None:
+    """Add or replace one of your own writing styles; its text is read from
+    --file (`-` = standard input)."""
+    req = _build(rscore.StyleSetRequest, name=args.name, description=args.description,
+                 text=_text_arg(args.file, "the style's text"))
+    _call(rscore.style_set, req)
+    print(f"saved writing style {req.name!r}; projects and boxes set to it use it "
+          "from their next start")
+
+
+def cmd_style_remove(args: argparse.Namespace) -> None:
+    req = _build(rscore.StyleNameRequest, name=args.name)
+    _call(rscore.style_remove, req)
+    print(f"removed writing style {req.name!r}")
+
+
+# --- the skill collection (`research skill ...`) -------------------------------
+
+def cmd_skill_list(_args: argparse.Namespace) -> None:
+    payload = _call(rscore.skill_list, _build(rscore.SkillListRequest))
+    if payload["error"]:
+        print(f"warning: {payload['error']}", file=sys.stderr)
+    for g in payload["groups"]:
+        rows = [s for s in payload["skills"] if s["group"] == g["id"]]
+        if rows:
+            print(g["label"])
+        for s in rows:
+            print(f"  {s['id']}  {'' if s['shipped'] else '(yours)  '}{s['description']}")
+            if s["needs"]:
+                print(f"    needs: {s['needs']['label']}")
+            print(f"    new projects: {', '.join(s['default_types']) or '(none)'}")
+            on = [f"{p} (waiting for {s['needs']['label']})"
+                  if s["id"] in payload["holders_waiting"][p] else p for p in s["projects"]]
+            print(f"    on in: {', '.join(on) or '(no project)'}")
+    print("Installed by RS")
+    for row in payload["installed"]:
+        print(f"  {row['command']}  ({row['when']})  {row['description']}")
+
+
+def cmd_skill_set(args: argparse.Namespace) -> None:
+    req = _build(rscore.SkillSetRequest, project=args.project, skills=args.skills)
+    out = _call(rscore.skill_set, req)
+    print(f"skills of {req.project}: {', '.join(req.skills) or '(none)'}; "
+          + ("sessions started from now on follow it" if out["state"] == "applied"
+             else "applied at the project's next start"))
+    if out["waiting"]:
+        print(f"waiting until the project's agents are connected to what they need "
+              f"(`research skill list`): {', '.join(out['waiting'])}")
+    rscore._report_warnings(out.get("warnings"))
+
+
+def cmd_skill_default(args: argparse.Namespace) -> None:
+    req = _build(rscore.SkillDefaultRequest, name=args.name, types=args.types)
+    _call(rscore.skill_default, req)
+    print(f"saved: {req.name!r} is on in new projects of type "
+          f"{', '.join(req.types) or '(none)'}; existing projects keep their skills")
+
+
+def cmd_skill_add(args: argparse.Namespace) -> None:
+    """Add or replace one of your own skills; its instructions are read from
+    --file (`-` = standard input)."""
+    req = _build(rscore.SkillSaveRequest, name=args.name, group=args.group,
+                 description=args.description, user_only=args.user_only,
+                 text=_text_arg(args.file, "the skill's instructions"))
+    _call(rscore.skill_save, req)
+    print(f"saved skill {req.name!r}; `research skill set` switches it on in a project, and "
+          "a project that has it on uses it as saved now from its next start or its next "
+          "change of skills")
+
+
+def cmd_skill_remove(args: argparse.Namespace) -> None:
+    req = _build(rscore.SkillNameRequest, name=args.name)
+    _call(rscore.skill_remove, req)
+    print(f"removed skill {req.name!r}")
+
+
+def cmd_project_destroy(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    # De-dup (preserve order) so a repeated name doesn't error on the 2nd pass.
+    names: list[str] = []
+    for nm in args.names:
+        if nm not in names:
+            names.append(nm)
+    # Build + existence-check EVERY project up front: a bad name aborts before
+    # anything is destroyed (no half-done batch).
+    # A project counts as existing while ANYTHING of it remains (its container,
+    # workspace, DIND volume or network) — one whose container is gone is
+    # destroyable too.
+    reqs = [_build(rscore.DestroyRequest, name=nm) for nm in names]
+    remnants = {}
+    for req in reqs:
+        remnants[req.name] = _call(rscore.project_remnants, req.name, cfg)
+        if not remnants[req.name]:
+            die(f"project {req.name!r} does not exist")
+
+    print(f"=== Destroy: {', '.join(r.name for r in reqs)} ===\n")
+    print("This will permanently delete, for each project:")
+    for req in reqs:
+        left = remnants[req.name]
+        print(f"  {req.name}:")
+        if "container" in left:
+            print(f"    - project container ({container_name_for(req.name)})")
+        else:
+            print("    (its container is already gone)")
+        # Same condition destroy deletes the project folder under.
+        root = project_root_for(req.name, cfg)
+        if "workspace" in left or ("container" in left and root.exists()):
+            print(f"    - workspace directory on host: {root}")
+            print("        (includes .claude/ creds snapshot, plans, all outputs)")
+        if "volume" in left:
+            print(f"    - inner Docker data ({docker_volume_name_for(req.name)})")
+        if "network" in left:
+            print(f"    - per-project network ({project_network_for(req.name)})")
+    print()
+    # One confirmation for the whole batch.
+    if not confirm("Type 'yes' to confirm: "):
+        print("aborted.")
+        return
+    # Fail-fast: if a destroy dies mid-batch, earlier ones are already gone and the
+    # rest stay standing for a re-run.
+    for req in reqs:
+        _call(rscore.destroy, req, cfg)
+        print(f"destroyed {req.name}.")
+
+
+def cmd_project_ssh(args: argparse.Namespace) -> None:
+    container = container_name_for(args.name)
+    if not container_running(container):
+        die(f"project {args.name!r} is not running")
+    port = get_ssh_port(container)
+    if not port:
+        die("could not resolve SSH port (not published?)")
+    print(f"Host:     localhost")
+    print(f"Port:     {port}")
+    print(f"User:     research")
+    print(f"Command:  ssh research@localhost -p {port}")
+
+
+def cmd_project_update(args: argparse.Namespace) -> None:
+    agents = None
+    if args.agents or args.remove_agents:
+        # A missing project reads as "runs claude" below: say what is wrong.
+        if not container_exists(container_name_for(args.name)):
+            rscore.die_no_container(args.name, load_config())
+        # From what runs in the project's own container (the server judges a
+        # removal against the same set): an older Docker-in-Docker record runs
+        # Claude whenever any agent is recorded, so the bare record would read
+        # as a removal of Claude.
+        current = rscore._project_running_agents(
+            workspace_path_for(args.name, load_config()))
+        both = set(args.agents or []) & set(args.remove_agents or [])
+        if both:
+            die(f"an agent cannot be both added and removed: {', '.join(sorted(both))}")
+        absent = [a for a in (args.remove_agents or []) if a not in current]
+        if absent:
+            die(f"{', '.join(absent)} does not run in project {args.name!r} "
+                f"(it runs: {', '.join(current) or 'no agent'})")
+        agents = list(current) + [a for a in (args.agents or []) if a not in current]
+        agents = [a for a in agents if a not in (args.remove_agents or [])]
+    req = _build(
+        rscore.UpdateRequest,
+        name=args.name, rebuild=args.rebuild,
+        # Repeatable flags joined into the comma form (as create does).
+        enable=",".join(args.enable) if args.enable else None,
+        disable=",".join(args.disable) if args.disable else None,
+        user_model=args.user_model,
+        user_effort=args.user_effort,
+        referee_model=args.referee_model, referee_effort=args.referee_effort,
+        analyst_model=args.analyst_model, analyst_effort=args.analyst_effort,
+        surveyor_model=args.surveyor_model, surveyor_effort=args.surveyor_effort,
+        pi_referee_model=args.pi_referee_model, pi_referee_thinking=args.pi_referee_thinking,
+        editor_model=args.editor_model, editor_effort=args.editor_effort,
+        pi_editor_model=args.pi_editor_model, pi_editor_thinking=args.pi_editor_thinking,
+        pi_analyst_model=args.pi_analyst_model, pi_analyst_thinking=args.pi_analyst_thinking,
+        planner_model=args.planner_model, planner_effort=args.planner_effort,
+        work_model=args.work_model, work_effort=args.work_effort,
+        pi_planner_model=args.pi_planner_model, pi_planner_thinking=args.pi_planner_thinking,
+        pi_work_model=args.pi_work_model, pi_work_thinking=args.pi_work_thinking,
+        subagents_switch=args.subagents_switch, checks_switch=args.checks_switch,
+        planner_switch=args.planner_switch,
+        agents=agents,
+        pi_model=args.pi_model, pi_thinking=args.pi_thinking,
+        reset=args.reset or [],
+        status_bar=args.status_bar,
+        block_account_links=args.block_account_links,
+        block_auto_mode=args.block_auto_mode,
+        egress=args.egress,
+        keep_installs=not args.fresh,
+        **{f: getattr(args, f) for f in rscore.AGENT_LIMIT_FIELDS},
+        **{f: getattr(args, f) for f in rscore.HARNESS_PROJECT_FIELDS},
+    )
+    res = _call(rscore.update, req)
+    if res.unchanged:
+        return
+    print(f"\nproject {req.name!r} updated.")
+    if res.egress:
+        print(f"  egress: {res.egress}")
+    if res.agents_added:
+        print(f"  agents added: {', '.join(res.agents_added)}")
+    # A model change can invalidate a stored effort (haiku accepts none); the
+    # requested model wins and the effort is dropped — say so, never silently.
+    for ctype in res.effort_dropped:
+        print(f"  note: {ctype} effort cleared — the chosen model has no effort levels")
+
+
+MCP_TEST_SENTENCES = {
+    "mcp": "answers as an MCP server",
+    "refused": "reachable, but it refuses the credentials",
+    "not_mcp": "reachable, but it does not speak MCP at that address",
+    "unreachable": "not reachable",
+    "unknown": "is not on the list",
+    "gateway_down": "could not be asked",
+}
+
+
+def _mcp_cli_headers(args: argparse.Namespace) -> dict:
+    """Secret headers from --header NAME=VALUE and --header-stdin NAME (one
+    line read from stdin per name, in order — read BEFORE any list lock)."""
+    headers: dict = {}
+    for item in args.header or []:
+        name, sep, value = item.partition("=")
+        if not sep:
+            die("--header takes NAME=VALUE")
+        headers[name] = value
+    for name in args.header_stdin or []:
+        line = sys.stdin.readline()
+        if not line:
+            die(f"no value on stdin for the header {name}")
+        headers[name] = line.rstrip("\r\n")
+    return headers
+
+
+def _print_mcp_servers(payload: dict) -> None:
+    if payload.get("error"):
+        print(f"warning: {payload['error']}", file=sys.stderr)
+    print(f"gateway: {payload['gateway']}")
+    for row in payload["servers"]:
+        secrets_note = (f"  [secret headers: {', '.join(row['headers'])}]"
+                        if row["headers"] else "")
+        print(f"  {row['name']}  {row['url']}{secrets_note}")
+        if row["description"]:
+            print(f"      {row['description']}")
+        if row.get("state") == "leftover":
+            print(f"      {row['reason']}")
+        elif row.get("kind") == "run":
+            run_ = row["run"]
+            reason = f" ({row['reason']})" if row.get("reason") else ""
+            what = (f"{run_['registry']} {run_['package']}@{run_['version']} "
+                    f"(command {' '.join([run_['command']] + run_['args'])})"
+                    if run_.get("source") == "package"
+                    else f"{run_['image']} as {run_['digest']}")
+            print(f"      runs {what}: "
+                  f"{row.get('state', 'unknown')}{reason}"
+                  + ("  [stopped by the operator]" if run_["stopped"] else ""))
+            for s in run_["settings"]:
+                print(f"      setting {s['name']}" + (" (secret)" if s["secret"]
+                                                      else f" = {s['value']}"))
+            for d in run_["destinations"]:
+                print(f"      may reach {d}")
+    if not payload["servers"]:
+        print("  (no servers)")
+
+
+def cmd_mcp_list(args: argparse.Namespace) -> None:
+    payload = _call(rscore.mcp_server_list)
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        _print_mcp_servers(payload)
+
+
+# The flags only a server RS runs takes (its image, its settings, ...).
+_MCP_RUN_FLAGS = ("image", "package", "command", "arg", "port", "path", "data",
+                  "setting", "secret_stdin", "destination", "no_args", "no_data",
+                  "no_destinations", "remove_setting")
+MCP_PACKAGE_FORM = ("--package takes npm:NAME@VERSION or pypi:NAME==VERSION, with one "
+                    "exact version (as in npm:@scope/server@1.2.3 or "
+                    "pypi:mcp-server-fetch==1.2.3)")
+
+
+def _mcp_cli_package(spec: str) -> tuple[str, str, str]:
+    """(registry, name, version) of --package npm:NAME@VERSION |
+    pypi:NAME==VERSION. Only the shape is read here; the request checks the
+    name and the exact version by each registry's own grammar."""
+    registry, sep, rest = spec.partition(":")
+    if sep and registry == "npm":
+        name, at, version = rest.rpartition("@")      # a scope starts with @ too
+        if at and name:
+            return registry, name, version
+    elif sep and registry == "pypi":
+        name, eq, version = rest.partition("==")
+        if eq:
+            return registry, name, version
+    die(MCP_PACKAGE_FORM)
+
+
+def _mcp_cli_run_flags_given(args: argparse.Namespace) -> list[str]:
+    return ["--" + f.replace("_", "-") for f in _MCP_RUN_FLAGS
+            if getattr(args, f, None) not in (None, False, [])]
+
+
+def _mcp_cli_settings(args: argparse.Namespace) -> dict:
+    """Settings from --setting NAME=VALUE (not secret) and --secret-stdin NAME
+    (secret: one line read from stdin per name, in order, AFTER the
+    --header-stdin lines — read BEFORE any list lock). A secret value is never
+    taken from the command line."""
+    settings: dict = {}
+    for item in args.setting or []:
+        name, sep, value = item.partition("=")
+        if not sep:
+            die("--setting takes NAME=VALUE")
+        settings[name] = {"secret": False, "value": value}
+    for name in args.secret_stdin or []:
+        line = sys.stdin.readline()
+        if not line:
+            die(f"no value on stdin for the secret setting {name}")
+        settings[name] = {"secret": True, "value": line.rstrip("\r\n")}
+    return settings
+
+
+def cmd_mcp_add(args: argparse.Namespace) -> None:
+    if args.package is not None:
+        if args.url is not None or args.image is not None:
+            die("--package excludes --url and --image: a server RS runs from a package "
+                "has its address made from its name")
+        if args.port is not None or args.path is not None:
+            die("a server RS runs from a package is served on RS's own port and path; "
+                "--port and --path do not apply")
+        if args.command is None:
+            die("--command is required with --package (the program the package installs)")
+        registry, package, version = _mcp_cli_package(args.package)
+        headers = _mcp_cli_headers(args)
+        settings = _mcp_cli_settings(args)
+        req = _build(rscore.McpRunAddRequest, name=args.name, registry=registry,
+                     package=package, version=version, command=args.command,
+                     args=args.arg or [], data=args.data, settings=settings,
+                     headers=headers, destinations=args.destination or [],
+                     description=args.description)
+        out = rscore.mcp_run_add(req)
+        print(f"added MCP server {req.name!r}, running {out['package']}")
+        return
+    if args.command is not None:
+        die("--command belongs to a server RS runs from a package (--package)")
+    if args.image is None:
+        if args.url is None:
+            die("give the server's address (--url), the image RS runs it from (--image) "
+                "or the package (--package)")
+        given = _mcp_cli_run_flags_given(args)
+        if given:
+            die(f"only a server RS runs (--image) takes {', '.join(given)}")
+        req = _build(rscore.McpServerAddRequest, name=args.name, url=args.url,
+                     description=args.description, headers=_mcp_cli_headers(args))
+        out = _call(rscore.mcp_server_add, req)
+        print(f"added MCP server {req.name!r}")
+        rscore._report_warnings(out.get("warnings"))
+        return
+    if args.url is not None:
+        die("--url and --image exclude each other: a server RS runs has its address "
+            "made from its name")
+    if args.port is None:
+        die("--port is required with --image (the port the server serves MCP on)")
+    headers = _mcp_cli_headers(args)
+    settings = _mcp_cli_settings(args)
+    req = _build(rscore.McpRunAddRequest, name=args.name, image=args.image,
+                 args=args.arg or [], port=args.port, path=args.path, data=args.data,
+                 settings=settings, headers=headers,
+                 destinations=args.destination or [], description=args.description)
+    out = rscore.mcp_run_add(req)
+    print(f"added MCP server {req.name!r}, running {out['digest']}")
+
+
+def _mcp_cli_is_run(name: str) -> bool:
+    state, data, _why = rscore.mcp_servers.read()
+    entry = data["servers"].get(name) if state == rscore.mcp_servers.OK else None
+    return bool(entry) and rscore.mcp_servers.is_run(entry)
+
+
+def cmd_mcp_edit(args: argparse.Namespace) -> None:
+    if not _mcp_cli_is_run(args.name):
+        given = _mcp_cli_run_flags_given(args)
+        if given:
+            die(f"only a server RS runs takes {', '.join(given)}")
+        req = _build(rscore.McpServerEditRequest, name=args.name, url=args.url,
+                     description=args.description, headers_set=_mcp_cli_headers(args),
+                     headers_remove=args.remove_header or [])
+        out = _call(rscore.mcp_server_edit, req)
+        print(f"changed MCP server {req.name!r}")
+        rscore._report_warnings(out.get("warnings"))
+        return
+    if args.url is not None:
+        die("a server RS runs has its address made from its name; --url does not apply")
+    if args.image is not None:
+        die("a server RS runs keeps its image; remove it and add it again to run "
+            "another (update re-fetches the same one)")
+    version = None
+    if args.package is not None:
+        registry, package, version = _mcp_cli_package(args.package)
+        _state, data, _why = rscore.mcp_servers.read()
+        run_ = data["servers"][args.name]["run"]
+        if not rscore.mcp_run.is_package(run_) or (registry, package) != (
+                run_["registry"], run_["package"]):
+            die("a server RS runs keeps its package; --package may change only its "
+                "version (remove the server and add it again to run another)")
+    if args.arg and args.no_args:
+        die("--arg and --no-args exclude each other")
+    if args.data is not None and args.no_data:
+        die("--data and --no-data exclude each other")
+    if args.destination and args.no_destinations:
+        die("--destination and --no-destinations exclude each other")
+    headers = _mcp_cli_headers(args)
+    settings = _mcp_cli_settings(args)
+    req = _build(rscore.McpRunEditRequest, name=args.name, description=args.description,
+                 args=[] if args.no_args else (args.arg or None),
+                 port=args.port, path=args.path,
+                 data="" if args.no_data else args.data,
+                 settings_set=settings, settings_remove=args.remove_setting or [],
+                 headers_set=headers, headers_remove=args.remove_header or [],
+                 destinations=[] if args.no_destinations else (args.destination or None),
+                 version=version, command=args.command)
+    out = rscore.mcp_run_edit(req)
+    print(f"changed MCP server {req.name!r} ({out['state']})")
+
+
+def cmd_mcp_start(args: argparse.Namespace) -> None:
+    req = _build(rscore.McpServerNameRequest, name=args.name)
+    rscore.mcp_server_start(req)
+
+
+def cmd_mcp_restart(args: argparse.Namespace) -> None:
+    req = _build(rscore.McpServerNameRequest, name=args.name)
+    rscore.mcp_server_restart(req)
+    print(f"restarted MCP server {req.name!r}")
+
+
+def cmd_mcp_stop(args: argparse.Namespace) -> None:
+    req = _build(rscore.McpServerNameRequest, name=args.name)
+    _call(rscore.mcp_server_stop, req)
+    print(f"stopped MCP server {req.name!r}")
+
+
+def cmd_mcp_update(args: argparse.Namespace) -> None:
+    req = _build(rscore.McpServerNameRequest, name=args.name)
+    out = rscore.mcp_run_update(req)
+    if "package" in out:
+        print(f"MCP server {req.name!r}: {out['package']} installed again"
+              + (f" on a new runner image ({out['old']} -> {out['new']})"
+                 if out["old"] != out["new"] else "") + f" ({out['state']})")
+        return
+    print(f"MCP server {req.name!r}: {out['old']} -> {out['new']} ({out['state']})"
+          if out["old"] != out["new"] else
+          f"MCP server {req.name!r}: image unchanged ({out['state']})")
+
+
+def cmd_mcp_logs(args: argparse.Namespace) -> None:
+    req = _build(rscore.McpServerNameRequest, name=args.name)
+    out = _call(rscore.mcp_server_logs, req)
+    if out["state"] == "absent":
+        print("(the server has no container)")
+        return
+    sys.stdout.write(out["log"])
+
+
+def cmd_mcp_remove(args: argparse.Namespace) -> None:
+    req = _build(rscore.McpServerNameRequest, name=args.name)
+    out = _call(rscore.mcp_server_remove, req)
+    rscore._report_warnings(out.get("warnings"))
+    print(f"removed MCP server {req.name!r}")
+
+
+MCP_APPLIED_SENTENCES = {
+    "added": "added; available from the agent's next session",
+    "kept": "already there",
+    "removed": "removed",
+    "conflict": "NOT added: the agent already has a server of that name",
+    "failed": "could not be changed",
+}
+MCP_STATE_SENTENCES = {
+    "pending": "saved; applied when it next starts",
+    "applying": "saved; still being applied in the container",
+    "no agent": "saved; no agent is deployed there",
+    "failed": "saved, but it could not be applied in the container",
+}
+
+
+def _print_mcp_applied(consumer: str, applied) -> None:
+    if not applied:
+        print(f"  {consumer}: not applied yet")
+        return
+    if applied.get("state") != "applied":
+        print(f"  {consumer}: {MCP_STATE_SENTENCES.get(applied.get('state'), 'not applied yet')}")
+        return
+    for agent, servers in sorted((applied.get("agents") or {}).items()):
+        for name, outcome in sorted(servers.items()):
+            print(f"  {consumer} / {agent} / {name}: "
+                  f"{MCP_APPLIED_SENTENCES.get(outcome, outcome)}")
+
+
+def cmd_mcp_wire(args: argparse.Namespace) -> None:
+    servers = [n for n in (args.set or "").split(",") if n.strip()]
+    req = _build(rscore.McpWireRequest, project=args.project, box=args.box,
+                 servers=[n.strip() for n in servers])
+    out = _call(rscore.mcp_wire, req)
+    print(f"wired {out['consumer']} of {req.project} to: "
+          f"{', '.join(req.servers) or '(nothing)'}")
+    _print_mcp_applied(out["consumer"], out["applied"])
+    rscore._report_warnings(out["applied"].get("warnings"))
+
+
+# A project made before boxes could reach the gateway: what is printed beside
+# its boxes under "can be given servers".
+MCP_TARGET_OLD = ("made before boxes could reach the MCP gateway: update the project "
+                  "(after `research start --rebuild`)")
+
+
+def _print_mcp_targets(targets: list, project: str | None) -> None:
+    """Who can be given servers (rscore.mcp_targets, the page's Wiring rows):
+    per project its own agent, then its boxes, each with the `mcp wire` option
+    that names it."""
+    rows = [t for t in targets if project is None or t["project"] == project]
+    print("can be given servers:")
+    if not rows:
+        print("  (no project)")
+    for t in rows:
+        print(f"  {t['project']} ({'running' if t['running'] else 'stopped'})")
+        print("    its agent")
+        for box in t["boxes"]:
+            print(f"    box {box} (--box {box})"
+                  + ("" if t["boxes_wirable"] else f"  [{MCP_TARGET_OLD}]"))
+
+
+def cmd_mcp_wiring(args: argparse.Namespace) -> None:
+    out = _call(rscore.mcp_wiring, args.project)
+    # What can be wired: the same read the page's Wiring table is drawn from.
+    out["targets"] = _call(rscore.mcp_targets, rscore._mcp_deadline())
+    if args.json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return
+    if out.get("error"):
+        die(out["error"])
+    if not out["projects"]:
+        print("(nothing is wired)")
+    for project, consumers in out["projects"].items():
+        print(project)
+        for consumer, row in consumers.items():
+            servers = [n + (" (no longer exists)" if n in row["gone"] else "")
+                       for n in row["servers"]]
+            print(f"  {consumer}: {', '.join(servers) or '(nothing)'}")
+            _print_mcp_applied("  " + consumer, row["applied"])
+    _print_mcp_targets(out["targets"], args.project)
+
+
+def cmd_mcp_wiring_reset(_args: argparse.Namespace) -> None:
+    _call(rscore.mcp_grants_reset)
+    print("the MCP wiring that was damaged is discarded")
+
+
+def cmd_mcp_reset(_args: argparse.Namespace) -> None:
+    _call(rscore.mcp_server_list_reset)
+    print("the damaged MCP server list was replaced by an empty one")
+
+
+def cmd_mcp_test(args: argparse.Namespace) -> None:
+    if args.name is not None:
+        names = [_build(rscore.McpServerNameRequest, name=args.name).name]
+    else:
+        payload = _call(rscore.mcp_server_list)
+        if payload.get("error"):
+            die(payload["error"])
+        # A leftover row is no server: there is nothing to ask.
+        names = [row["name"] for row in payload["servers"] if row.get("state") != "leftover"]
+        if not names:
+            print("(no servers)")
+            return
+    failed = False
+    for name in names:
+        res = rscore.mcp_server_test(rscore.McpServerNameRequest(name=name))
+        detail = f" — {res['detail']}" if res["detail"] else ""
+        print(f"{name}: {MCP_TEST_SENTENCES[res['outcome']]}{detail}")
+        failed = failed or res["outcome"] != "mcp"
+    if failed:
+        sys.exit(1)
+
+
+MCP_DRAFT_KINDS = {
+    "address": "a server at an address",
+    "package": "a server RS runs from a package",
+    "image": "a server RS runs from an image",
+}
+
+
+def _mcp_draft_line(what: str, name: str, value: str) -> str:
+    """What the operator types for one secret line `add` reads from stdin. The
+    value itself is never printed: only whether the paste held it, a
+    placeholder, or a scheme ("Bearer ") the real value goes after."""
+    if not value:
+        return f"the value of the {what} {name} (your paste held a placeholder or nothing)"
+    # Only the parser's own kept scheme ("Bearer " with the token left out) is
+    # shown; any other value, a real secret with a stray space included, is not.
+    if re.fullmatch(r"(Bearer|Basic|Token) ", value, re.IGNORECASE):
+        return (f"the value of the {what} {name}: {value.strip()!r}, a space, then the "
+                "real value (your paste held a placeholder after it)")
+    return f"the value of the {what} {name}, as in your paste"
+
+
+def _mcp_draft_command(d: dict) -> tuple[list, list, list]:
+    """(the words of the `research mcp add` command for one draft, the lines it
+    reads from stdin in order, the fields left empty). A secret header or
+    setting is given as --header-stdin / --secret-stdin, never on the line; an
+    empty field stays empty, shown as <field>."""
+    words = ["research", "mcp", "add", d["name"]]
+    missing: list = []
+
+    def field(value, label: str) -> str:
+        if value in (None, ""):
+            missing.append(label)
+            return f"<{label}>"
+        return str(value)
+
+    kind = d["kind"]
+    if kind == "address":
+        words += ["--url", field(d.get("url"), "url")]
+    elif kind == "package":
+        version = field(d.get("version"), "version")
+        words += ["--package", (f"npm:{d['package']}@{version}" if d["registry"] == "npm"
+                                else f"pypi:{d['package']}=={version}"),
+                  "--command", field(d.get("command"), "command")]
+    else:
+        words += ["--image", d["image"], "--port", field(d.get("port"), "port")]
+        if d.get("path"):
+            words += ["--path", d["path"]]
+    words += [f"--arg={a}" for a in d.get("args") or []]
+    if d.get("data"):
+        words += ["--data", d["data"]]
+    for dest in d.get("destinations") or []:
+        words += ["--destination", dest]
+    if d.get("description"):
+        words.append(f"--description={d['description']}")
+    lines: list = []
+    # `add` reads every --header-stdin line first, then every --secret-stdin line.
+    for name, value in (d.get("headers") or {}).items():
+        words += ["--header-stdin", name]
+        lines.append(_mcp_draft_line("header", name, value))
+    for name, s in (d.get("settings") or {}).items():
+        if s.get("secret"):
+            words += ["--secret-stdin", name]
+            lines.append(_mcp_draft_line("setting", name, s.get("value", "")))
+        else:
+            words.append(f"--setting={name}={s.get('value', '')}")
+    return words, lines, missing
+
+
+def cmd_mcp_draft(_args: argparse.Namespace) -> None:
+    """Read a pasted configuration from stdin and print, per server in it, the
+    add command that would add it: the drafts of the page's "paste a
+    configuration", from the same function. Adds nothing."""
+    if sys.stdin.isatty():
+        print("Paste the configuration, then press Ctrl-D on a line of its own.",
+              file=sys.stderr)
+    req = _build(rscore.McpServerDraftRequest, text=sys.stdin.read())
+    out = _call(rscore.mcp_server_draft, req)
+    drafts = out["drafts"]
+    for n, d in enumerate(drafts, 1):
+        words, lines, missing = _mcp_draft_command(d)
+        print(f"server {n} of {len(drafts)}: {d['name']} "
+              f"({MCP_DRAFT_KINDS.get(d['kind'], d['kind'])})")
+        print("  " + shlex.join(words))
+        if missing:
+            print("  not ready to run: fill in "
+                  + ", ".join(f"<{m}>" for m in missing) + " first")
+        if lines:
+            print("  it reads these from stdin, one line each, in this order:")
+            for i, text in enumerate(lines, 1):
+                print(f"    {i}. {text}")
+        for note in d.get("notes") or []:
+            print(f"  note: {note['text']}")
+    for note in out["notes"]:
+        print(f"note: {note['text']}")
+    if not drafts:
+        sys.stdout.flush()
+        die("no server's configuration was found in the text")
+
+
+def cmd_mcp_gateway_start(_args: argparse.Namespace) -> None:
+    """The page's Start of the MCP gateway: build its image when it is
+    missing, then start it."""
+    rscore.mcp_gateway_start(progress=_StepPrinter())
+
+
+def cmd_aldine_on(_args: argparse.Namespace) -> None:
+    rscore.aldine_on()
+
+
+def cmd_aldine_off(_args: argparse.Namespace) -> None:
+    _call(rscore.aldine_off)
+    print("Aldine is off (its papers are kept for when it is turned on again)")
+
+
+def cmd_aldine_status(args: argparse.Namespace) -> None:
+    out = rscore.aldine_status()
+    if args.json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return
+    print(f"aldine: {'on' if out['on'] else 'off'}")
+    print(f"  app: {out['app']}   compiler: {out['compiler']}")
+    print(f"  pinned version: {out['version'] or '?'}   running: "
+          f"{out['running_version'] or '-'}   current: {'yes' if out['current'] else 'no'}")
+    if out["healthy"] is not None:
+        print(f"  answering: {'yes' if out['healthy'] else 'no'}")
+    print(f"  MCP gateway entry: {out['mcp_entry']}")
+    if out["error"]:
+        print(f"warning: {out['error']}", file=sys.stderr)
+
+
+def cmd_runner_on(_args: argparse.Namespace) -> None:
+    rscore.runner_on()
+
+
+def cmd_runner_off(_args: argparse.Namespace) -> None:
+    _call(rscore.runner_off)
+    print("the runner is off (its settings and staged images are kept "
+          "for when it is turned on again)")
+
+
+def cmd_search_on(_args: argparse.Namespace) -> None:
+    out = _call(rscore.search_on)
+    print("search is switched on (it is on the MCP gateway's list)")
+    rscore._report_warnings(out.get("warnings"))
+
+
+def cmd_search_off(_args: argparse.Namespace) -> None:
+    _call(rscore.search_off)
+    print("search is switched off (every project and box is disconnected from it; "
+          "the runner goes on)")
+
+
+def cmd_search_status(args: argparse.Namespace) -> None:
+    out = rscore.search_status()
+    if args.json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return
+    print(f"runner: {'on' if out['on'] else 'off'}")
+    print(f"  container: {out['container']}   current: {'yes' if out['current'] else 'no'}"
+          f"   SearXNG pin: {out['searxng_version'] or '?'}")
+    if out["answering"] is not None:
+        print(f"  answering: {'yes' if out['answering'] else 'no'}")
+    if out["images"] is not None:
+        print(f"  images staged: agent {'yes' if out['images']['agent'] else 'no'}, "
+              f"SearXNG {'yes' if out['images']['searxng'] else 'no'}   SearXNG: {out['searxng']}")
+    if out["searches"] is not None:
+        print("  searches: " + ", ".join(f"{k} {v}" for k, v in out["searches"].items()))
+    if out["account"]:
+        print(f"  account: {out['account']['label']}"
+              + (f"   warning: {out['account']['problem']}" if out["account"]["problem"] else ""))
+    print(f"search: switched {'on' if out['mcp_entry'] == 'listed' else 'off'}")
+    print(f"  MCP gateway entry: {out['mcp_entry']}"
+          f"   VPN version's entry: {out['vpn_entry']}")
+    print("  provider API keys: " + ", ".join(
+        f"{p['id']} {'stored' if p['key'] == 'set' else 'none' if p['key'] == 'absent' else p['key']}"
+        for p in out.get("providers") or []))
+    if out["settings"]:
+        sr = out["settings"]["searcher"]
+        print(f"  searcher: {sr['name']} ({sr['model']}"
+              + (f" {sr['effort']}" if sr["effort"] else "") + ")   contact: "
+              + (out["settings"]["contact"] or f"(generic: {search.GENERIC_CONTACT})")
+              + f"   VPN version: {'on' if out['settings']['vpn'] else 'off'}")
+    if out["error"]:
+        print(f"warning: {out['error']}", file=sys.stderr)
+
+
+def cmd_search_key(args: argparse.Namespace) -> None:
+    """Store one provider's API key: from stdin (piped) or a hidden prompt —
+    never argv."""
+    import getpass
+    key = sys.stdin.readline().strip() if not sys.stdin.isatty() \
+        else getpass.getpass(f"{search.provider(args.provider)['name']} API key "
+                             "(input hidden): ").strip()
+    req = _build(rscore.SearchKeyRequest, provider=args.provider, key=key)
+    out = _call(rscore.search_key_set, req)
+    print(f"key checked with {search.provider(args.provider)['name']} and stored"
+          + ("" if out.get("delivered") else f" ({out.get('note')})"))
+
+
+def cmd_search_key_clear(args: argparse.Namespace) -> None:
+    req = _build(rscore.SearchKeyNameRequest, provider=args.provider)
+    out = _call(rscore.search_key_clear, req)
+    print("removed: " + (", ".join(out["cleared"]) or "no key was stored"))
+
+
+def cmd_search_settings(args: argparse.Namespace) -> None:
+    cur = _call(rscore.search_settings_get)
+    if not any(v is not None for v in (args.name, args.account, args.model,
+                                         args.effort, args.contact, args.file_kinds)):
+        print(json.dumps(cur["settings"], indent=2, sort_keys=True))
+        if cur["error"]:
+            die(cur["error"])
+        return
+    base = (cur["settings"] or search.default_settings())
+    sr = base["searcher"]
+    file_kinds = base["file_kinds"]
+    if args.file_kinds is not None:
+        names = [n.strip() for n in args.file_kinds.split(",")] if args.file_kinds else []
+        unknown = [n for n in names if n not in search.FILE_KINDS]
+        if unknown:
+            die(f"--file-kinds: unknown kind {unknown[0]!r}; the kinds are "
+                f"{', '.join(search.FILE_KINDS)}")
+        file_kinds = {k: k in names for k in search.FILE_KINDS}
+    req = _build(rscore.SearchSettingsRequest,
+                 name=sr["name"] if args.name is None else args.name,
+                 account=sr["account"] if args.account is None else args.account,
+                 model=sr["model"] if args.model is None else args.model,
+                 effort=sr["effort"] if args.effort is None else args.effort,
+                 contact=base["contact"] if args.contact is None else args.contact,
+                 recent=base["recent"], sidebar=base["sidebar"], tiers=sr["tiers"],
+                 vpn=base["vpn"], tries_per_exit=base["tries_per_exit"],
+                 file_kinds=file_kinds)
+    out = _call(rscore.search_settings_set, req)
+    print(json.dumps(out["settings"], indent=2, sort_keys=True))
+    rscore._report_warnings(out.get("warnings"))
+
+
+def cmd_search_clear(_args: argparse.Namespace) -> None:
+    out = _call(rscore.search_clear)
+    print(f"cleared {out['cleared']} ended search(es)")
+    for p in out["problems"]:
+        print(f"warning: {p}", file=sys.stderr)
+
+
+def cmd_accounts_list(args: argparse.Namespace) -> None:
+    out = rscore.account_list()
+    if args.json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return
+    for a in out["accounts"]:
+        print(f"{a['label']}: {a['state']}, {a['at_once']} at once   (id {a['id']})")
+        if a["limit"]:
+            until = a["limit"]["until"]
+            print(f"  limit: {a['limit']['text']}" + (
+                "" if until is None else
+                time.strftime(" (until %Y-%m-%d %H:%M:%S)", time.localtime(until))))
+        if a["problem"]:
+            print(f"  warning: {a['problem']}")
+    if not out["accounts"] and not out["error"]:
+        print("(no accounts)")
+    if out["earlier_files"]:
+        print("no longer read, `accounts delete-earlier` deletes them: "
+              + ", ".join(out["earlier_files"]))
+    if out["error"]:
+        sys.stdout.flush()
+        die(out["error"])
+
+
+def cmd_accounts_set(args: argparse.Namespace) -> None:
+    """Add an account or replace its credential: from stdin (piped) or a hidden
+    prompt — never argv."""
+    import getpass
+    what = "Claude token, from `claude setup-token`" if args.harness == "claude" else "API key"
+    credential = sys.stdin.readline().strip() if not sys.stdin.isatty() \
+        else getpass.getpass(f"{what} (input hidden): ").strip()
+    out = _call(rscore.account_set, _build(rscore.AccountSetRequest, harness=args.harness,
+                                           provider=args.provider, credential=credential))
+    print(f"{out['label']} stored" + ("" if out["delivered"] else f" ({out['note']})"))
+
+
+def _account_label(aid: str) -> str:
+    """The label of a stored account, or its id when there is none."""
+    return next((a["label"] for a in rscore.account_list()["accounts"] if a["id"] == aid), aid)
+
+
+def cmd_accounts_at_once(args: argparse.Namespace) -> None:
+    out = _call(rscore.account_at_once, _build(rscore.AccountAtOnceRequest, id=args.id,
+                                               at_once=args.at_once))
+    print(f"{_account_label(args.id)}: {out['at_once']} at once"
+          + ("" if out["delivered"] else f" ({out['note']})"))
+
+
+def cmd_accounts_remove(args: argparse.Namespace) -> None:
+    name = _account_label(args.id)
+    _call(rscore.account_remove, _build(rscore.AccountIdRequest, id=args.id))
+    print(f"{name} removed")
+
+
+def cmd_accounts_resume(args: argparse.Namespace) -> None:
+    out = _call(rscore.account_resume, _build(rscore.AccountIdRequest, id=args.id))
+    print(f"{_account_label(args.id)}: ready"
+          + ("" if out["delivered"] else f" ({out['note']})"))
+
+
+def cmd_accounts_test(args: argparse.Namespace) -> None:
+    out = _call(rscore.account_test, _build(rscore.AccountTestRequest, id=args.id,
+                                            model=args.model))
+    print(f"{_account_label(args.id)}: {out['text']}")
+    if not out["ok"]:
+        sys.exit(1)
+
+
+def cmd_accounts_delete_earlier(_args: argparse.Namespace) -> None:
+    out = _call(rscore.account_earlier_delete)
+    print("deleted: " + (", ".join(out["deleted"]) or "none was there"))
+
+
+def cmd_project_update_agent(args: argparse.Namespace) -> None:
+    """Re-stage the host agent dist(s) into a running project — no image rebuild,
+    no network install in the project's container — and, with `--agent`, ADD an agent to a
+    sandbox-dind project's set (the additive twin of `project update --agent`).
+
+    No agent is baked anywhere (STAGE_AGENT_DIST slice 2); the dists live in the
+    host cache (`research agent pull`/`refresh`) and every container deploys them
+    via `cp` at boot. Without `--agent` (or naming only agents the project
+    carries) this is an UPDATE: it re-streams the project's CURRENT set (in place,
+    so every box's mount stays live) and deploys it into the project container's own
+    home, every RUNNING agent-bearing box, and the editors (Claude Code's
+    extension forced to the shipped version) — live, no recreate. On the docker
+    substrate it streams the set straight into the box (its dist mounts go stale
+    after a Pull). A stopped box keeps
+    its copy until it next runs during an update or is re-created. Pull a new
+    version first with `research agent pull`."""
+    _require_project(args.name)
+    res = _call(rscore.project_add_agents, args.name, tuple(args.agents or ()))
+    if not res.agents_added:      # an Add printed its own lines in update()
+        print(f"re-staged the agent set into {args.name!r}.")
+        if res.boxes_refreshed:
+            print(f"running boxes refreshed: {', '.join(res.boxes_refreshed)}")
+        if res.boxes_not_refreshed:
+            print(f"warning: boxes NOT refreshed: {', '.join(res.boxes_not_refreshed)}",
+                  file=sys.stderr)
+    print("note: restart running agent sessions to use the new version; a stopped box "
+          "catches up at the next update while it runs, or when re-created.")
+
+
+def cmd_webui_cert_tailscale() -> None:
+    """Stage a Tailscale-issued Let's Encrypt cert into rs-webui-tls,
+    replacing the auto-generated self-signed cert. Browser ServiceWorker
+    registration (markdown preview, notebook output rendering, Data
+    Wrangler webview, …) requires a publicly-trusted cert; Tailscale
+    serves this for free on tailnet names with zero per-device CA
+    install."""
+    # The in-place recreate below rebuilds the webui from .env, so a wildcard
+    # (or non-address) bind is refused before anything is requested or staged
+    # (B162).
+    bind = read_env_value("WEBUI_BIND") or "127.0.0.1"
+    try:
+        rscore.webui_bind_address(bind)
+    except ValidationError as e:
+        die(str(e))
+    if shutil.which("tailscale") is None:
+        die("tailscale CLI not on PATH. Install Tailscale first: "
+            "https://tailscale.com/download")
+    fqdn = _detect_tailscale_fqdn()
+    if not fqdn:
+        die("could not detect tailnet FQDN. Verify with `tailscale status` "
+            "that the daemon is running and the host is registered.")
+
+    print(f"requesting Tailscale cert for {fqdn}...")
+    with tempfile.TemporaryDirectory() as td:
+        cert_path = Path(td) / "cert.pem"
+        key_path = Path(td) / "key.pem"
+        r = run([
+            "tailscale", "cert",
+            "--cert-file", str(cert_path),
+            "--key-file", str(key_path),
+            fqdn,
+        ], capture_output=True)
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout).strip()
+            low = err.lower()
+            if "https" in low and ("not enabled" in low or "not configured" in low):
+                die("HTTPS is not enabled for your tailnet. Toggle it on at "
+                    "https://login.tailscale.com/admin/dns then re-run.\n"
+                    f"  tailscale: {err}")
+            if "operator" in low or "permission" in low or "denied" in low:
+                die("`tailscale cert` requires sudo unless you're the "
+                    "configured tailscaled operator. One-time fix:\n"
+                    "  sudo tailscale up --operator=$USER\n"
+                    f"(raw error: {err})")
+            die(f"tailscale cert failed: {err}")
+        cert_pem = cert_path.read_bytes()
+        key_pem = key_path.read_bytes()
+
+    _stage_webui_cert(cert_pem, key_pem, provider=f"tailscale:{fqdn}")
+    print(f"staged Tailscale cert for {fqdn} into rs-webui-tls")
+
+    if container_running(WEBUI_CONTAINER):
+        print("recreating webui to pick up new cert...")
+        _webui_recreate_in_place()
+
+    port = read_env_value("WEBUI_PORT") or "7777"
+    print()
+    bind_ip = rscore._parse_webui_address(bind)
+    if bind_ip is not None and bind_ip.is_loopback:
+        print(f"  note: WEBUI_BIND={bind} only accepts loopback connections")
+        # Never recommend 0.0.0.0 here: a webui published on every address
+        # is reachable from every project at its own bridge gateway.
+        ts_ip = (_detect_tailscale_ipv4()
+                 or "<this host's tailnet address, from `tailscale ip -4`>")
+        print(f"  to reach it over the tailnet, set WEBUI_BIND={ts_ip} in RS's "
+              "settings and start RS again")
+        print(f"  then open https://{fqdn}:{port}/")
+        print("  (docs/SECURITY.md lists what a non-loopback bind exposes "
+              "and the host rules that narrow it)")
+    else:
+        print(f"  webui bound to {bind}; open https://{fqdn}:{port}/ to use "
+              "the trusted cert")
+        print(f"  (connections via {bind} directly will see a name-mismatch "
+              f"warning — the cert covers {fqdn} only)")
+
+
+def _webui_probe_ports(bind: str, ports: list[int]) -> None:
+    """Fail-loudly preflight for the webui's published ports: bind-probe each
+    on `bind` and die() naming every busy one plus the .env remedy. Runs after
+    any `docker rm -f` of the old webui (so its own docker-proxy binds don't
+    read as squatters) and immediately before `compose up`; docker's own bind
+    at `up` stays the authoritative TOCTOU backstop for the probe→up race.
+    `bind` is never every address: _start_webui refuses that first (B162).
+    The socket family follows the bind (an IPv6 literal, bare or bracketed,
+    probes with an IPv6 socket), and only a port already in use counts as
+    busy: any other bind failure (an address this host does not have, IPv6
+    unavailable, a port this account may not bind) dies at once, named as
+    what it is, never reported as a held port (B187)."""
+    try:
+        addr = rscore.webui_bind_address(bind)
+    except ValidationError as e:
+        die(str(e))
+    family = socket.AF_INET6 if addr.version == 6 else socket.AF_INET
+    host = str(addr)
+    busy = []
+    for p in ports:
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((host, p))
+        except OSError as e:
+            if e.errno == errno.EADDRINUSE:
+                busy.append(p)
+                continue
+            reason = e.strerror or str(e)
+            if e.errno == errno.EACCES:
+                die(f"RS may not use port {p} on {bind} ({reason}). Set higher ports in the "
+                    "WEBUI_* settings and start RS again.")
+            die(f"cannot use port {p} on {bind} ({reason}). Set WEBUI_BIND in RS's "
+                "settings to an address of this host and start RS again.")
+    if busy:
+        die(f"the web UI's port(s) {', '.join(str(p) for p in busy)} on {bind} are in "
+            "use by another program. Free them, or set other WEBUI_* ports in RS's "
+            "settings, then start RS again.")
+
+
+def _start_webui(rebuild: bool) -> None:
+    """Bring the browser UI up on the settings: created when there is none,
+    re-created when what compose would make now is not what it was made from
+    (its image's content, the address, the ports, the folders), otherwise
+    started again or left running."""
+    port = read_env_value("WEBUI_PORT") or "7777"
+    if not port.isdecimal() or not rscore._PORT_MIN <= int(port) <= rscore._PORT_MAX:
+        die(f"WEBUI_PORT must be a port number (got {port!r}). Correct it in RS's "
+            "settings and start RS again.")
+    # The bind must be one address, never every address (B162). Every refusal
+    # comes before anything is built or removed.
+    bind = read_env_value("WEBUI_BIND") or "127.0.0.1"
+    try:
+        rscore.webui_bind_address(bind)
+    except ValidationError as e:
+        die(str(e))
+    # Compose takes only an IP literal as the published address.
+    bind = rscore.webui_bind_literal(bind)
+    # The webui listens only on its address inside the router network (B156).
+    listen_subnet = rscore.webui_listen_subnet()
+    # The UI port must sit outside the per-editor browser-origin range, which is
+    # published 1:1 (host port == container port) while 7777 maps from WEBUI_PORT.
+    origin_lo, origin_hi = _webui_origin_port_range()
+    if origin_lo <= int(port) <= origin_hi:
+        die(f"WEBUI_PORT={port} falls inside the origin port range "
+            f"{origin_lo}-{origin_hi}; move one of them in .env")
+    # The pass-through block, through the helper PortAddRequest's validation
+    # uses. These are HOST-netns overlap checks against the HOST port numbers;
+    # webui/server.py keeps its own IN-container guard against the fixed
+    # 7777 — different netns, both correct, do not "harmonize" them.
+    try:
+        pt_lo, pt_hi = webui_passthrough_port_range()
+    except ValidationError as e:
+        die(f"{e} — fix WEBUI_PASSTHROUGH_PORT_LO/HI in .env")
+    if pt_lo <= int(port) <= pt_hi:
+        die(f"WEBUI_PORT={port} falls inside the pass-through block "
+            f"{pt_lo}-{pt_hi}; move one of them in .env")
+    if not (pt_hi < origin_lo or origin_hi < pt_lo):
+        die(f"the pass-through block {pt_lo}-{pt_hi} overlaps the origin "
+            f"port range {origin_lo}-{origin_hi}; move one of them in .env")
+    # Built while the old one still runs, and not by compose, whose labels would
+    # make it another image than the same tree's `images build`. An image
+    # without the listen contract is older and binds every address (B156).
+    if rebuild or not rscore.webui_image_has_listen_contract():
+        rscore._build_image(WEBUI_IMAGE)
+    # After the build: it carries the image's content.
+    os.environ.update(rscore.webui_compose_env(bind, port, listen_subnet))
+    # A renewed Tailscale certificate is read by a new container (B58).
+    renewed = rscore.refresh_webui_tailscale_cert()
+    # The webui reads each project's port list beside its workspace: the
+    # ones an earlier RS kept inside it are taken over before it starts.
+    _call(rscore.take_over_port_lists, rscore.load_config())
+    there = rscore._container_present(WEBUI_CONTAINER)
+    if there and (renewed or rscore.webui_entry_changed()):
+        print("the webui's image, settings or certificate changed; recreating it...")
+        run_check(["docker", "rm", "-f", WEBUI_CONTAINER])
+        there = False
+    if there and container_running(WEBUI_CONTAINER):
+        print(f"webui already running at https://{bind}:{port}")
+    else:
+        # Every published port must be free. After the removal above, so the old
+        # webui's own binds never read as squatters.
+        _webui_probe_ports(bind, [int(port), *range(origin_lo, origin_hi + 1),
+                                  *range(pt_lo, pt_hi + 1)])
+        print(f"starting webui (bind {bind}:{port})...")
+        if there:
+            run_check(["docker", "start", WEBUI_CONTAINER])
+        else:
+            _ensure_webui_volume_ownership(os.getuid(), os.getgid())
+            docker_compose("--profile", "webui", "up", "-d", "webui")
+            print("  (self-signed cert — your browser will warn on first visit; click through)")
+        print(f"webui:  https://{bind}:{port}")
+    wire_webui_to_projects()
+    # The Research viewer beside it (its image built first when missing);
+    # a failure warns, after the wiring above.
+    rscore.research_viewer_start(recreate=rebuild)
+
+
+def cmd_webui(args: argparse.Namespace) -> None:
+    """Manage the optional webui container (start | stop | status | import |
+    cert-tailscale)."""
+    action = args.webui_action
+    if action == "cert-tailscale":
+        cmd_webui_cert_tailscale()
+        return
+    if action == "import":
+        target = getattr(args, "project", None)
+        if target:
+            container = container_name_for(target)
+            if not container_exists(container):
+                die(f"project {target!r} does not exist")
+            try:
+                ssh_pass = rscore.read_ssh_password(target)
+            except rscore.ValidationError as e:
+                die(str(e))
+            print(_webui_import_string(target, ssh_pass))
+            return
+        rows: list[tuple[str, str]] = []
+        for c in get_project_containers():
+            try:
+                sp = rscore.read_ssh_password(c["project"])
+            except rscore.ValidationError as e:
+                print(f"warning: {e}", file=sys.stderr)
+                continue
+            rows.append((c["project"], _webui_import_string(c["project"], sp)))
+        if not rows:
+            print("no projects with SSH info available.")
+            return
+        name_w = max(len(p) for p, _ in rows)
+        for p, s in rows:
+            print(f"{p.ljust(name_w)}  {s}")
+        return
+
+    if action == "start":
+        rscore.check_engine_floor()
+        _start_webui(args.rebuild)
+        return
+
+    if action == "stop":
+        # The Research viewer goes down with the web interface (stopped, not
+        # removed; the web interface's next start brings it back). One that
+        # will not stop warns (the helper says why) and the web interface
+        # still goes down.
+        rscore._stop_infra_container(rscore.RESEARCH_VIEWER_CONTAINER)
+        if not rscore._container_present(WEBUI_CONTAINER):
+            print("webui not running.")
+            return
+        print("stopping webui...")
+        run(["docker", "rm", "-f", WEBUI_CONTAINER], capture_output=True)
+        print("webui stopped; it comes back when RS next starts.")
+        return
+
+    if action == "status":
+        port = read_env_value("WEBUI_PORT") or "7777"
+        bind = read_env_value("WEBUI_BIND") or "127.0.0.1"
+        if container_running(WEBUI_CONTAINER):
+            print(f"webui: running")
+            print(f"  https://{bind}:{port}")
+        elif rscore._container_present(WEBUI_CONTAINER):
+            print("webui: stopped (container exists)")
+        else:
+            print(f"webui: not running  (configured bind {bind}:{port})")
+        return
+
+
+def cmd_dev_passwd(args: argparse.Namespace) -> None:
+    """Set the sandbox-admin gitea password — the human's interactive gitea
+    identity (the webui Services page's Gitea tab sign-in). Bootstrap mints
+    and DISCARDS a random one, so this (or the Services → Gitea
+    dialog) is how the operator makes the gitea web UI passable."""
+    import getpass
+    pw = sys.stdin.readline().strip() if not sys.stdin.isatty() \
+        else getpass.getpass("New sandbox-admin password (input hidden): ").strip()
+    req = _build(rscore.DevPasswdRequest, password=pw)
+    try:
+        rscore.dev_passwd(req)
+    except rscore.HarnessError as e:
+        die(f"could not set the {gitea.ADMIN_USER} password"
+            + (f" ({e.client_detail})" if e.client_detail else ""))
+    print(f"password set for {gitea.ADMIN_USER} — sign in on the webui's "
+          f"Services page (Gitea tab)")
+
+
+def cmd_dev_board_import(args: argparse.Namespace) -> None:
+    """Restore the whole gitea instance from a backup of Gitea alone (one an
+    earlier RS or an upgrade took; `services restore` reads the others).
+
+    Host-side by ruling: this stops gitea, replaces its database and every
+    repository, and reverts every project's board to the moment the backup was
+    taken. The confirmation is not ceremony — it is the only thing between a
+    mistyped path and an instance rolled back by weeks.
+    """
+    import getpass
+    target = Path(args.file).expanduser()
+    print(f"About to restore the whole gitea instance from {target}.")
+    print("Every repository and every project's board goes back to the moment "
+          "that backup was taken. Work done since is lost.")
+    print("Not restored: the host's record of which project works which repo "
+          "and the agents' own credentials, so anything set up since the backup "
+          "will need setting up again.")
+    if sys.stdin.isatty():
+        # BOTH prompts inside the guard. A Ctrl-D or Ctrl-C at the confirmation
+        # is an abort, exactly as it is at the passphrase — and main() has no
+        # generic handler, so leaving the first one outside meant a raw traceback
+        # on the one destructive command in the lane.
+        try:
+            if input("Type the word restore to continue: ").strip() != "restore":
+                die("aborted; nothing was changed")
+            pp = getpass.getpass("Backup passphrase (input hidden): ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            die("aborted; nothing was changed")
+    else:
+        pp = sys.stdin.readline().rstrip("\n")
+    req = _build(rscore.DevBoardImportRequest, path=str(target), passphrase=pp,
+                 safety_export=not args.no_safety_export)
+    try:
+        # _call nets a MID-VERB ValidationError — which this verb raises for a
+        # path that does not exist. Without it the single most likely operator
+        # mistake on the one destructive command in the lane is a traceback.
+        res = _call(rscore.dev_board_import, req)
+    except rscore.HarnessError as e:
+        # The verb's OWN headline, unlike the sibling board commands' generic
+        # prefix: this verb's failures differ in kind (refused before anything
+        # changed / failed part way / restored but gitea is down), each arm words
+        # its headline for the operator, and a generic "could not restore" in
+        # front of "the restore COMPLETED" contradicted its own detail.
+        die(e.log_msg + (f" ({e.client_detail})" if e.client_detail else ""))
+    print(f"restored from {res.restored_from}")
+    if res.safety_export:
+        print(f"the instance as it was is kept at {res.safety_export}")
+    print("Attachments, avatars and LFS objects were in the backup but are NOT "
+          "restored, so some rows may point at files that are not there.")
+
+
+def cmd_dev_board_discard(args: argparse.Namespace) -> None:
+    """Remove the kept backup of Gitea alone. The CLI twin of its Discard in the
+    backup dialog (the Backup button on the Services page)."""
+    try:
+        res = rscore.dev_board_discard(_build(rscore.DevBoardDiscardRequest))
+    except rscore.HarnessError as e:
+        # Without it an unlink that fails for any reason other than "already gone" reaches
+        # the operator as a traceback, since main() has no generic handler.
+        die("could not discard the backup"
+            + (f" ({e.client_detail})" if e.client_detail else ""))
+    print(f"discarded {res.removed} file(s) from the backup slot"
+          if res.removed else "no backup was being held")
+
+
+class _StepPrinter:
+    """The progress sink of a long host command: one printed line per step."""
+
+    def step(self, key: str, msg: str = "") -> None:
+        print(f"{msg or key} ...", flush=True)
+
+
+def _read_backup_passphrase(confirm: bool) -> str:
+    """One line from a pipe, or a hidden prompt (twice for a passphrase being
+    chosen: a mistyped one is a lost backup)."""
+    import getpass
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().rstrip("\n")
+    pp = getpass.getpass("Backup passphrase (input hidden): ")
+    if confirm and pp != getpass.getpass("Confirm passphrase: "):
+        die("the two passphrases did not match; nothing was changed")
+    return pp
+
+
+def _services_call(fn, req):
+    try:
+        return fn(req, _StepPrinter())
+    except rscore.ValidationError as e:
+        die(str(e))
+    except rscore.HarnessError as e:
+        die(e.log_msg + (f" ({e.client_detail})" if e.client_detail else ""))
+
+
+def cmd_services_backup(_args: argparse.Namespace) -> None:
+    """Back up Gitea, Aldine, the search service and the MCP servers into one
+    encrypted file; each is down only while its own data is copied."""
+    try:
+        pp = _read_backup_passphrase(confirm=True)
+        res = _services_call(service_backup.backup,
+                             _build(service_backup.ServiceBackupRequest, passphrase=pp))
+    except (EOFError, KeyboardInterrupt):
+        print()
+        die("aborted; no backup was written")
+    print(f"wrote {res.path} ({res.size / (1024 * 1024):.1f} MiB): "
+          + ", ".join(f"{s} {v}" for s, v in res.services.items()))
+    print("It holds the services' keys and passwords, so treat it as the services "
+          "themselves. There is NO recovery for a lost passphrase.")
+
+
+def cmd_services_restore(args: argparse.Namespace) -> None:
+    """Replace the services (or Gitea alone) by what a backup holds, after
+    backing up what is here."""
+    what = "Gitea" if args.only else "Gitea, Aldine, the runner and the MCP servers"
+    print(f"About to replace {what} by the backup {args.file}. Work done since it was "
+          "taken is lost.", flush=True)
+    try:
+        if sys.stdin.isatty() and \
+                input("Type the word restore to continue: ").strip() != "restore":
+            die("aborted; nothing was changed")
+        pp = _read_backup_passphrase(confirm=False)
+        res = _services_call(service_backup.restore,
+                             _build(service_backup.ServiceRestoreRequest, path=args.file,
+                                    passphrase=pp, only=args.only))
+    except (EOFError, KeyboardInterrupt):
+        print()
+        die("aborted; nothing was changed")
+    print(f"restored {', '.join(res.services)} from the backup taken {res.created_at}")
+    if res.safety_backup:
+        print(f"what was here before is kept at {res.safety_backup}")
+
+
+def cmd_dev_repo_add(args: argparse.Namespace) -> None:
+    """Mirror+fork a GitHub repo. `--private` prompts for a per-repo PAT (stdin
+    when piped) — RS stores no PAT: it reaches only gitea's migrate auth_token,
+    and a bad one fails loudly at the migrate step. To change a repo's PAT
+    later: `dev repo remove` + re-add (gitea keeps it per-repo; a resume never
+    re-delivers it)."""
+    pat = ""
+    if args.private:
+        import getpass
+        pat = sys.stdin.readline().strip() if not sys.stdin.isatty() \
+            else getpass.getpass("GitHub PAT for this repo (input hidden): ").strip()
+        if not pat:
+            die("no PAT provided (--private reads one from the prompt/stdin)")
+    req = _build(rscore.DevRepoAddRequest, url=args.url, pat=pat)
+    res = _call(rscore.dev_repo_add, req)
+    print(f"added {res.repo}")
+    print(f"  mirror: {res.mirror}")
+    print(f"  stamp:  {res.stamp}")
+    print("  (consumer forks are minted per dev project/box, on demand)")
+
+
+def cmd_dev_repo_remove(args: argparse.Namespace) -> None:
+    req = _build(rscore.DevRepoRemoveRequest, repo=args.repo)
+    res = _call(rscore.dev_repo_remove, req)
+    purged = list(getattr(res, "purged_users", None) or [])
+    tail = (f"identities purged: {', '.join(purged)}" if purged
+            else "no identities purged")
+    print(f"removed {args.repo} (mirror + retired agent forks; {tail})")
+
+
+def cmd_dev_image_show(args: argparse.Namespace) -> None:
+    """The repo's built image on the local shelf (a READ — a stopped gitea
+    shows nothing, the dev_status posture)."""
+    res = _call(rscore.dev_image_show, _build(rscore.DevImageRequest, repo=args.repo))
+    if not res.running:
+        print("gitea is not running (enable/start it to read built images)")
+        return
+    if not res.present:
+        print(f"{args.repo}: no built image")
+        return
+    print(f"{args.repo}: built image {res.digest}")
+    print(f"  commit:   {res.commit or '(not recorded)'}")
+    print(f"  git tags: {', '.join(res.git_tags) or '(none)'}")
+    print(f"  source:   {res.source or '(not recorded)'}")
+    print(f"  created:  {res.created or '(not recorded)'}")
+    print(f"  size:     {res.size} bytes")
+
+
+def cmd_dev_image_build(args: argparse.Namespace) -> None:
+    try:
+        res = _call(rscore.dev_image_build, _build(
+            rscore.DevImageBuildRequest, repo=args.repo, ref=args.ref,
+            dockerfile=args.dockerfile))
+    except KeyboardInterrupt:
+        print(f"{args.repo}: the build was stopped; nothing was stored",
+              file=sys.stderr)
+        sys.exit(130)
+    print(f"{args.repo}: built {res.ref} at commit {res.commit}")
+    print(f"  git tags: {', '.join(res.git_tags) or '(none)'}")
+    print(f"  image:    {res.digest}")
+
+
+def cmd_dev_image_discard(args: argparse.Namespace) -> None:
+    res = _call(rscore.dev_image_discard,
+                _build(rscore.DevImageRequest, repo=args.repo))
+    print(f"{args.repo}: built image removed" if res.removed
+          else f"{args.repo}: no built image to remove")
+
+
+def cmd_dev_fork_list(_args: argparse.Namespace) -> None:
+    """Per-repo consumer forks + the active marker (a READ — a stopped gitea
+    lists nothing, the dev_status posture)."""
+    res = _call(rscore.dev_status, _build(rscore.DevStatusRequest))
+    if not res.gitea.get("running"):
+        print("gitea is not running (enable/start it to list forks)")
+        return
+    if not res.repos:
+        print("no dev repos")
+        return
+    for r in res.repos:
+        print(f"{r.get('repo')}:")
+        for f in r.get("forks") or []:
+            mark = " (active)" if f.get("user") == r.get("active") else ""
+            state = "archived" if f.get("archived") else "live"
+            print(f"  {f.get('user')}  [{state}]{mark}")
+        if not (r.get("forks") or []):
+            print("  no consumer forks")
+
+
+def cmd_dev_fork_set_active(args: argparse.Namespace) -> None:
+    """Set a repo's GLOBAL active fork (the CLI twin of the Services page's
+    fork dropdown — the multi-fork edge case)."""
+    req = _build(rscore.DevSetActiveForkRequest, repo=args.repo, user=args.user)
+    res = _call(rscore.dev_set_active_fork, req)
+    print(f"active fork for {res.repo}: {res.user}")
+
+
+def cmd_dev_fork_purge(args: argparse.Namespace) -> None:
+    """Delete a RETIRED dev identity — its gitea user and every fork it owns —
+    freeing the name for a same-named project or box (the CLI twin of the
+    Services page's retired-identity control).
+
+    No step-up prompt, matching `dev repo remove`, which likewise deletes forks
+    unprompted: the host CLI already runs with the operator's docker access, so
+    a second password would be theatre. The verb's own gates still apply — it
+    refuses while the attachment ledger names the identity, and while any of its
+    forks is still live.
+
+    This is also the ONLY surface that reaches an identity with no fork left
+    (a create that died before its fork existed, or an owner a mirror Remove
+    had to keep because it owned something else): the Services page lists
+    retired identities by their forks, so those have no row to click. A plain
+    mirror Remove no longer manufactures them — it purges the fully retired
+    owners of the forks it deletes."""
+    req = _build(rscore.DevPurgeConsumerRequest, user=args.user)
+    res = _call(rscore.dev_purge_consumer, req)
+    # Three outcomes, not two: an empty `repos` means "already gone" OR "existed
+    # but owned no fork" — and the second is exactly the orphan this verb is the
+    # only remedy for, so it must not read as "nothing happened".
+    if not res.purged:
+        print(f"nothing to purge: {res.user} does not exist in gitea")
+    elif res.repos:
+        print(f"purged {res.user} ({len(res.repos)} fork(s): "
+              f"{', '.join(res.repos)})")
+    else:
+        print(f"purged {res.user} (no forks remained); the name is free")
+
+
+def cmd_dev_repo_list(_args: argparse.Namespace) -> None:
+    res = _call(rscore.dev_repo_list, _build(rscore.DevRepoListRequest))
+    if not res.repos:
+        print("no dev repos")
+        return
+    for r in sorted(res.repos, key=lambda e: e.get("repo") or ""):
+        state = "on" if r.get("fetch_enabled", True) else "off"
+        # Gitea holds the mirror but this host's dev-lane records do not (a
+        # second RS home on the same gitea, or reset records): every write
+        # that gates on the record refuses it until it is re-added, which on
+        # a healthy existing mirror only syncs it and restores the record.
+        # A row without the key (an older rscore) reads as added.
+        added = "" if r.get("added", True) is not False else \
+            "  [not added on this host — re-add: research dev repo add <github-url>]"
+        print(f"  {r.get('repo')}  [rs-fetch: {state}]{added}")
+
+
+def cmd_dev_repo_fetch(args: argparse.Namespace) -> None:
+    """Show or hide a repo on the webui's rs-fetch lists — the CLI twin of the
+    Services page's Repos-tab toggle. Display only: a hidden repo is still
+    fetchable by name with `rs-fetch <repo>`."""
+    req = _build(rscore.DevSetFetchEnabledRequest, repo=args.repo,
+                 enabled=(args.state == "on"))
+    res = _call(rscore.dev_set_fetch_enabled, req)
+    shown = "shown on" if res.enabled else "hidden from"
+    print(f"{res.repo} is now {shown} the rs-fetch lists")
+
+
+def cmd_dev_reviews(_args: argparse.Namespace) -> None:
+    """Every recorded review, newest first — the terminal twin of the webui's
+    Security review page. Reads the ledger only, so it works with gitea stopped."""
+    res = _call(rscore.dev_reviews, _build(rscore.DevReviewsRequest))
+    if not res.reviews:
+        print("no reviews recorded")
+        return
+    for e in res.reviews:
+        what = (f"#{e.get('pr')}" if e.get("kind") == "pr"
+                else f"@{str(e.get('commit') or '')[:9]}")
+        label = e.get("title") or e.get("subject") or ""
+        verdict = (f"{e.get('outcome') or 'reviewed'}"
+                   + (f" · {e.get('risk')}" if e.get("risk") else "")
+                   if e.get("status") == "ok"
+                   else f"FAILED: {e.get('reason') or 'unknown'}")
+        print(f"  {e.get('reviewed_at') or '':<32} {e.get('repo')} {what:<12} "
+              f"{verdict}")
+        if label:
+            print(f"      {label}")
+
+
+def cmd_dev_attach(args: argparse.Namespace) -> None:
+    req = _build(rscore.DevAttachRequest, project=args.project, repo=args.repo)
+    res = _call(rscore.dev_attach, req)
+    print(f"attached {res.project} (repo {res.repo}); rs-gitea at {res.gitea_ip}")
+
+
+def cmd_dev_detach(args: argparse.Namespace) -> None:
+    req = _build(rscore.DevDetachRequest, project=args.project, repo=args.repo)
+    res = _call(rscore.dev_detach, req)
+    print(f"detached {res.project}"
+          + (f" (repo {res.repo})" if res.repo else " (all)")
+          + f"; {res.remaining} attachment(s) remain")
+
+
+def cmd_dev_sync(args: argparse.Namespace) -> None:
+    _call(rscore.dev_sync, _build(rscore.DevSyncRequest, repo=args.repo))
+    print(f"triggered mirror sync for {args.repo}")
+
+
+def cmd_dev_gitea_enable(_args: argparse.Namespace) -> None:
+    """Provision/enable the shared Gitea (the CLI twin of the webui Services →
+    Gitea Enable button). The SOLE stand-up path — gitea is never lazily
+    created anymore; this or the button creates it, and an enabled-but-stopped
+    one auto-resumes at `research start`."""
+    _call(rscore.dev_gitea_start, _build(rscore.DevGiteaStartRequest))
+    print("Gitea enabled.")
+
+
+def _read_new_passphrase(what: str) -> str:
+    """A passphrase for a new encrypted backup: twice on a terminal (a typo is a
+    lost backup, and verification cannot catch it), one unstripped line when
+    piped (the request refuses whitespace rather than normalising it)."""
+    import getpass
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().rstrip("\n")
+    try:
+        pp = getpass.getpass(f"{what} passphrase (input hidden): ")
+        again = getpass.getpass("Confirm passphrase: ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        die("aborted; nothing was changed")
+    if pp != again:
+        die("the two passphrases did not match; nothing was changed")
+    return pp
+
+
+def cmd_dev_gitea_upgrade(_args: argparse.Namespace) -> None:
+    """Upgrade the shared Gitea to the release this software ships (the CLI twin
+    of Services → Gitea's Upgrade). Backs the instance up first, runs
+    the new release on a copy of the data and keeps the old one until it is
+    discarded; a failure puts the old one back."""
+    info = rscore.gitea_version_info()
+    # No lock is held here, so the probe is safe; a record mid-move is busy,
+    # not interrupted.
+    if rscore.gitea_upgrading():
+        die(rscore.GITEA_BUSY_MSG)
+    refusal = rscore.gitea_upgrade_refusal()
+    if refusal:
+        die(refusal)
+    print(f"Upgrading Gitea {info['version']} to {info['target']}. Gitea is "
+          f"unavailable for the duration, and a running dev box may be re-run once.")
+    pp = _read_new_passphrase("Pre-upgrade backup")
+    req = _build(rscore.DevGiteaUpgradeRequest, passphrase=pp)
+    try:
+        res = rscore.dev_gitea_upgrade(req)
+    except rscore.ValidationError as e:
+        die(str(e))
+    except rscore.HarnessError as e:
+        die(e.log_msg)
+    print(f"Gitea upgraded from {res.from_version} to {res.to_version}.")
+    print(f"  pre-upgrade backup: {res.backup}")
+    print(f"  Gitea {res.from_version} and its data are kept until you discard "
+          f"them (research dev gitea-discard-previous); until then you can go "
+          f"back to it (research dev gitea-rollback).")
+
+
+def cmd_dev_gitea_discard_previous(args: argparse.Namespace) -> None:
+    """Remove the Gitea release kept after an upgrade: container, data and the
+    pre-upgrade backup. This is the only way back, so it asks first."""
+    info = rscore.gitea_version_info()
+    up = info.get("upgrade") or {}
+    if up.get("phase") is None:
+        die("there is no previous Gitea version kept")
+    if up["phase"] == "damaged":
+        die(rscore._gitea_held_reason() or "the Gitea upgrade record is damaged")
+    if up["phase"] != "committed":
+        # The lock first: a record mid-move is busy, not interrupted.
+        die(rscore._gitea_held_reason() or rscore._gitea_interrupted_msg(up))
+    if not args.yes and not confirm(
+            f"Delete Gitea {up['from_version']}, its data and the pre-upgrade "
+            f"backup? This cannot be undone. Type 'yes': "):
+        die("aborted; nothing was removed")
+    try:
+        res = _call(rscore.dev_gitea_discard_previous,
+                    _build(rscore.DevGiteaDiscardPreviousRequest))
+    except rscore.HarnessError as e:
+        die(e.log_msg + (f" ({e.client_detail})" if e.client_detail else ""))
+    print(f"Discarded Gitea {res.version}"
+          + (" and its pre-upgrade backup." if res.backup_removed else "."))
+
+
+def cmd_dev_gitea_remove_keys(args: argparse.Namespace) -> None:
+    """Remove the keys a deleted Gitea left (the CLI twin of Services → Gitea's
+    Remove the leftover keys)."""
+    if not args.yes and not confirm(
+            "Remove the keys of the deleted Gitea: those of its admin, operator and two "
+            "reader accounts, and every project's and box's? This cannot be undone. "
+            "Type 'yes': "):
+        die("aborted; nothing was removed")
+    try:
+        res = _call(rscore.dev_gitea_remove_keys, _build(rscore.DevGiteaRemoveKeysRequest))
+    except rscore.HarnessError as e:
+        die(e.log_msg + (f" ({e.client_detail})" if e.client_detail else ""))
+    print(f"Removed {res.removed} leftover key(s).")
+
+
+def cmd_dev_gitea_rollback(args: argparse.Namespace) -> None:
+    """Go back from a successful upgrade to the Gitea release kept beside it
+    (the CLI twin of Services → Gitea's Go back). Everything written
+    to the new release since the upgrade is deleted, so it asks first."""
+    # Asked here, not inside the refusal: the verb re-asks that under its own
+    # exclusive lock, where this probe would read its own holder as busy.
+    if rscore.gitea_upgrading():
+        die(rscore.GITEA_BUSY_MSG)
+    refusal = rscore.gitea_rollback_refusal()
+    if refusal:
+        die(refusal)
+    up = rscore.gitea_version_info().get("upgrade") or {}
+    if not args.yes and not confirm(
+            f"Go back to Gitea {up['from_version']}? Everything written to Gitea "
+            f"since the upgrade to {up['to_version']} is deleted, and dev projects, "
+            f"boxes and mirrors set up since then lose their Gitea side. "
+            f"Type 'yes': "):
+        die("aborted; nothing was changed")
+    try:
+        res = _call(rscore.dev_gitea_rollback, _build(rscore.DevGiteaRollbackRequest))
+    except rscore.HarnessError as e:
+        die(e.log_msg + (f" ({e.client_detail})" if e.client_detail else ""))
+    print(f"Gitea {res.version} is back; {res.left_version} and everything written "
+          f"to it since the upgrade are no longer in Gitea.")
+
+
+def cmd_dev_review(args: argparse.Namespace) -> None:
+    req = _build(rscore.ReviewRequest, repo=args.repo, pr=args.pr,
+                 commit=args.commit)
+    res = _call(rscore.review_pr, req)
+    target = (f"{res['repo']}@{res['commit'][:9]}" if res.get("commit")
+              else f"{res['repo']}#{res['pr']}")
+    print(f"review of {target}: {res['status']}"
+          + (f" (risk: {res['risk']})" if res.get("risk") else "")
+          + (f" (outcome: {res['outcome']})" if res.get("outcome") else "")
+          + (f" (model: {res['model']})" if res.get("model") else ""))
+    if res.get("summary"):
+        print(f"  {res['summary']}")
+    print(f"  ledger: {res['ledger']}")
+
+
+def cmd_workflow_list(args: argparse.Namespace) -> None:
+    """Render the store catalog: built-in workflows + any host-side BYO entries.
+    Read-only — the workflow surface is not yet wired into `create()` (that, plus
+    the rs-sandbox-dind rename and `--type` removal, is the create-wiring slice)."""
+    try:
+        catalog = workflow.load_catalog()
+    except workflow.WorkflowError as e:
+        die(str(e))
+    if args.json:
+        print(json.dumps(catalog, indent=2, sort_keys=True))
+        return
+    if not catalog:
+        print("no workflows")
+        return
+    rows = [(m["name"], m["substrate"], workflow.payload_kind(m), m["source"])
+            for m in catalog]
+    descs = [m.get("description", "") for m in catalog]
+    w_name = max(len("WORKFLOW"), *(len(r[0]) for r in rows))
+    w_sub = max(len("SUBSTRATE"), *(len(r[1]) for r in rows))
+    w_pay = max(len("PAYLOAD"), *(len(r[2]) for r in rows))
+    w_src = max(len("SOURCE"), *(len(r[3]) for r in rows))
+    header = (f"{'WORKFLOW':<{w_name}}  {'SUBSTRATE':<{w_sub}}  "
+              f"{'PAYLOAD':<{w_pay}}  {'SOURCE':<{w_src}}  DESCRIPTION")
+    print(header)
+    print("-" * len(header))
+    for (name, sub, pay, src), desc in zip(rows, descs):
+        print(f"{name:<{w_name}}  {sub:<{w_sub}}  {pay:<{w_pay}}  "
+              f"{src:<{w_src}}  {desc}")
+
+
+# ---------------------------------------------------------------------------
+# Argument parser
+# ---------------------------------------------------------------------------
+
+
+def _add_harness_args(p: argparse.ArgumentParser, what: str) -> None:
+    """The working mode and the doer/checker models (dev projects and dev
+    boxes only) and the writing style (any project that receives RS's
+    working-mode files), one flag per rscore.HARNESS_PROJECT_FIELDS entry."""
+    g = p.add_argument_group("working mode and test policy (dev only), writing style")
+    # No `choices`: the modes come from RS's catalog, read only when a mode is
+    # set (rscore checks the value), so a broken catalog never breaks the parser.
+    g.add_argument("--harness-mode", dest="harness_mode", default="", metavar="MODE",
+                   help=f"the working mode this {what}'s agent starts in, one of "
+                        f"RS's working modes, e.g. direct (default none)")
+    g.add_argument("--doer-model", dest="doer_model", default="", metavar="TIER",
+                   help="Claude tier for the doer subagent, and for every subagent without a "
+                        "model of its own (default: the project's agent model)")
+    g.add_argument("--checker-model", dest="checker_model", default="", metavar="TIER",
+                   help="Claude tier for the checker subagent (default: the doer's)")
+    g.add_argument("--pi-doer-model", dest="pi_doer_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="pi model for the doer subagent, and for every pi subagent without a "
+                        "model of its own (default: the project's pi agent model)")
+    g.add_argument("--pi-doer-thinking", dest="pi_doer_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="pi thinking level for the doer subagent")
+    g.add_argument("--pi-checker-model", dest="pi_checker_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="pi model for the checker subagent (default: the doer's)")
+    g.add_argument("--pi-checker-thinking", dest="pi_checker_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="pi thinking level for the checker subagent")
+    g.add_argument("--doer-agent", dest="doer_agent", default="", metavar="AGENT",
+                   help=f"the agent the doer subagent runs on, claude or pi, in a {what} with "
+                        f"both (default: the session's)")
+    g.add_argument("--checker-agent", dest="checker_agent", default="", metavar="AGENT",
+                   help=f"the agent the checker subagent runs on, claude or pi, in a {what} "
+                        f"with both (default: the session's)")
+    # No `choices`, like the mode: the policies come from RS's catalog.
+    g.add_argument("--test-policy", dest="test_policy", default="", metavar="POLICY",
+                   help="the test policy this project's sessions start on: light or full "
+                        "(default light)")
+    # No `choices` either: the styles come from RS's catalog and the user's own.
+    g.add_argument("--style", dest="style", default="", metavar="STYLE",
+                   help="the writing style this project's sessions start on (one of RS's "
+                        "writing styles or your own, see `style list`; default none)")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="research", description="Research Sandbox CLI")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    st = sub.add_parser("start", help="start shared infra (router, registry, "
+                                      "gitea, enabled MCPs, webui); "
+                                      "build images if missing")
+    st.add_argument("--rebuild", action="store_true",
+                    help="force-rebuild the project, box and webui images even if they exist, "
+                         "then renew every download that is stale")
+    st.set_defaults(func=cmd_start)
+
+    sp = sub.add_parser("stop", help="stop ALL shared infra (webui, shared MCPs, "
+                                     "gitea, registry, router); projects untouched")
+    sp.set_defaults(func=cmd_stop)
+
+    brk = sub.add_parser(
+        "broker",
+        help="lifecycle-verb daemon (closed verb vocabulary over a unix "
+             "socket, no docker passthrough)")
+    brk_sub = brk.add_subparsers(dest="subcommand", required=True)
+    brk_sub.add_parser(
+        "passwd", help="set/replace the operator login secret (interactive)"
+        ).set_defaults(func=cmd_broker_passwd)
+    brk_sub.add_parser(
+        "serve", help="run the broker loop in the foreground (for debugging)"
+        ).set_defaults(func=cmd_broker_serve)
+    brk_sub.add_parser("__run-container", help=argparse.SUPPRESS).set_defaults(
+        func=cmd_broker_run_container)
+    brk_sub.add_parser("__start-state", help=argparse.SUPPRESS).set_defaults(
+        func=cmd_broker_start_state)
+    rb = brk_sub.add_parser("__run-build", help=argparse.SUPPRESS)  # detached build child
+    rb.add_argument("op_id")
+    rb.add_argument("verb")
+    rb.add_argument("args_json", nargs="?")       # absent: the args JSON rides stdin
+    rb.set_defaults(func=cmd_broker_run_build)
+    rr = brk_sub.add_parser("__run-review", help=argparse.SUPPRESS)  # detached review child
+    rr.add_argument("op_id")
+    rr.add_argument("args_json")
+    rr.set_defaults(func=cmd_broker_run_review)
+    rdb = brk_sub.add_parser("__run-dev-box", help=argparse.SUPPRESS)  # detached dev-lane child
+    rdb.add_argument("op_id")                     # args JSON rides stdin (PAT)
+    rdb.add_argument("verb")                      # dev_box_provision | dev_project_provision
+    rdb.set_defaults(func=cmd_broker_run_dev_box)
+    rlc = brk_sub.add_parser("__run-lifecycle", help=argparse.SUPPRESS)  # detached lifecycle child
+    rlc.add_argument("op_id")
+    rlc.add_argument("verb")                      # start | stop | update | agents_update
+    rlc.add_argument("args_json")
+    rlc.set_defaults(func=cmd_broker_run_lifecycle)
+    rci = brk_sub.add_parser("__run-create-import", help=argparse.SUPPRESS)  # detached create/destroy child
+    rci.add_argument("op_id")                     # args JSON rides stdin (secrets)
+    rci.add_argument("lock_fd", type=int)         # the lifecycle flock, inherited
+    rci.add_argument("verb")                      # create | destroy
+    rci.set_defaults(func=cmd_broker_run_create_import)
+
+    img = sub.add_parser("images", help="RS's images: the set, building it, "
+                                        "and the version pins")
+    img_sub = img.add_subparsers(dest="subcommand", required=True)
+    il = img_sub.add_parser("list", help="print the images RS builds, in build order")
+    il.set_defaults(func=cmd_images_list)
+    ib_help = ("build the named images, or all of them, in build order, with the "
+               "tracked version pins (versions.env); versions this installation "
+               "changed for itself are not used. Needs no .env and no data "
+               "folder, and starts no container")
+    ib = img_sub.add_parser("build", help=ib_help, description=ib_help)
+    ib.add_argument("images", nargs="*", metavar="image",
+                    help="an image's name as `images list` prints it (default: all)")
+    ib.set_defaults(func=cmd_images_build)
+    iv = img_sub.add_parser("versions", help="print current image version pins")
+    iv.set_defaults(func=cmd_images_versions)
+    io = img_sub.add_parser(
+        "outdated", help="query upstreams for newer versions of each pin")
+    io.set_defaults(func=cmd_images_outdated)
+
+    proj = sub.add_parser("project", help="per-project operations")
+    proj_sub = proj.add_subparsers(dest="subcommand", required=True)
+
+    c = proj_sub.add_parser("create", help="create a new project")
+    c.add_argument("name")
+    # The user picks a WORKFLOW; the substrate + legacy flavor are derived from
+    # its manifest (CreateRequest.from_kwargs). Free string (NOT choices=catalog:
+    # that would file-read the registry on every CLI call, so a malformed
+    # workflow-registry.json would break the whole CLI — membership is validated
+    # in from_kwargs so a bad registry only fails create). See `research workflow
+    # list`. Required, checked there too: a create without it is refused.
+    c.add_argument("--workflow", default=None,
+                   help="REQUIRED: the workflow to launch. See "
+                        "`research workflow list` for the catalog; e.g. "
+                        "'sandbox-dind' (agent-less DIND box host), 'sandbox' (a single "
+                        "confined docker container).")
+    c.add_argument("--mount", metavar="PATHS", action="append",
+                   help="comma-separated host folders (the flag may also be "
+                        "repeated), each mounted RO at "
+                        "/workspace/mnt/<basename>/ (e.g. "
+                        "`--mount <datasets>/raw,<datasets>/parsed` lands as "
+                        "/workspace/mnt/raw and .../parsed). They must be inside "
+                        "RS's data, cache or datasets folder; a "
+                        "missing one is made. Basename collisions "
+                        "across all the folders named are a hard error.")
+    c.add_argument("--profile", default="python", help="project container image profile")
+    c.add_argument("--dind", choices=["auto", "sysbox", "privileged"],
+                   help="DIND mode (default: auto — sysbox if available, else privileged)")
+    c.add_argument("--memory", help="memory limit (e.g. 8g)")
+    c.add_argument("--cpus", help="cpu limit (e.g. 4)")
+    c.add_argument("--egress", choices=["open", "locked", "allowlist"],
+                   help="router egress policy (default: locked); "
+                        "allowlist: only the hosts on the Allowlist (`research "
+                        "settings allowlist`)")
+    c.add_argument("--ssh-port", type=int, help="explicit SSH host port")
+    c.add_argument("--enable", metavar="IDS", action="append",
+                   help=f"comma-separated service ids to enable (the flag "
+                        f"may also be repeated): "
+                        f"{', '.join(KNOWN_SERVICES)}.")
+    c.add_argument("--disable", metavar="IDS", action="append",
+                   help="comma-separated service ids (the flag may also be "
+                        "repeated) to disable for this project "
+                        "(supervisor is always-on and cannot be disabled).")
+    # Agent model/effort per container type. Unset = the type's default from
+    # models/defaults.json ⊕ paths.model_defaults_file.
+    _add_model_flags(c, unset_note="unset = the type's configured default")
+    # Light-path harness — runs on the docker substrate AND on a sandbox-dind
+    # project's container (create() calls it from both branches). These override the
+    # selected workflow's manifest presets. The PAT is NOT a flag (a
+    # CLI arg leaks via `ps` + shell history); read it from RS_GITHUB_PAT instead.
+    c.add_argument("--repo", help="https git URL to clone into /workspace/<name> "
+                                  "at create (overrides the workflow's manifest repo)")
+    c.add_argument("--ref", help="commit/tag to check out for --repo (required "
+                                 "when --repo is given — pins the clone)")
+    c.add_argument("--setup-script", dest="setup_script", metavar="SNIPPET",
+                   help="shell snippet run in the clone dir after checkout (or in "
+                        "/workspace when there is no repo). Chain steps with "
+                        "&& / newlines. Runs once at create.")
+    # GitHub SSH auth + git commit identity for the light-path box. The key is
+    # NOT a flag and NOT an env value — set RS_GITHUB_SSH_KEY_FILE to a path.
+    # It is mutually exclusive with RS_GITHUB_PAT and requires a github.com repo.
+    c.add_argument("--git-user-name", dest="git_user_name", metavar="NAME",
+                   help="git commit identity (user.name) configured inside the "
+                        "box at create. Pair with --git-user-email; without both, "
+                        "git refuses to commit. Set the GitHub SSH key via "
+                        "RS_GITHUB_SSH_KEY_FILE=<path to private key> (never a "
+                        "flag or an env value — key material must not reach `ps` "
+                        "or /proc/<pid>/environ).")
+    c.add_argument("--git-user-email", dest="git_user_email", metavar="EMAIL",
+                   help="git commit identity (user.email) configured inside the "
+                        "box at create. See --git-user-name.")
+    c.add_argument("--fetch", action="store_true",
+                   help="wire the project container for rs-fetch: stage the "
+                        "read-only fetch tool + operator token + dev-lane "
+                        "wiring so agent commits can be fetched from the "
+                        "shared gitea into a local clone (any workflow except "
+                        "dev; on dind this wires the project's container — boxes have "
+                        "their own per-box toggle). Requires the dev lane "
+                        "(gitea) enabled.")
+    c.add_argument("--history", action="store_true",
+                   help="keep the notes' history on the shared gitea (a "
+                        "workflow that supports it, e.g. open-knowledge): the "
+                        "project's own account pushes notes/ to a private repo "
+                        "notes/<project>. Requires the dev lane (gitea) enabled; "
+                        "not with --fetch.")
+    cag = c.add_mutually_exclusive_group()
+    cag.add_argument("--agent", "--agents", dest="agents", action=_AppendAgents,
+                     default=None, metavar="AGENT[,AGENT...]",
+                     help="deploy agent dist(s) into the box at boot, one writable "
+                          "~/.local launcher each (cp from the host dist; run "
+                          "`research agent pull` first). Repeatable, or a comma "
+                          f"list. Known: {', '.join(rscore.KNOWN_AGENTS)}. Unset "
+                          "=> the workflow's agent preset. Docker boxes deploy "
+                          "the full set; a sandbox-dind or dev project's container "
+                          "deploys exactly the chosen set (its boxes can still "
+                          "be given claude).")
+    cag.add_argument("--no-agents", dest="no_agents", action="store_true",
+                     help="create with NO agent wired (an explicit empty set — "
+                          "overrides the workflow's agent preset; on sandbox-dind "
+                          "the project's container boots without claude while boxes keep "
+                          "their own agent toggle). Refused on the dev workflow.")
+    c.add_argument("--pi-model", dest="pi_model", default="", metavar="PROVIDER/MODEL",
+                   help="pi's starting model, e.g. openrouter/anthropic/claude-opus-latest "
+                        "(written into pi's settings when they are first installed; a "
+                        "model picked inside pi later is kept). Needs pi among the "
+                        "agents.")
+    c.add_argument("--pi-thinking", dest="pi_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="pi's starting thinking level: "
+                        f"{', '.join(rscore.PI_THINKING_LEVELS)}. Needs pi among the agents.")
+    # The referee and helper roles of a researcher project, frozen
+    # into its record instead of the installation defaults (changed later
+    # with `project update`'s flags of the same names).
+    c.add_argument("--referee-model", default="", metavar="MODEL",
+                   help="model of the finding referee, in a researcher or lab "
+                        "project (unset = the installation default)")
+    c.add_argument("--referee-effort", default="", metavar="LEVEL",
+                   help="effort level of the finding referee (unset = the installation default)")
+    # A lab project's editor (the run that writes its pages after each
+    # session report), frozen into its record the same way.
+    c.add_argument("--editor-model", default="", metavar="MODEL",
+                   help="model of the editor, in a lab project (unset = the installation "
+                        "default)")
+    c.add_argument("--editor-effort", default="", metavar="LEVEL",
+                   help="effort level of the editor (unset = the installation default)")
+    c.add_argument("--analyst-model", default="", metavar="MODEL",
+                   help="model of Claude's analyst helper, in a researcher or lab "
+                        "project (unset = the installation default)")
+    c.add_argument("--analyst-effort", default="", metavar="LEVEL",
+                   help="effort level of Claude's analyst helper (unset = the installation default)")
+    c.add_argument("--surveyor-model", default="", metavar="MODEL",
+                   help="model of Claude's surveyor helper, in a researcher or lab "
+                        "project (unset = the installation default)")
+    c.add_argument("--surveyor-effort", default="", metavar="LEVEL",
+                   help="effort level of Claude's surveyor helper (unset = the installation default)")
+    c.add_argument("--pi-referee-model", dest="pi_referee_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="model of the finding referee under pi, in a researcher or lab "
+                        "project (unset = the Agent model). Needs pi among the agents.")
+    c.add_argument("--pi-referee-thinking", dest="pi_referee_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="thinking level of the finding referee under pi, with its own "
+                        "model (unset = pi's default)")
+    c.add_argument("--pi-editor-model", dest="pi_editor_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="model of the editor under pi, in a lab project "
+                        "(unset = the Agent model). Needs pi among the agents.")
+    c.add_argument("--pi-editor-thinking", dest="pi_editor_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="thinking level of the editor under pi, with its own "
+                        "model (unset = pi's default)")
+    c.add_argument("--pi-analyst-model", dest="pi_analyst_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="model of pi's analyst helper, in a researcher or lab project "
+                        "(unset = the Agent model). Needs pi among the agents.")
+    c.add_argument("--pi-analyst-thinking", dest="pi_analyst_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="thinking level of pi's analyst helper (unset = pi's default)")
+    # The session roles of a researcher project with its planner
+    # on: the planning session and a work session (their skills /rs-plan and
+    # /rs-work and their shortcuts claude-plan, claude-work, pi-plan, pi-work).
+    c.add_argument("--planner-model", default="", metavar="MODEL",
+                   help="Claude's model of the planning session, in a researcher or lab "
+                        "project (unset = the installation default)")
+    c.add_argument("--planner-effort", default="", metavar="LEVEL",
+                   help="Claude's effort level of the planning session (unset = the installation default)")
+    c.add_argument("--work-model", default="", metavar="MODEL",
+                   help="Claude's model of a work session, in a researcher or lab "
+                        "project (unset = the installation default)")
+    c.add_argument("--work-effort", default="", metavar="LEVEL",
+                   help="Claude's effort level of a work session (unset = the installation default)")
+    c.add_argument("--pi-planner-model", dest="pi_planner_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="pi's model of the planning session, in a researcher or lab "
+                        "project (unset = pi's Agent model). "
+                        "Needs pi among the agents.")
+    c.add_argument("--pi-planner-thinking", dest="pi_planner_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="pi's thinking level of the planning session (unset = pi's Agent model)")
+    c.add_argument("--pi-work-model", dest="pi_work_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="pi's model of a work session, in a researcher or lab "
+                        "project (unset = pi's Agent model). "
+                        "Needs pi among the agents.")
+    c.add_argument("--pi-work-thinking", dest="pi_work_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="pi's thinking level of a work session (unset = pi's Agent model)")
+    c.add_argument("--subagents", dest="subagents_switch", default="",
+                   choices=("",) + rscore.RESEARCH_SWITCHES["subagents"], metavar="on|off",
+                   help="a researcher or lab project's new sessions hand analyses to "
+                        "parallel analysts (on) or do them themselves (off) (unset = on)")
+    c.add_argument("--checks", dest="checks_switch", default="",
+                   choices=("",) + rscore.research_switch_choices("checks"),
+                   metavar="off|staged|all|on",
+                   help="a researcher project's finding checks (a re-run and an "
+                        "independent referee): needed for the findings the agent stages "
+                        "(staged), staged and run on every result (all), or not needed (off) "
+                        "(unset = staged); a lab project's: run when a session raises a "
+                        "finding (on) or not (off) (unset = on)")
+    c.add_argument("--planner", dest="planner_switch", default="",
+                   choices=("",) + rscore.RESEARCH_SWITCHES["planner"], metavar="on|off",
+                   help="a researcher or lab project's work split into work packages, each "
+                        "worked on in a session of its own, with a planning session over them "
+                        "(on), or one session at the project's top (off) (unset = off)")
+    c.add_argument("--status-bar", dest="status_bar", action=argparse.BooleanOptionalAction,
+                   default=True,
+                   help="RS's status bar under the prompt of the project container's "
+                        "agents (default on)")
+    c.add_argument("--block-account-links", dest="block_account_links",
+                   action=argparse.BooleanOptionalAction, default=True,
+                   help="block the project container's Claude from the links to the "
+                        "operator's Anthropic account: claude.ai connectors, Remote "
+                        "Control, Claude in Chrome and claude.ai artifacts (default "
+                        "on)")
+    c.add_argument("--block-auto-mode", dest="block_auto_mode",
+                   action=argparse.BooleanOptionalAction, default=True,
+                   help="take auto mode away from the project container's Claude, and "
+                        "set a saved auto mode back to bypass at every start (default "
+                        "on)")
+    c.add_argument("--block-own-web", dest="block_own_web",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="a dev, researcher, companion or lab project: turn off Claude "
+                        "Code's own web search and page fetch, for the session and every "
+                        "subagent, so the web goes through the search service (unset = on "
+                        "when search is switched on, off when it is not; refused on "
+                        "while it is not)")
+    c.add_argument("--block-handmade-subagents", dest="block_handmade_subagents",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="a dev, researcher, companion or lab project: refuse a subagent "
+                        "that RS did not install and that is not built into the agent "
+                        "(unset = off)")
+    _add_harness_args(c, "project")
+    c.add_argument("--skills", metavar="ID[,ID...]",
+                   help="the skills of RS's collection the project starts with (see "
+                        "`skill list`; \"\" = none; unset = the defaults of its type; only "
+                        "for a workflow with its own inner Docker)")
+    c.add_argument("--dev-repo", dest="dev_repo", metavar="REPO",
+                   help="REQUIRED with a dev workflow (--workflow dev; refused "
+                        "with dev-local, whose repo is made for it): the name "
+                        "of a repo added via `research dev repo add` — the agent "
+                        "fork is cloned into the project workspace at create")
+    c.add_argument("--dev-branch", dest="dev_branch", metavar="BRANCH",
+                   default="",
+                   help="(dev workflow) base branch the agent works: it is "
+                        "cloned, named in the agent's instructions, and targeted "
+                        "by its pull requests. Defaults to the repo's default "
+                        "branch. Must already exist.")
+    c.add_argument("--import-from", dest="import_from", metavar="PROJECT",
+                   default="",
+                   help="(lab workflow) start the new project from a stopped "
+                        "researcher project's research: its workspace is copied "
+                        "into the new one, every file at the place it had there, "
+                        "and its research is imported into the new project's "
+                        "record. The new project "
+                        "starts signed out like any other; entries the import "
+                        "could not place are finished from the project's "
+                        "terminal after signing in (its Research tab says how). "
+                        "PROJECT itself is not changed and must stay stopped "
+                        "while it is copied.")
+    c.set_defaults(func=cmd_project_create)
+
+    a = proj_sub.add_parser("attach", help="docker exec + byobu attach")
+    a.add_argument("name")
+    a.set_defaults(func=cmd_project_attach)
+
+    ls = proj_sub.add_parser("list", help="list all projects")
+    ls.set_defaults(func=cmd_project_list)
+
+    st = proj_sub.add_parser("status", help="show project status")
+    st.add_argument("name")
+    st.set_defaults(func=cmd_project_status)
+
+    for op in ("stop", "start"):
+        sp = proj_sub.add_parser(op, help=f"{op} the project's container")
+        g = sp.add_mutually_exclusive_group(required=True)
+        g.add_argument("name", nargs="?")
+        g.add_argument("--all", action="store_true")
+        sp.set_defaults(func=(cmd_project_stop if op == "stop" else cmd_project_start))
+
+    d = proj_sub.add_parser(
+        "destroy", help="remove one or more projects (container + volume + network)")
+    d.add_argument("names", nargs="+", metavar="name",
+                   help="one or more project names")
+    d.set_defaults(func=cmd_project_destroy)
+
+    u = proj_sub.add_parser(
+        "update",
+        help="push edited code into a project; preserves workspace + creds",
+        description="Gives the project, running or stopped, a new container from "
+                    "the current images; the previous one is kept until the new "
+                    "one has passed its start checks. Preserves workspace, "
+                    "inner Docker, creds, network, SSH port, env, mounts, memory/CPU limits, "
+                    "and what was installed outside /workspace (not with --fresh). "
+                    "Without --rebuild, edited image-baked files (cli/rs_sandbox.py, "
+                    "container/project/inner-guard.sh and inner-fence.sh, "
+                    "agent/entrypoint.sandbox-dind.sh) are docker-cp'd into the "
+                    "freshly-created container before its first start. With "
+                    "--rebuild, RS's images are rebuilt and the stale downloads "
+                    "renewed first, and the new container comes from them.",
+    )
+    u.add_argument("name")
+    u.add_argument("--rebuild", action="store_true",
+                   help="rebuild images and renew stale downloads first "
+                        "(required for Dockerfile changes)")
+    u.add_argument("--fresh", action="store_true",
+                   help="leave what was installed outside /workspace behind: the new "
+                        "container is a clean one (default: it is brought over)")
+    u.add_argument("--enable", metavar="IDS", action="append",
+                   help=f"comma-separated service ids to enable (the flag may "
+                        f"also be repeated): {', '.join(KNOWN_SERVICES)}.")
+    u.add_argument("--disable", metavar="IDS", action="append",
+                   help="comma-separated service ids (the flag may also be "
+                        "repeated) to disable "
+                        "(supervisor is always-on and cannot be "
+                        "disabled).")
+    u.add_argument("--agent", dest="agents", action="append", metavar="AGENT",
+                   help="repeatable: ADD an agent to a sandbox-dind project's "
+                        f"set ({', '.join(rscore.KNOWN_AGENTS)}); applied live "
+                        "(no recreate) when nothing else changes.")
+    u.add_argument("--remove-agent", dest="remove_agents", action="append", metavar="AGENT",
+                   choices=rscore.KNOWN_AGENTS,
+                   help="repeatable: REMOVE an agent from a sandbox-dind project's "
+                        "own container (updates the project: it gets a new container; "
+                        "the agent's login and settings are kept for a later re-add)")
+    # Agent model/effort. Unset = LEAVE UNCHANGED (not "reset to the default").
+    # The agent's own model is written into its settings file (no restart) on a
+    # current image.
+    _add_model_flags(u, unset_note="unset = leave unchanged")
+    # The finding referee of a researcher project (update only: at
+    # create it takes the installation's default). Read at each referee run.
+    u.add_argument("--referee-model", default="", metavar="MODEL",
+                   help="model of the finding referee under Claude, in a "
+                        "researcher or lab project (unset = leave unchanged)")
+    u.add_argument("--referee-effort", default="", metavar="LEVEL",
+                   help="effort level of the finding referee (unset = leave unchanged)")
+    # A lab project's editor: written into its record, read at each editor
+    # run, no restart.
+    u.add_argument("--editor-model", default="", metavar="MODEL",
+                   help="model of the editor under Claude, in a lab project "
+                        "(unset = leave unchanged)")
+    u.add_argument("--editor-effort", default="", metavar="LEVEL",
+                   help="effort level of the editor (unset = leave unchanged)")
+    # The helper roles of a researcher project (update only, like
+    # the referee): written into each helper's definition, no restart.
+    u.add_argument("--analyst-model", default="", metavar="MODEL",
+                   help="model of Claude's analyst helper, in a researcher or lab "
+                        "project (unset = leave unchanged)")
+    u.add_argument("--analyst-effort", default="", metavar="LEVEL",
+                   help="effort level of Claude's analyst helper (unset = leave unchanged)")
+    u.add_argument("--surveyor-model", default="", metavar="MODEL",
+                   help="model of Claude's surveyor helper, in a researcher or lab "
+                        "project (unset = leave unchanged)")
+    u.add_argument("--surveyor-effort", default="", metavar="LEVEL",
+                   help="effort level of Claude's surveyor helper (unset = leave unchanged)")
+    u.add_argument("--pi-referee-model", dest="pi_referee_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="model of the finding referee under pi, in a researcher or lab "
+                        "project (unset = leave unchanged; --reset pi_referee_model = "
+                        "the Agent model)")
+    u.add_argument("--pi-referee-thinking", dest="pi_referee_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="thinking level of the finding referee under pi "
+                        "(unset = leave unchanged)")
+    u.add_argument("--pi-editor-model", dest="pi_editor_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="model of the editor under pi, in a lab project "
+                        "(unset = leave unchanged; --reset pi_editor_model = "
+                        "the Agent model)")
+    u.add_argument("--pi-editor-thinking", dest="pi_editor_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="thinking level of the editor under pi "
+                        "(unset = leave unchanged)")
+    u.add_argument("--pi-analyst-model", dest="pi_analyst_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="model of pi's analyst helper, in a researcher or lab project "
+                        "(unset = leave unchanged; --reset pi_analyst_model = "
+                        "the Agent model)")
+    u.add_argument("--pi-analyst-thinking", dest="pi_analyst_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="thinking level of pi's analyst helper (unset = leave unchanged)")
+    # The session roles of a researcher project with its planner
+    # on: the planning session and a work session (their skills /rs-plan and
+    # /rs-work and their shortcuts claude-plan, claude-work, pi-plan, pi-work).
+    u.add_argument("--planner-model", default="", metavar="MODEL",
+                   help="Claude's model of the planning session, in a researcher or lab "
+                        "project (unset = leave unchanged)")
+    u.add_argument("--planner-effort", default="", metavar="LEVEL",
+                   help="Claude's effort level of the planning session (unset = leave unchanged)")
+    u.add_argument("--work-model", default="", metavar="MODEL",
+                   help="Claude's model of a work session, in a researcher or lab "
+                        "project (unset = leave unchanged)")
+    u.add_argument("--work-effort", default="", metavar="LEVEL",
+                   help="Claude's effort level of a work session (unset = leave unchanged)")
+    u.add_argument("--pi-planner-model", dest="pi_planner_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="pi's model of the planning session, in a researcher or lab "
+                        "project (unset = leave unchanged; --reset pi_planner_model = pi's Agent model). "
+                        "Needs pi among the agents.")
+    u.add_argument("--pi-planner-thinking", dest="pi_planner_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="pi's thinking level of the planning session (unset = leave unchanged)")
+    u.add_argument("--pi-work-model", dest="pi_work_model", default="",
+                   metavar="PROVIDER/MODEL",
+                   help="pi's model of a work session, in a researcher or lab "
+                        "project (unset = leave unchanged; --reset pi_work_model = pi's Agent model). "
+                        "Needs pi among the agents.")
+    u.add_argument("--pi-work-thinking", dest="pi_work_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="pi's thinking level of a work session (unset = leave unchanged)")
+    u.add_argument("--subagents", dest="subagents_switch", default="",
+                   choices=("",) + rscore.RESEARCH_SWITCHES["subagents"], metavar="on|off",
+                   help="what a researcher or lab project's new sessions start with: "
+                        "analysts on or off (unset = leave unchanged; on its own, with "
+                        "--checks; running sessions keep theirs)")
+    u.add_argument("--checks", dest="checks_switch", default="",
+                   choices=("",) + rscore.research_switch_choices("checks"),
+                   metavar="off|staged|all|on",
+                   help="what a researcher or lab project's new sessions start with: "
+                        "finding checks off, staged or all (a researcher project), on or off "
+                        "(a lab project) (unset = leave unchanged; on its own, with "
+                        "--subagents; running sessions keep theirs)")
+    u.add_argument("--planner", dest="planner_switch", default="",
+                   choices=("",) + rscore.RESEARCH_SWITCHES["planner"], metavar="on|off",
+                   help="a researcher or lab project's work packages: on, or off (refused "
+                        "while a package is open) (unset = leave unchanged; on its own, with "
+                        "--subagents and --checks)")
+    u.add_argument("--pi-model", dest="pi_model", default="", metavar="PROVIDER/MODEL",
+                   help="pi's starting model (written into pi's settings)")
+    u.add_argument("--pi-thinking", dest="pi_thinking", default="",
+                   choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
+                   help="pi's starting thinking level")
+    u.add_argument("--status-bar", dest="status_bar", action=argparse.BooleanOptionalAction,
+                   default=None,
+                   help="turn RS's status bar in the project container's agents on or "
+                        "off (a running project only; on its own)")
+    u.add_argument("--block-account-links", dest="block_account_links",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="block or allow the project container's Claude's links to the "
+                        "operator's Anthropic account (claude.ai connectors, Remote "
+                        "Control, Claude in Chrome, claude.ai artifacts) for Claude "
+                        "sessions started afterwards; a stopped project gets it at "
+                        "its next start (on its own)")
+    u.add_argument("--block-auto-mode", dest="block_auto_mode",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="block or allow auto mode for the project container's Claude, "
+                        "for Claude sessions started afterwards; blocking sets a saved "
+                        "auto mode back to bypass; a stopped project gets it at its "
+                        "next start (on its own)")
+    u.add_argument("--egress", dest="egress", default=None,
+                   choices=("open", "locked", "allowlist"),
+                   help="switch the project's egress at once, running or stopped; "
+                        "switching to locked or allowlist cuts its open connections "
+                        "(on its own); allowlist: only the hosts on the Allowlist "
+                        "(`research settings allowlist`)")
+    u.add_argument("--block-own-web", dest="block_own_web",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="a dev, researcher, companion or lab project: turn Claude Code's "
+                        "own web search and page fetch off or back on (unset = leave "
+                        "unchanged; turning them off needs search switched on; on its "
+                        "own, with --block-handmade-subagents)")
+    u.add_argument("--block-handmade-subagents", dest="block_handmade_subagents",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="a dev, researcher, companion or lab project: refuse or allow "
+                        "subagents that RS did not install and that are not built into "
+                        "the agent (unset = leave unchanged; on its own, with "
+                        "--block-own-web)")
+    _add_harness_args(u, "project")
+    u.add_argument("--reset", action="append", metavar="FIELD",
+                   choices=rscore.UPDATE_RESETTABLE,
+                   help="repeatable: put a field back to its default "
+                        f"({', '.join(rscore.UPDATE_RESETTABLE)})")
+    u.set_defaults(func=cmd_project_update)
+
+    uc = proj_sub.add_parser(
+        "update-agent",
+        help="re-stage the host agent dist into a running project (no image "
+             "rebuild); newly-spawned containers pick up the new version. "
+             "Pull a new version first with `research agent pull`/`refresh`.")
+    uc.add_argument("name")
+    uc.add_argument("--agent", dest="agents", action="append",
+                    choices=rscore.KNOWN_AGENTS,
+                    help="repeatable: ADD this agent to the project's set "
+                         "(sandbox-dind only); omitted = re-stage the current set")
+    uc.set_defaults(func=cmd_project_update_agent)
+
+    sh = proj_sub.add_parser("ssh", help="print SSH connection info")
+    sh.add_argument("name")
+    sh.set_defaults(func=cmd_project_ssh)
+
+    # ----- MCP servers (the Services → MCP tab's list) --------------------
+    mcp = sub.add_parser("mcp", help="MCP servers: the shared gateway's list and its wiring")
+    mcp_sub = mcp.add_subparsers(dest="subcommand", required=True)
+
+    # ----- the MCP gateway's server list ---------------------------------
+    def _mcp_header_flags(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--header", action="append", metavar="NAME=VALUE",
+                       help="a secret request header the gateway adds (repeatable)")
+        p.add_argument("--header-stdin", action="append", metavar="NAME",
+                       help="a secret header whose value is one line read from "
+                            "stdin, so it stays out of the shell history (repeatable)")
+
+    msl = mcp_sub.add_parser("list", help="list the gateway's servers (secrets by name only)")
+    msl.add_argument("--json", action="store_true")
+    msl.set_defaults(func=cmd_mcp_list)
+
+    def _mcp_run_flags(p: argparse.ArgumentParser, *, add: bool) -> None:
+        p.add_argument("--arg", action="append", metavar="ARG",
+                       help="(a server RS runs) an argument given to the server after "
+                            "its image (repeatable, in order)"
+                            + ("" if add else "; replaces the arguments"))
+        p.add_argument("--port", type=int, default=None,
+                       help="(a server RS runs) the port it serves MCP on "
+                            "(streamable HTTP)")
+        p.add_argument("--path", default=None,
+                       help="(a server RS runs) the path it serves MCP on"
+                            + (" (default: /mcp)" if add else ""))
+        p.add_argument("--data", default=None, metavar="PATH",
+                       help="(a server RS runs) a folder inside the server kept "
+                            "across restarts (in a docker volume, or in a folder "
+                            "where RS_MCP_DATA says)")
+        p.add_argument("--setting", action="append", metavar="NAME=VALUE",
+                       help="(a server RS runs) an environment setting that is NOT "
+                            "secret (repeatable)")
+        p.add_argument("--secret-stdin", action="append", metavar="NAME",
+                       help="(a server RS runs) a secret environment setting whose "
+                            "value is one line read from stdin, after the "
+                            "--header-stdin lines (repeatable)")
+        p.add_argument("--destination", action="append", metavar="HOST:PORT[/udp]",
+                       help="(a server RS runs) a host:port it may reach, any host and port "
+                            "(repeatable"
+                            + ("" if add else "; replaces the destinations") + ")")
+
+    msa = mcp_sub.add_parser("add", help="add a server at an http:// or https:// address "
+                                         "(--url), or one RS runs from a container "
+                                         "image (--image) or a package (--package)")
+    msa.add_argument("name")
+    msa.add_argument("--url", default=None, metavar="URL")
+    msa.add_argument("--image", default=None, metavar="REF",
+                     help="run the server from this container image (pinned by "
+                          "content digest at add)")
+    msa.add_argument("--package", default=None, metavar="npm:NAME@VERSION|pypi:NAME==VERSION",
+                     help="run the server from this npm or PyPI package, at this one "
+                          "exact version (installed once, served on RS's own port)")
+    msa.add_argument("--command", default=None, metavar="CMD",
+                     help="(with --package) the program the package installs; it must "
+                          "speak MCP over stdio")
+    msa.add_argument("--description", default=None)
+    _mcp_header_flags(msa)
+    _mcp_run_flags(msa, add=True)
+    msa.set_defaults(func=cmd_mcp_add, no_args=False, no_data=False,
+                     no_destinations=False, remove_setting=None)
+
+    mse = mcp_sub.add_parser("edit", help="change a server; what is not given stays as it is")
+    mse.add_argument("name")
+    mse.add_argument("--url", default=None, metavar="URL")
+    mse.add_argument("--image", default=None, help=argparse.SUPPRESS)
+    mse.add_argument("--package", default=None, metavar="npm:NAME@VERSION|pypi:NAME==VERSION",
+                     help="(a server RS runs from a package) the same package at another "
+                          "exact version, installed again before the server moves to it")
+    mse.add_argument("--command", default=None, metavar="CMD",
+                     help="(a server RS runs from a package) the program to run")
+    mse.add_argument("--description", default=None)
+    _mcp_header_flags(mse)
+    mse.add_argument("--remove-header", action="append", metavar="NAME",
+                     help="drop a secret header (repeatable)")
+    _mcp_run_flags(mse, add=False)
+    mse.add_argument("--no-args", action="store_true",
+                     help="(a server RS runs) give it no arguments")
+    mse.add_argument("--no-data", action="store_true",
+                     help="(a server RS runs) mount no data folder (the volume is "
+                          "kept until the server is removed)")
+    mse.add_argument("--no-destinations", action="store_true",
+                     help="(a server RS runs) allow it no destination")
+    mse.add_argument("--remove-setting", action="append", metavar="NAME",
+                     help="(a server RS runs) drop a setting (repeatable)")
+    mse.set_defaults(func=cmd_mcp_edit)
+
+    for verb, fn, text in (
+            ("start", cmd_mcp_start, "start a server RS runs (and bring it back "
+                                            "with every research start from now on)"),
+            ("stop", cmd_mcp_stop, "stop a server RS runs (research start leaves "
+                                          "it stopped until its start)"),
+            ("restart", cmd_mcp_restart, "re-create a server RS runs on its "
+                                                "saved settings"),
+            ("update", cmd_mcp_update, "fetch a server's image again, pin the "
+                                              "digest it now names and re-create it (a "
+                                              "package server: install its version "
+                                              "again)"),
+            ("logs", cmd_mcp_logs, f"the last {rscore.MCP_RUN_LOG_LINES} lines "
+                                          "of a server RS runs (it may print its own "
+                                          "secrets there)")):
+        mrv = mcp_sub.add_parser(verb, help=text)
+        mrv.add_argument("name")
+        mrv.set_defaults(func=fn)
+
+    msr = mcp_sub.add_parser("remove", help="take a server off the list")
+    msr.add_argument("name")
+    msr.set_defaults(func=cmd_mcp_remove)
+
+    msx = mcp_sub.add_parser(
+        "reset", help="replace a DAMAGED server list by an empty one (every "
+                      "server and secret on it is discarded); refuses a readable list")
+    msx.set_defaults(func=cmd_mcp_reset)
+
+    mst = mcp_sub.add_parser(
+        "test", help="ask a server (default: every server), from the gateway, "
+                     "to introduce itself as an MCP server")
+    mst.add_argument("name", nargs="?")
+    mst.set_defaults(func=cmd_mcp_test)
+
+    mdr = mcp_sub.add_parser(
+        "draft", help="read a server's configuration as its README gives it (a "
+                      "one-liner or an mcpServers block) from stdin and print the "
+                      "add command for each server in it; adds nothing")
+    mdr.set_defaults(func=cmd_mcp_draft)
+
+    mgw = mcp_sub.add_parser("gateway", help="the shared MCP gateway itself")
+    mgw_sub = mgw.add_subparsers(dest="gateway_command", required=True)
+    mgw_sub.add_parser("start", help="build the gateway's image when it is missing, "
+                                     "then start the gateway"
+                       ).set_defaults(func=cmd_mcp_gateway_start)
+
+    ald = sub.add_parser("aldine", help="the shared Aldine LaTeX editor (one for the "
+                                        "whole installation, offered to agents as the "
+                                        "MCP gateway server `aldine`)")
+    ald_sub = ald.add_subparsers(dest="subcommand", required=True)
+    ald_sub.add_parser("on", help="pull, start and list Aldine on the MCP gateway "
+                                  "(also moves it onto the pinned version)"
+                       ).set_defaults(func=cmd_aldine_on)
+    ald_sub.add_parser("off", help="remove Aldine's containers and gateway entry; "
+                                   "its papers are kept").set_defaults(func=cmd_aldine_off)
+    als = ald_sub.add_parser("status", help="on/off, containers, version and health")
+    als.add_argument("--json", action="store_true")
+    als.set_defaults(func=cmd_aldine_status)
+
+    acc = sub.add_parser("accounts", help="the accounts the security review and the search "
+                                          "service sign their agents in with")
+    acc_sub = acc.add_subparsers(dest="subcommand", required=True)
+    acl = acc_sub.add_parser("list", help="each account with its state, number at once and id")
+    acl.add_argument("--json", action="store_true")
+    acl.set_defaults(func=cmd_accounts_list)
+    acs = acc_sub.add_parser("set", help="add an account or replace its credential (stdin or "
+                                         "hidden prompt, never argv)")
+    acs.add_argument("harness", choices=accounts.HARNESSES)
+    acs.add_argument("provider", nargs="?",
+                     help="for pi: the part of its models before the first /")
+    acs.set_defaults(func=cmd_accounts_set)
+    aco = acc_sub.add_parser("at-once", help="change how many run at once on an account")
+    aco.add_argument("id")
+    aco.add_argument("at_once", type=int)
+    aco.set_defaults(func=cmd_accounts_at_once)
+    acr = acc_sub.add_parser("remove", help="remove an account and its credential")
+    acr.add_argument("id")
+    acr.set_defaults(func=cmd_accounts_remove)
+    ace = acc_sub.add_parser("resume", help="take an account whose limit was reached as ready "
+                                            "again (its waiting searches and reviews start)")
+    ace.add_argument("id")
+    ace.set_defaults(func=cmd_accounts_resume)
+    act = acc_sub.add_parser("test", help="sign in with an account (one minimal call, made by "
+                                          "the runner)")
+    act.add_argument("id")
+    act.add_argument("--model", help="for pi: the model to call, written provider/model")
+    act.set_defaults(func=cmd_accounts_test)
+    acc_sub.add_parser("delete-earlier", help="delete the token and key files the two services "
+                                              "kept before there were accounts"
+                       ).set_defaults(func=cmd_accounts_delete_earlier)
+
+    rnr = sub.add_parser("runner", help="the runner (one for the whole installation; "
+                                        "searches and security reviews run on it)")
+    rnr_sub = rnr.add_subparsers(dest="subcommand", required=True)
+    rnr_sub.add_parser("on", help="build, start and stage the runner"
+                       ).set_defaults(func=cmd_runner_on)
+    rnr_sub.add_parser("off", help="switch search off and remove the runner's container and "
+                                   "networks; settings and staged images are kept"
+                       ).set_defaults(func=cmd_runner_off)
+
+    srch = sub.add_parser("search", help="the search service, which runs on the runner and is "
+                                         "offered to agents as the MCP "
+                                         "gateway server `search`")
+    srch_sub = srch.add_subparsers(dest="subcommand", required=True)
+    srch_sub.add_parser("on", help="switch search on: put it on the MCP gateway's list "
+                                   "(the runner has to be on)").set_defaults(func=cmd_search_on)
+    srch_sub.add_parser("off", help="switch search off: take it off the MCP gateway's list, "
+                                    "which disconnects every project and box; the runner goes on"
+                        ).set_defaults(func=cmd_search_off)
+    sst = srch_sub.add_parser("status", help="the runner (on/off, container, images, searches) "
+                                             "and search (its switch, account and settings)")
+    sst.add_argument("--json", action="store_true")
+    sst.set_defaults(func=cmd_search_status)
+    skey = srch_sub.add_parser("key", help="store a provider's API key (stdin or hidden "
+                                           "prompt, never argv), used by every search")
+    skey.add_argument("provider", choices=search.PROVIDER_IDS)
+    skey.set_defaults(func=cmd_search_key)
+    skc = srch_sub.add_parser("key-clear", help="remove a provider's stored API key")
+    skc.add_argument("provider", choices=search.PROVIDER_IDS)
+    skc.set_defaults(func=cmd_search_key_clear)
+    sse = srch_sub.add_parser("settings", help="show the searcher, or change fields of it")
+    sse.add_argument("--name")
+    sse.add_argument("--account", metavar="ID",
+                     help="the account searches sign in with (its id in `accounts list`)")
+    sse.add_argument("--model", help="a Claude model, or for an account of pi's "
+                                     "provider/model")
+    sse.add_argument("--effort", help="Claude's effort level or pi's thinking level, "
+                                      'or "" for the default')
+    sse.add_argument("--contact", help='an email address, or "" for the generic one')
+    sse.add_argument("--file-kinds", dest="file_kinds", metavar="KIND[,KIND...]",
+                     help="the kinds of file handed to agents, replacing the saved ones: "
+                          + ", ".join(search.FILE_KINDS) + ' ("" for none)')
+    sse.set_defaults(func=cmd_search_settings)
+    srch_sub.add_parser("clear", help="remove every ended search nobody collected"
+                        ).set_defaults(func=cmd_search_clear)
+
+    mw = mcp_sub.add_parser(
+        "wire", help="give a project's agent, or one of its boxes, a set of "
+                     "the gateway's servers (available from the agent's next "
+                     "session)")
+    mw.add_argument("project")
+    mw.add_argument("--box", default=None, metavar="NAME",
+                    help="wire this box instead of the project's own agent")
+    mw.add_argument("--set", required=True, metavar="A,B,C",
+                    help="the servers it has from now on; '' unwires it")
+    mw.set_defaults(func=cmd_mcp_wire)
+
+    mwl = mcp_sub.add_parser("wiring", help="who is wired to which gateway server, "
+                                            "and who can be given servers")
+    mwl.add_argument("project", nargs="?")
+    mwl.add_argument("--json", action="store_true")
+    mwl.set_defaults(func=cmd_mcp_wiring)
+
+    mwr = mcp_sub.add_parser(
+        "wiring-reset", help="discard the wiring of each project whose wiring is "
+                             "DAMAGED (the others keep theirs)")
+    mwr.set_defaults(func=cmd_mcp_wiring_reset)
+
+    # ----- webui (browser SSH multiplexer) ------------------------------
+    wf = sub.add_parser("workflow",
+                        help="workflow store catalog (substrate + payload definitions)")
+    wf_sub = wf.add_subparsers(dest="subcommand", required=True)
+    wfl = wf_sub.add_parser("list", help="list available workflows (built-in + BYO)")
+    wfl.add_argument("--json", action="store_true")
+    wfl.set_defaults(func=cmd_workflow_list)
+
+    sv = sub.add_parser("services",
+                        help="one encrypted backup of every shared service (Gitea, "
+                             "Aldine, search, MCP servers), and its restore")
+    sv_sub = sv.add_subparsers(dest="subcommand", required=True)
+    svb = sv_sub.add_parser("backup",
+                            help="write the backup; prompts for a passphrase (reads one "
+                                 "line when piped)")
+    svb.set_defaults(func=cmd_services_backup)
+    svr = sv_sub.add_parser("restore",
+                            help="replace the services by a backup, after backing up what "
+                                 "is here (destructive)")
+    svr.add_argument("file", help="the backup file to restore from")
+    svr.add_argument("--only", choices=("gitea",), default="",
+                     help="restore Gitea alone and leave the other services as they are")
+    svr.set_defaults(func=cmd_services_restore)
+
+    # Dev lane (STAGE_DEV_GITEA S1): shared-gitea repo lifecycle + attachment.
+    dv = sub.add_parser("dev",
+                        help="dev workflow: shared Gitea repo mirror/fork + "
+                             "per-project attachment (ADS-style dev sandbox)")
+    dv_sub = dv.add_subparsers(dest="subcommand", required=True)
+    dvpw = dv_sub.add_parser("passwd",
+                             help="set the sandbox-admin gitea password (the "
+                                  "human web-UI sign-in); reads stdin when piped")
+    dvpw.set_defaults(func=cmd_dev_passwd)
+    dvb = dv_sub.add_parser("board",
+                            help="restore or discard a backup of Gitea alone "
+                                 "(`services backup` writes the backups)")
+    dvb_sub = dvb.add_subparsers(dest="board_action", required=True)
+    dvbd = dvb_sub.add_parser("discard",
+                              help="remove the kept backup of Gitea alone")
+    dvbd.set_defaults(func=cmd_dev_board_discard)
+    dvbi = dvb_sub.add_parser("import",
+                              help="restore the whole gitea instance from a "
+                                   "backup of Gitea alone (stops gitea; destructive)")
+    dvbi.add_argument("file", help="the encrypted backup file to restore from")
+    dvbi.add_argument("--no-safety-export", action="store_true",
+                      help="skip backing up the current instance first (it is "
+                           "the only rollback a failed restore has)")
+    dvbi.set_defaults(func=cmd_dev_board_import)
+    dvr = dv_sub.add_parser("repo", help="mirror/fork lifecycle for a repo")
+    dvr_sub = dvr.add_subparsers(dest="repo_action", required=True)
+    dvra = dvr_sub.add_parser("add", help="mirror a GitHub repo (consumer forks are minted per dev project/box)")
+    dvra.add_argument("url", help="https://github.com/<owner>/<repo> URL")
+    dvra.add_argument("--private", action="store_true",
+                      help="private source: prompts for a per-repo GitHub PAT "
+                           "(reads stdin when piped; prefer a read-only "
+                           "fine-grained PAT). RS stores no PAT — gitea keeps it "
+                           "in its own per-repo mirror config; to change it "
+                           "later, remove the repo and re-add it.")
+    dvra.set_defaults(func=cmd_dev_repo_add)
+    dvrr = dvr_sub.add_parser("remove", help="delete mirror + fork + agent user + token")
+    dvrr.add_argument("repo")
+    dvrr.set_defaults(func=cmd_dev_repo_remove)
+    dvrl = dvr_sub.add_parser("list", help="list dev repos")
+    dvrl.set_defaults(func=cmd_dev_repo_list)
+    dvrf = dvr_sub.add_parser(
+        "fetch",
+        help="show/hide a repo on the webui's rs-fetch lists — the CLI twin of "
+             "the Services page's Repos tab. Display only: a hidden repo is "
+             "still fetchable by name")
+    dvrf.add_argument("repo")
+    dvrf.add_argument("state", choices=["on", "off"],
+                      help="on = shown on the rs-fetch lists (the default for "
+                           "every repo); off = hidden")
+    dvrf.set_defaults(func=cmd_dev_repo_fetch)
+    dvi = dv_sub.add_parser(
+        "image", help="a repo's built image on the local shelf, waiting to be "
+                      "published")
+    dvi_sub = dvi.add_subparsers(dest="image_action", required=True)
+    dvis = dvi_sub.add_parser("show", help="show the repo's built image")
+    dvis.add_argument("repo")
+    dvis.set_defaults(func=cmd_dev_image_show)
+    dvib = dvi_sub.add_parser(
+        "build", help="build the repo's image from what GitHub has now; it "
+                      "replaces the repo's previous built image",
+        description="Build the repo's image from what GitHub has now; it "
+                    "replaces the repo's previous built image. The build sees "
+                    "the commit's files as an archive of the repository: "
+                    "submodule contents, Git LFS objects and paths marked "
+                    "export-ignore are not in it.")
+    dvib.add_argument("repo")
+    dvib.add_argument("--ref", default="",
+                      help="branch or tag to build (default: the default branch)")
+    dvib.add_argument("--dockerfile", default="",
+                      help="the Dockerfile's path in the repository (default: "
+                           "the path used last time, else Dockerfile)")
+    dvib.set_defaults(func=cmd_dev_image_build)
+    dvid = dvi_sub.add_parser("discard", help="remove the repo's built image")
+    dvid.add_argument("repo")
+    dvid.set_defaults(func=cmd_dev_image_discard)
+    dvrv = dv_sub.add_parser("reviews",
+                             help="list every recorded review verdict, newest "
+                                  "first (the ledger; no gitea needed)")
+    dvrv.set_defaults(func=cmd_dev_reviews)
+    dva = dv_sub.add_parser("attach",
+                            help="attach a dev repo to a project (agent fork "
+                                 "wiring; fetch access is universal already)")
+    dva.add_argument("project")
+    dva.add_argument("--repo", required=True, help="dev repo NAME the project works")
+    dva.set_defaults(func=cmd_dev_attach)
+    dvd = dv_sub.add_parser("detach", help="disconnect a project from rs-gitea")
+    dvd.add_argument("project")
+    dvd.add_argument("--repo", default=None,
+                     help="detach only this repo's entry (default: all of the project)")
+    dvd.set_defaults(func=cmd_dev_detach)
+    dvs = dv_sub.add_parser("sync", help="trigger a mirror sync from GitHub")
+    dvs.add_argument("repo")
+    dvs.set_defaults(func=cmd_dev_sync)
+    dvfk = dv_sub.add_parser(
+        "fork",
+        help="consumer-fork controls (per-consumer forks)")
+    dvfk_sub = dvfk.add_subparsers(dest="fork_cmd", required=True)
+    dvfkl = dvfk_sub.add_parser(
+        "list", help="list each repo's consumer forks + the active marker")
+    dvfkl.set_defaults(func=cmd_dev_fork_list)
+    dvfka = dvfk_sub.add_parser(
+        "set-active",
+        help="set a repo's GLOBAL active fork (steers PR reads, rs-fetch and "
+             "reviews) — the CLI twin of the Services page's dropdown")
+    dvfka.add_argument("repo")
+    dvfka.add_argument("user", help="a live consumer fork's gitea username")
+    dvfka.set_defaults(func=cmd_dev_fork_set_active)
+    dvfkp = dvfk_sub.add_parser(
+        "purge",
+        help="delete a RETIRED agent identity (its gitea user + every fork it "
+             "owns) to free its name — the CLI twin of the Services page's "
+             "retired-identity control, and the only way to reach one that no "
+             "longer has a fork")
+    dvfkp.add_argument("user", help="a retired consumer's gitea username "
+                                    "(agent-<project>[.<box>])")
+    dvfkp.set_defaults(func=cmd_dev_fork_purge)
+    dvge = dv_sub.add_parser(
+        "gitea-enable",
+        help="enable the shared Gitea backend (create if absent, else resume) — "
+             "the CLI twin of the webui Services → Gitea Enable button")
+    dvge.set_defaults(func=cmd_dev_gitea_enable)
+    dvgu = dv_sub.add_parser(
+        "gitea-upgrade",
+        help="upgrade the shared Gitea to the release this software ships, "
+             "keeping the old one until it is discarded — the CLI twin of the "
+             "webui Services → Gitea Upgrade button")
+    dvgu.set_defaults(func=cmd_dev_gitea_upgrade)
+    dvgd = dv_sub.add_parser(
+        "gitea-discard-previous",
+        help="delete the Gitea release kept after an upgrade (its container, "
+             "data and pre-upgrade backup)")
+    dvgd.add_argument("--yes", action="store_true", help="do not ask first")
+    dvgd.set_defaults(func=cmd_dev_gitea_discard_previous)
+    dvgk = dv_sub.add_parser(
+        "gitea-remove-keys",
+        help="remove the keys left of a Gitea whose container and data are gone, "
+             "so that a new one can be enabled")
+    dvgk.add_argument("--yes", action="store_true", help="do not ask first")
+    dvgk.set_defaults(func=cmd_dev_gitea_remove_keys)
+    dvgr = dv_sub.add_parser(
+        "gitea-rollback",
+        help="go back from an upgrade to the Gitea release kept beside it, "
+             "deleting everything written since — the CLI twin of the webui "
+             "Services → Gitea Go back button")
+    dvgr.add_argument("--yes", action="store_true", help="do not ask first")
+    dvgr.set_defaults(func=cmd_dev_gitea_rollback)
+    dvrv = dv_sub.add_parser(
+        "review",
+        help="review a PR or a single commit in the ephemeral sandboxed "
+             "reviewer, which the runner runs (advisory; verdict -> "
+             "host ledger + the Services page)")
+    dvrv.add_argument("repo", help="dev repo NAME (reviews its ACTIVE consumer fork)")
+    dvrv.add_argument("--pr", type=int, help="PR number to review")
+    dvrv.add_argument("--commit",
+                      help="full commit sha to review (exactly one of "
+                           "--pr/--commit)")
+    dvrv.set_defaults(func=cmd_dev_review)
+
+    ag = sub.add_parser("agent",
+                        help="host-cached agent dists (claude, …) deployed into "
+                             "boxes at boot via cp, not baked")
+    ag_sub = ag.add_subparsers(dest="subcommand", required=True)
+    agp = ag_sub.add_parser("pull",
+                            help="build + cache the versions.env-pinned agent dist")
+    agp.add_argument("--agent", default=rscore.DEFAULT_AGENT, choices=list(rscore.KNOWN_AGENTS))
+    agp.set_defaults(func=cmd_agent_pull)
+    ags = ag_sub.add_parser("show", help="list cached agent dists + versions")
+    ags.set_defaults(func=cmd_agent_show)
+    agr = ag_sub.add_parser("refresh",
+                            help="check upstream; offer to bump the pin + re-pull")
+    agr.add_argument("--agent", default=rscore.DEFAULT_AGENT, choices=list(rscore.KNOWN_AGENTS))
+    agr.add_argument("--yes", action="store_true", help="skip the confirm prompt")
+    agr.set_defaults(func=cmd_agent_refresh)
+
+    ed = sub.add_parser("editor",
+                        help="host-cached code-server (the Editor tab) deployed "
+                             "into interactive containers at boot via cp, not baked")
+    ed_sub = ed.add_subparsers(dest="subcommand", required=True)
+    edp = ed_sub.add_parser("pull",
+                            help="build + cache the versions.env-pinned editor dist")
+    edp.set_defaults(func=cmd_editor_pull)
+    eds = ed_sub.add_parser("show", help="show the cached editor dist + versions")
+    eds.set_defaults(func=cmd_editor_show)
+    edr = ed_sub.add_parser("refresh",
+                            help="check upstream; offer to bump the pin + re-pull")
+    edr.add_argument("--yes", action="store_true", help="skip the confirm prompt")
+    edr.set_defaults(func=cmd_editor_refresh)
+
+    rd = sub.add_parser("reader",
+                        help="host-cached mobile artifact reader (the Reader tab) — "
+                             "nbconvert + markdown + duckdb dist put into "
+                             "reader-enabled project containers, not baked")
+    rd_sub = rd.add_subparsers(dest="subcommand", required=True)
+    rdp = rd_sub.add_parser("pull",
+                            help="build + cache the versions.env-pinned reader dist")
+    rdp.set_defaults(func=cmd_reader_pull)
+    rds = rd_sub.add_parser("show", help="show the cached reader dist + versions")
+    rds.set_defaults(func=cmd_reader_show)
+    rdr = rd_sub.add_parser("refresh",
+                            help="check upstream nbconvert; offer to bump the pin + re-pull")
+    rdr.add_argument("--yes", action="store_true", help="skip the confirm prompt")
+    rdr.set_defaults(func=cmd_reader_refresh)
+
+    nd = sub.add_parser("node",
+                        help="host-cached node runtime SEED for node-based workflows "
+                             "— cp'd into a box once, then detached (no refresh lane)")
+    nd_sub = nd.add_subparsers(dest="subcommand", required=True)
+    ndp = nd_sub.add_parser("pull",
+                            help="fetch + cache the versions.env-pinned node seed")
+    ndp.set_defaults(func=cmd_node_pull)
+    nds = nd_sub.add_parser("show", help="show the cached node seed + version")
+    nds.set_defaults(func=cmd_node_show)
+
+    ap = sub.add_parser(
+        "app",
+        help="versions of the apps RS's own project and box types install "
+             "(OpenKnowledge); projects and boxes follow at the project's Update")
+    ap_sub = ap.add_subparsers(dest="subcommand", required=True)
+    app_names = [s["name"] for s in rscore.APP_PINS.values()]
+    apc = ap_sub.add_parser("check", help="npm's latest release beside the version in effect")
+    apc.add_argument("app", choices=app_names)
+    apc.set_defaults(func=cmd_app_check)
+    app_ = ap_sub.add_parser("pull",
+                             help="download the app at the version in effect into RS's "
+                                  "cache folder")
+    app_.add_argument("app", choices=app_names)
+    app_.set_defaults(func=cmd_app_pull)
+    apr = ap_sub.add_parser("refresh",
+                            help="move the app's version to npm's latest (never down), "
+                                 "in versions.local.env")
+    apr.add_argument("app", choices=app_names)
+    apr.set_defaults(func=cmd_app_refresh)
+
+    st = sub.add_parser(
+        "settings",
+        help="show or change host settings (the webui's Host → "
+             "Defaults)")
+    st.set_defaults(func=cmd_settings)
+    st_sub = st.add_subparsers(dest="settings_action")
+    stp = st_sub.add_parser(
+        "pids-limit",
+        help="the task limit (threads + processes) of every project container; "
+             f"default {rscore.PROJECT_PIDS_LIMIT_DEFAULT}. Each project picks "
+             "a change up at its next start")
+    stp.add_argument("value", metavar="N|default",
+                     help=f"a whole number from 1 to {rscore.PROJECT_PIDS_LIMIT_MAX}, "
+                          "or 'default'")
+    stp.set_defaults(func=cmd_settings)
+    sta = st_sub.add_parser(
+        "release-min-age",
+        help="the hold on new releases: while set, Refresh moves the downloads it "
+             "manages only to releases published at least N days ago, and the pi, "
+             "OpenKnowledge and reader downloads take only dependencies that old; "
+             "off by default")
+    sta.add_argument("value", metavar="DAYS|default",
+                     help=f"a whole number of days from 1 to {rscore.RELEASE_MIN_AGE_DAYS_MAX}, "
+                          "or 'default' (off)")
+    sta.set_defaults(func=cmd_settings)
+    sad = st_sub.add_parser(
+        "allowlist",
+        help="the Allowlist: the hosts every project whose egress is the allowlist "
+             "reaches; a change reaches every such project at once")
+    sad.add_argument("lines", nargs="+", metavar="HOST|default",
+                     help="exact host names, *.domain entries or host:port entries "
+                          "(pinned: that port at the addresses the host resolves to "
+                          "on this machine, for traffic with no host name such as "
+                          "SSH; weaker, anything at those addresses); the list "
+                          "replaces the saved one, or 'default' (back to the "
+                          "default values: the agents' hosts, GitHub and the common "
+                          "package sources)")
+    sad.set_defaults(func=cmd_settings)
+
+    sty = sub.add_parser(
+        "style",
+        help="your own writing styles, beside RS's (the webui's Host → Writing styles); "
+             "a change reaches each project and box at its next start")
+    sty_sub = sty.add_subparsers(dest="style_action", required=True)
+    sty_sub.add_parser("list", help="list every writing style, RS's and yours"
+                       ).set_defaults(func=cmd_style_list)
+    sts = sty_sub.add_parser("set", help="add one of your own writing styles, or replace it")
+    sts.add_argument("name", help="lowercase words joined by single hyphens")
+    sts.add_argument("--description", required=True,
+                     help="one line saying what the style does")
+    sts.add_argument("--file", required=True, metavar="PATH",
+                     help="the file holding the style's text, the agent's instructions "
+                          "(- reads standard input)")
+    sts.set_defaults(func=cmd_style_set)
+    str_ = sty_sub.add_parser("remove", help="remove one of your own writing styles "
+                                             "(refused while a project or box is set to it)")
+    str_.add_argument("name")
+    str_.set_defaults(func=cmd_style_remove)
+
+    ski = sub.add_parser(
+        "skill",
+        help="the skills a project can have switched on: RS's and your own (the "
+             "webui's Host → Skills)")
+    ski_sub = ski.add_subparsers(dest="skill_action", required=True)
+    ski_sub.add_parser("list", help="list the skills, the project types that start with "
+                                    "each and the projects that have it on, then the "
+                                    "skills RS installs by a project's type"
+                       ).set_defaults(func=cmd_skill_list)
+    sks = ski_sub.add_parser("set", help="set which skills a project has on: its whole list")
+    sks.add_argument("project")
+    sks.add_argument("skills", nargs="*", metavar="ID", help="no id switches every skill off")
+    sks.set_defaults(func=cmd_skill_set)
+    skd = ski_sub.add_parser("default", help="set the project types whose new projects start "
+                                             "with a skill on, in place of RS's defaults")
+    skd.add_argument("name")
+    skd.add_argument("types", nargs="*", metavar="TYPE",
+                     help="project types (`workflow list`); no type: off in every new project")
+    skd.set_defaults(func=cmd_skill_default)
+    ska = ski_sub.add_parser("add", help="add one of your own skills, or replace it")
+    ska.add_argument("name", help="lowercase words joined by single hyphens")
+    ska.add_argument("--group", required=True,
+                     help="the group of the collection it is listed in")
+    ska.add_argument("--description", required=True,
+                     help="one line saying what the skill does and when to use it")
+    ska.add_argument("--user-only", action="store_true",
+                     help="only you start the skill, by typing its command; without this "
+                          "the agent may start it by itself too")
+    ska.add_argument("--file", required=True, metavar="PATH",
+                     help="the file holding the instructions, without a front matter "
+                          "(- reads standard input)")
+    ska.set_defaults(func=cmd_skill_add)
+    skr = ski_sub.add_parser("remove", help="remove one of your own skills (refused while a "
+                                            "project has it on)")
+    skr.add_argument("name")
+    skr.set_defaults(func=cmd_skill_remove)
+
+    wu = sub.add_parser("webui", help="manage the optional browser UI container")
+    wu_sub = wu.add_subparsers(dest="webui_action", required=True)
+
+    wus = wu_sub.add_parser("start",
+                            help="start the webui (builds image if missing)")
+    wus.add_argument("--rebuild", action="store_true",
+                     help="rebuild the webui image first "
+                          "(use after editing webui/server.py, app.js, etc.)")
+    wus.set_defaults(func=cmd_webui)
+
+    wup = wu_sub.add_parser("stop", help="remove the webui container, until RS next starts")
+    wup.set_defaults(func=cmd_webui)
+
+    wut = wu_sub.add_parser("status", help="show webui status")
+    wut.set_defaults(func=cmd_webui)
+
+    wui = wu_sub.add_parser(
+        "import",
+        help="print the base64 import string the SPA's add-project form auto-fills from",
+    )
+    wui.add_argument("project", nargs="?",
+                     help="project name; omit to list every project that has SSH info")
+    wui.set_defaults(func=cmd_webui)
+
+    wct = wu_sub.add_parser(
+        "cert-tailscale",
+        help="replace the self-signed cert with a Tailscale-issued "
+             "Let's Encrypt cert (fixes browser ServiceWorker / webview)",
+        description="Auto-detects the host's tailnet FQDN, runs "
+                    "`tailscale cert <fqdn>`, stages the resulting "
+                    "cert+key into the rs-webui-tls volume, and recreates "
+                    "the webui container so the new cert takes effect. "
+                    "Requires HTTPS enabled in your tailnet's admin UI "
+                    "(login.tailscale.com/admin/dns) and either sudo or "
+                    "`sudo tailscale up --operator=$USER` set once.",
+    )
+    wct.set_defaults(func=cmd_webui)
+
+    return p
+
+
+def _require_locations() -> None:
+    try:
+        paths.check()
+        places.check()
+    except paths.LocationError as e:
+        die(str(e))
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    # The container's own process goes on with a setting RS refuses: the start it
+    # runs ends with that error, and the record of that start is what tells.
+    if args.func in (cmd_broker_run_container, cmd_broker_start_state):
+        args.func(args)
+        return
+    try:
+        load_config()
+    except rscore.ValidationError as e:
+        # A refused .env value (e.g. a SANDBOX_DNS entry that is not a public
+        # IPv4 address) is one line, before anything is touched, on every verb.
+        die(str(e))
+    # Where RS keeps its files, checked before anything is touched, on every verb;
+    # `start` checks it itself, once it has made a missing .env. The two commands
+    # on the image set use none of those files, so they run without the settings.
+    if args.func not in (cmd_start, cmd_images_list, cmd_images_build):
+        _require_locations()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

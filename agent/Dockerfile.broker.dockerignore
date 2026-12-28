@@ -3,8 +3,6 @@
 *
 !.env.example
 !LICENSE
-!docker-compose.yml
-!research.py
 !rs-images.json
 !versions.env
 !agent

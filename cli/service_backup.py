@@ -30,7 +30,7 @@ never mounted there. A file a browser sent is restored only onto a machine
 whose services hold nothing (restore_uploaded); the host command (restore)
 replaces what is there.
 
-It imports rscore, like the broker and research.py do; rscore imports it only
+It imports rscore, like the broker and main.py do; rscore imports it only
 inside _clear_cut_off_restore, once a restore was cut off.
 Refusals and failures are ValidationError / HarnessError, whose texts can reach
 a browser: no host path, no host command (places' refusals name the operator's
@@ -1772,7 +1772,7 @@ def restore(req: ServiceRestoreRequest, progress=None) -> ServiceRestoreResult:
 
     The whole file is checked and everything that can refuse runs before
     anything changes; then what is here is backed up, then it is replaced."""
-    path = Path(req.path).expanduser().resolve()
+    path = rscore.path_in_rs_folders(req.path)
     if not path.is_file():
         raise ValidationError("there is no backup file of that name")
     if ":" in str(path):

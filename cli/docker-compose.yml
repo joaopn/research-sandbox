@@ -1,6 +1,10 @@
+# The containers RS's control code makes with compose (cli/rscore.py COMPOSE_CMD).
+# LOCKSTEP with its COMPOSE_PROJECT.
+name: rs-fleet
+
 services:
   router:
-    build: ./router
+    build: ../router
     image: rs-router:latest
     container_name: rs-router
     networks:
@@ -31,17 +35,21 @@ services:
     restart: unless-stopped
 
   webui:
-    # Optional browser UI; opt-in via `research webui start` (which does
-    # `docker compose --profile webui up -d webui`). Lives on rs-sandbox
+    # The browser UI, brought up by `research start` and `research webui start`
+    # (`docker compose --profile webui up -d webui`). Lives on rs-sandbox
     # and is `docker network connect`'d to every rs-net-<project> by
     # `wire_webui_to_projects()` so it can SSH to each project's container by
     # container DNS without going through the host's published port.
     profiles: ["webui"]
-    build: ./webui
+    build: ../webui
     image: rs-webui:latest
     container_name: rs-webui
+    # Which image this container was made from, so a rebuild that changed
+    # nothing is told from one that did (rscore.webui_entry_changed).
+    labels:
+      research.webui.image: "${WEBUI_IMAGE_CONTENT:-}"
     # Run as the operator's uid (set by every research path that brings the
-    # webui up — `webui start` and the in-place recreate) so the webui can
+    # webui up) so the webui can
     # connect to the broker's 0600 socket and pass its SO_PEERCRED check — the
     # uid-equality contract, value-agnostic (defaults to the baked 1000).
     user: "${WEBUI_UID:-1000}:${WEBUI_GID:-1000}"
@@ -130,8 +138,7 @@ services:
   research-viewer:
     # The lab type's Research page, served apart from the projects for every
     # lab project: only the page's files, no record, no mount. Brought up by
-    # every path that brings the webui up (`research webui start`, the
-    # in-place recreate, `research start`), its image built by the image
+    # every path that brings the webui up, its image built by the image
     # fleet (`_build_images`, from agent/Dockerfile.research-viewer), never
     # by compose. Reached only by the webui, on a network the two share and
     # nothing else joins; NOT on rs-sandbox (it has no login of its own).
@@ -148,6 +155,7 @@ services:
 
 volumes:
   rs-router-rules:
+    name: rs-router-rules
   # Pin the literal volume name (no compose project-name prefix), so
   # `research webui cert-tailscale` and similar host-side helpers that
   # write into this volume by name agree with what rs-webui actually

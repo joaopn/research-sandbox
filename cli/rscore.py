@@ -2,7 +2,7 @@
 
 Stdlib-only. One implementation of the lifecycle verbs (create / destroy /
 start / stop / update / list / status), shared by every front-end so they can
-never drift apart. Today the only front-end is the terminal CLI (research.py);
+never drift apart. Today the only front-end is the terminal CLI (main.py);
 a browser-driven one will call the same verbs later.
 
 The shape each verb follows:
@@ -18,7 +18,7 @@ The shape each verb follows:
 Dependency direction is one-way: callers import rscore; rscore imports nothing
 of theirs. The lifecycle substrate (Config + constants + the docker/network
 helpers below the verbs) lives in this module so the verbs are self-contained;
-research.py imports it all back via `from rscore import *` so its non-lifecycle
+main.py imports it all back via `from rscore import *` so its non-lifecycle
 cmd_* keep resolving the same helpers.
 
 Two failure channels, deliberately distinct:
@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
 # rscore lives in cli/; make sibling helper modules importable even when
-# imported directly (e.g. by the broker), not only via research.py.
+# imported directly (e.g. by the broker), not only via main.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import box_catalog  # noqa: E402  (box-preset catalog; staged into the project's container)
 import image_set  # noqa: E402  (the images RS builds, from rs-images.json; stdlib only)
@@ -4672,7 +4672,7 @@ def webui_passthrough_port_range() -> tuple[int, int]:
     Raises ValidationError on a malformed range — this is reached from
     PortAddRequest.from_kwargs (pre-flight channel), so the text is
     browser-verbatim and names the KEYS and bounds only, never a file or a
-    remedy (the webui-CLI-mention rule). research.py's webui-start caller maps
+    remedy (the webui-CLI-mention rule). main.py's webui-start caller maps
     it to die() and appends the .env remedy there (CLI-only surface).
     """
     raw_lo = read_env_value("WEBUI_PASSTHROUGH_PORT_LO")
@@ -4703,7 +4703,7 @@ def webui_origin_port_range() -> tuple[int, int]:
     """Resolve WEBUI_ORIGIN_PORT_LO/HI from .env (the same read_env_value
     pattern as WEBUI_BIND/WEBUI_PORT — the refusal's remedy is 'edit .env', so
     the read path must honor it). Raises ValidationError on a malformed range,
-    for a caller that must carry on (the resume in `research start`)."""
+    for a caller that must carry on (warn_unusable_webui_settings)."""
     try:
         lo = int(read_env_value("WEBUI_ORIGIN_PORT_LO")
                  or WEBUI_ORIGIN_PORT_LO_DEFAULT)
@@ -4927,6 +4927,17 @@ def resolve_data_mount_paths(folders: Sequence[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
+def path_in_rs_folders(named: str) -> Path:
+    """The path an operator named, resolved. RS's code runs in a container that
+    has only RS's folders of the machine, so any other path is refused."""
+    path = Path(named).expanduser().resolve()
+    if not any(path.is_relative_to(folder().resolve()) for folder in
+               (paths.data_root, paths.cache_root, paths.datasets_root)):
+        raise ValidationError(f"{named} is outside RS's folders. Put it in "
+                              f"{paths.data_root()} and try again.")
+    return path
+
+
 def _prepare_mounts(folders: Sequence[str]) -> tuple[dict[str, Path], list[str]]:
     """Turn the requested host folders into (basename → host source, docker -v
     args), each landing read-only at /workspace/mnt/<basename>/, creating a
@@ -4946,7 +4957,7 @@ def _prepare_mounts(folders: Sequence[str]) -> tuple[dict[str, Path], list[str]]
         raw = raw.strip()
         if not raw:
             continue
-        p = Path(raw).expanduser().resolve()
+        p = path_in_rs_folders(raw)
         # A path inside RS's datasets folder (the browser's) is named relative to
         # it, so no host path reaches the browser through these texts.
         try:
@@ -8610,8 +8621,8 @@ def update(req: UpdateRequest, cfg: "Config" | None = None,
 
 
 # ===========================================================================
-# Relocated substrate — moved verbatim out of research.py. These lifecycle
-# helpers + Config + constants back the verbs above; research.py imports them
+# Relocated substrate — moved verbatim out of main.py. These lifecycle
+# helpers + Config + constants back the verbs above; main.py imports them
 # back via `from rscore import *`.
 # ===========================================================================
 
@@ -8736,6 +8747,8 @@ WEBUI_CONTAINER = "rs-webui"
 WEBUI_LISTEN_LABEL = "research.webui.listen"
 WEBUI_LISTEN_LABEL_VALUE = "subnet"
 ROUTER_CONTAINER = "rs-router"
+# The container this code runs in, and the one that holds RS's control.
+BROKER_CONTAINER = "rs-broker"
 ROUTER_NETWORK = "rs-sandbox"
 # Local extension-image registry (STAGE_FEATURE_STAGING C1). The in-container
 # listen port is FIXED at 5000 — it is baked into the inner daemon's
@@ -9552,39 +9565,35 @@ def read_env_value(key: str) -> str:
     return ""
 
 
-def update_env_key(key: str, value: str) -> None:
-    """Set or append KEY=VALUE in .env. Every active `KEY=` line is rewritten
-    (an active line below a commented template line used to survive, so a
-    healed WEBUI_BIND=0.0.0.0 stayed in the file — B162); with none, a
-    commented `# KEY=` line is replaced in place, so .env stays diffable
-    across edits; with neither, the line is appended."""
-    env_file = SCRIPT_DIR / ".env"
-    if not env_file.exists():
-        env_file.write_text(f"{key}={value}\n")
-        return
-    lines = env_file.read_text().splitlines()
-    def _key_of(text: str) -> str | None:
-        return text.partition("=")[0].strip() if "=" in text else None
-    # Matched the way read_env_value reads them (`KEY = v` included), so the
-    # line that is read is always the line that is rewritten.
-    active = [i for i, line in enumerate(lines)
-              if not line.strip().startswith("#") and _key_of(line.strip()) == key]
-    commented = [i for i, line in enumerate(lines)
-                 if line.strip().startswith("#")
-                 and _key_of(line.strip().lstrip("#").strip()) == key]
-    for i in active or commented[:1]:
-        lines[i] = f"{key}={value}"
-    if not active and not commented:
-        lines.append(f"{key}={value}")
-    env_file.write_text("\n".join(lines) + "\n")
+# The compose file of the router, the webui and the Research viewer, and its
+# project name (LOCKSTEP with the file's `name:`; passed too, because a
+# COMPOSE_PROJECT_NAME in the environment would win over the file's).
+COMPOSE_FILE = SCRIPT_DIR / "cli" / "docker-compose.yml"
+COMPOSE_PROJECT = "rs-fleet"
+COMPOSE_CMD = ["docker", "compose", "-p", COMPOSE_PROJECT, "-f", str(COMPOSE_FILE)]
 
 
 def docker_compose(*compose_args: str, env: "dict[str, str] | None" = None) -> None:
-    run_check([
-        "docker", "compose",
-        "-f", str(SCRIPT_DIR / "docker-compose.yml"),
-        *compose_args,
-    ], env=env)
+    run_check([*COMPOSE_CMD, *compose_args], env=env)
+
+
+def check_compose_projects() -> None:
+    """Refuse a start whose compose calls would meet containers of another
+    project under RS's names, or would take RS's own stack for part of theirs."""
+    def project(container: str) -> "str | None":
+        r = run(["docker", "container", "inspect", container, "-f",
+                 '{{index .Config.Labels "com.docker.compose.project"}}'],
+                capture_output=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+
+    if project(BROKER_CONTAINER) == COMPOSE_PROJECT:
+        die(f"RS's stack cannot be named {COMPOSE_PROJECT}: RS uses that name for its "
+            "other containers. Give the stack another name and start it again.")
+    old = [c for c in (ROUTER_CONTAINER, WEBUI_CONTAINER, RESEARCH_VIEWER_CONTAINER)
+           if project(c) not in (None, COMPOSE_PROJECT)]
+    if old:
+        die(f"these containers were made by an older RS: {', '.join(old)}. Remove them "
+            f"(docker rm -f {' '.join(old)}), then start RS again.")
 
 
 # ---------------------------------------------------------------------------
@@ -9872,24 +9881,10 @@ def _stop_infra_container(name: str) -> bool:
     return True
 
 
-def _start_infra_container(name: str) -> bool:
-    """Resume one shared-infra container. Already running is a no-op returning
-    True. A failed start WARNS and returns False rather than dying, so one
-    service that cannot come back (a host port claimed while the fleet was
-    down) does not abort `research start` before the services after it."""
-    if container_running(name):
-        return True
-    r = run(["docker", "start", name], capture_output=True)
-    if r.returncode != 0:
-        err = (r.stderr or r.stdout or "").strip()
-        print(f"warning: could not start {name}: {err[-200:]}", file=sys.stderr)
-        return False
-    return True
-
-
 # Every WEBUI_* variable docker-compose.yml interpolates.
 _WEBUI_COMPOSE_KEYS = (
     "WEBUI_BIND", "WEBUI_PORT", "WEBUI_LISTEN_SUBNET", "WEBUI_UID", "WEBUI_GID",
+    "WEBUI_IMAGE_CONTENT",
     "WEBUI_ORIGIN_PORT_LO", "WEBUI_ORIGIN_PORT_HI",
     "WEBUI_PASSTHROUGH_PORT_LO", "WEBUI_PASSTHROUGH_PORT_HI")
 
@@ -9939,6 +9934,14 @@ def warn_unusable_webui_settings() -> None:
               f"that is fixed", file=sys.stderr)
 
 
+def _image_content(ref: str) -> str:
+    """What identifies an image by its layers and configuration; "" when there
+    is no such image."""
+    r = run(["docker", "image", "inspect", "-f", mcp_run.RUNNER_INSPECT_FORMAT,
+             ref], capture_output=True)
+    return mcp_run.runner_identity(r.stdout or "")[1] if r.returncode == 0 else ""
+
+
 # The name that holds the running router's image while a new one is built.
 ROUTER_KEPT_IMAGE = "rs-router-kept"
 
@@ -9959,24 +9962,18 @@ def start_router() -> None:
 
     The running image is held under a name of its own during the build:
     otherwise Docker drops it once its name moves to the new one."""
-    def content(ref: str) -> str:
-        r = run(["docker", "image", "inspect", "-f", mcp_run.RUNNER_INSPECT_FORMAT,
-                 ref], capture_output=True)
-        return mcp_run.runner_identity(r.stdout or "")[1] if r.returncode == 0 else ""
-
-    compose = ["docker", "compose", "-f", str(SCRIPT_DIR / "docker-compose.yml")]
     env = _compose_env_without_webui()
     r = run(["docker", "container", "inspect", ROUTER_CONTAINER,
              "-f", "{{.Image}} {{.Config.Image}}"], capture_output=True)
     image_id, _, name = (r.stdout or "").strip().partition(" ")
     kept = bool(name) and run_quiet(["docker", "tag", image_id, ROUTER_KEPT_IMAGE])
     try:
-        run_check(compose + ["build", "router"], env=env)
+        run_check([*COMPOSE_CMD, "build", "router"], env=env)
         if kept:
-            before = content(ROUTER_KEPT_IMAGE)
-            if before and before == content(name):
+            before = _image_content(ROUTER_KEPT_IMAGE)
+            if before and before == _image_content(name):
                 run_check(["docker", "tag", ROUTER_KEPT_IMAGE, name])
-        run_check(compose + ["up", "-d", "router"], env=env)
+        run_check([*COMPOSE_CMD, "up", "-d", "router"], env=env)
     finally:
         if kept:
             run(["docker", "rmi", ROUTER_KEPT_IMAGE], capture_output=True)
@@ -9988,8 +9985,8 @@ def _stop_router() -> bool:
     abort `research stop` before its tail could name the services that already
     failed, turning "3 survivors" into a bare compose error. An absent router is
     a no-op compose reports as success."""
-    r = run(["docker", "compose", "-f", str(SCRIPT_DIR / "docker-compose.yml"),
-             "stop", "router"], capture_output=True, env=_compose_env_without_webui())
+    r = run([*COMPOSE_CMD, "stop", "router"], capture_output=True,
+            env=_compose_env_without_webui())
     if r.returncode != 0:
         err = (r.stderr or r.stdout or "").strip()
         print(f"warning: could not stop {ROUTER_CONTAINER}: {err[-200:]}",
@@ -10009,201 +10006,6 @@ def _container_present(name: str) -> bool:
     goes through this predicate; `container_exists` stays for names that can
     never equal an image name."""
     return run_quiet(["docker", "container", "inspect", name])
-
-
-def _resume_webui() -> bool:
-    """Bring the browser UI back if `research stop` took it down. EXISTENCE is
-    the operator's signal: `research webui stop` REMOVES the container, so "I do
-    not want the UI" survives a start while "I stopped the whole system" does
-    not lose it. Absent -> no-op (never creates; that is `research webui start`,
-    which also pre-probes the published ports). A plain `docker start` reuses
-    the container's own ports/env/uid, so none of the compose-time setup needs
-    re-running — but it does NOT re-probe, so a port taken while the fleet was
-    down surfaces as docker's raw bind error; the warning names the verb that
-    rebinds readably.
-
-    A webui created from an image that predates the narrowed listen address
-    (B156) is never brought back: stopped, it stays down; still running, it is
-    stopped — both with a warning naming `research webui start`, which says so
-    when the stop itself failed (`research start` then exits non-zero). The
-    same holds for a webui whose container publishes on every address, or
-    whose published address cannot be read (B162; fail closed). A stopped
-    webui created with another address, port, origin or pass-through range or
-    other host folders than the settings (.env, or the environment) say now is
-    not resumed either, with a warning naming what differs; nor is one when a
-    setting holds a value `research webui start` would refuse (warned, never a
-    die: `research start` carries on).
-    A webui that passed those checks but forwards packets (created before
-    forwarding was turned off in it, B142) is re-created through the in-place
-    path instead of resumed, running or stopped.
-    Returns False in those cases and when a start failed, True otherwise."""
-    # Container-scoped: bare `docker inspect` would match the rs-webui IMAGE and
-    # turn a deliberate `research webui stop` into a "could not start" warning on
-    # every `research start`.
-    if not _container_present(WEBUI_CONTAINER):
-        return True
-    # A webui created from an image that predates the narrowed listen address
-    # binds every address (B156). Judged from the CONTAINER's own copy of the
-    # image label — the container runs the image it was created from, whatever
-    # the rs-webui:latest tag points at now.
-    current = webui_container_has_listen_contract()
-    if container_running(WEBUI_CONTAINER):
-        if current:
-            # The container's own published address, not .env's: it is what
-            # the running container listens on (B162).
-            state = webui_bind_state()
-            if state == "ok":
-                if _forwards_packets(WEBUI_CONTAINER):
-                    return _recreate_webui_without_forwarding(running=True)
-                return True
-            # "absent" right after the container was seen is a failed read:
-            # fail closed, like an unreadable bind
-            state = "wildcard" if state == "wildcard" else "unreadable"
-            stopped = _stop_infra_container(WEBUI_CONTAINER)
-            print(_webui_bind_warning(state, "stopped it" if stopped
-                                      else "COULD NOT stop it"), file=sys.stderr)
-            return False
-        # Still up from before the upgrade, reachable from every project: stop
-        # it (fail closed — the UI is down until it is rebuilt) and say why,
-        # truthfully: the stop helper reports its own failure.
-        stopped = _stop_infra_container(WEBUI_CONTAINER)
-        print(f"warning: {WEBUI_CONTAINER} runs an image built before the webui "
-              f"listened on the router network only, so it is reachable from "
-              f"every project; " + ("stopped it" if stopped else "COULD NOT stop it")
-              + " — run `research webui start`, which rebuilds or recreates it",
-              file=sys.stderr)
-        return False
-    if not current:
-        print(f"warning: {WEBUI_CONTAINER} was built before the webui listened on "
-              f"the router network only; not resuming it — run `research webui "
-              f"start`, which rebuilds or recreates it", file=sys.stderr)
-        return False
-    # Read before the start: a `docker start` re-binds what the container
-    # was created with, whatever .env says now.
-    state = webui_bind_state()
-    if state != "ok":
-        state = "wildcard" if state == "wildcard" else "unreadable"
-        print(_webui_bind_warning(state, "not resuming it"), file=sys.stderr)
-        return False
-    # Nor is one created with other values than the settings say now:
-    # resuming it would keep the old address, ports or folder up.
-    changed, problem = _webui_resume_changes()
-    if problem:
-        print(f"warning: a webui setting in .env (or the environment) cannot "
-              f"be used ({problem}); not resuming {WEBUI_CONTAINER} — fix it, "
-              f"then run `research webui start`", file=sys.stderr)
-        return False
-    if changed:
-        print(f"warning: {WEBUI_CONTAINER} was created with another "
-              f"{' and '.join(changed)} than the settings in .env (or the "
-              f"environment) say now; not resuming it — run `research webui "
-              f"start`, which recreates it", file=sys.stderr)
-        return False
-    if _forwards_packets(WEBUI_CONTAINER):
-        return _recreate_webui_without_forwarding(running=False)
-    if not _start_infra_container(WEBUI_CONTAINER):
-        print(f"warning: run `research webui start` to rebind {WEBUI_CONTAINER}",
-              file=sys.stderr)
-        return False
-    return True
-
-
-def _recreate_webui_without_forwarding(*, running: bool) -> bool:
-    """`_resume_webui`'s arm for a webui that forwards packets: re-created in
-    place on the current settings, so it comes back with forwarding off. A
-    running one is first held to the stopped one's settings check (a running
-    webui is otherwise kept as created), so a changed or unusable setting
-    never takes it down. Never dies: a failed re-create warns."""
-    hole = (f"{WEBUI_CONTAINER} forwards packets, so a project's root can route "
-            f"through it past the router")
-    if running:
-        changed, problem = _webui_resume_changes()
-        if problem or changed:
-            why = (f"a webui setting in .env (or the environment) cannot be used "
-                   f"({problem})" if problem else
-                   f"it was created with another {' and '.join(changed)} than the "
-                   f"settings in .env (or the environment) say now")
-            print(f"warning: {hole}, and {why}; not re-creating it — run "
-                  f"`research webui start`, which recreates it", file=sys.stderr)
-            return False
-    try:
-        _webui_recreate_in_place()
-    except (SystemExit, Exception) as e:
-        if not isinstance(e, SystemExit):
-            print(f"error: {e}", file=sys.stderr)
-        state = ("it still runs" if container_running(WEBUI_CONTAINER)
-                 else "it is not running")
-        print(f"warning: {hole}, and re-creating it without forwarding failed "
-              f"(above); {state} — run `research webui start`", file=sys.stderr)
-        return False
-    print(f"re-created {WEBUI_CONTAINER} with packet forwarding off")
-    return True
-
-
-def _webui_resume_changes() -> "tuple[list[str], str]":
-    """What the existing webui container was created with that the settings
-    (.env, or the environment for the host folders) no longer say: (names of
-    what differs, "") — empty when nothing does — or ([], problem) when a
-    setting holds a value `research webui start` would refuse. Every value is
-    read with the reader and the default that command uses, so an unchanged
-    .env never reads as changed; the address is compared as an
-    address (`localhost` is 127.0.0.1, `[::1]` is ::1). Whether the ports
-    differ is judged from the container's own port bindings; which of them is
-    named from the values compose recorded in its environment, since a port
-    range cannot be told apart from the bindings alone ("published ports"
-    when that environment cannot be read). Never dies: `research start`
-    carries on."""
-    bind = read_env_value("WEBUI_BIND") or "127.0.0.1"
-    port = read_env_value("WEBUI_PORT") or "7777"
-    try:
-        bind_addr = webui_bind_address(bind)
-        origin = webui_origin_port_range()
-        passthrough = webui_passthrough_port_range()
-        port_n = int(port)
-    except ValidationError as e:
-        return [], str(e)
-    except ValueError:
-        return [], f"WEBUI_PORT must be a port number (got {port!r})"
-    changed: list[str] = []
-    if webui_published_address(webui_container_bind()) != bind_addr:
-        changed.append("address (WEBUI_BIND)")
-    if webui_ports_changed(port, origin, passthrough):
-        r = run(["docker", "container", "inspect", WEBUI_CONTAINER,
-                 "-f", "{{json .Config.Env}}"], capture_output=True)
-        keys = ("WEBUI_PORT", "WEBUI_ORIGIN_PORT_LO", "WEBUI_ORIGIN_PORT_HI",
-                "WEBUI_PASSTHROUGH_PORT_LO", "WEBUI_PASSTHROUGH_PORT_HI")
-        try:
-            env = dict(v.split("=", 1) for v in json.loads(r.stdout or "null"))
-            had = {k: int(env[k]) for k in keys}
-        except (json.JSONDecodeError, TypeError, ValueError, KeyError):
-            had = None
-        ports = []
-        if had is not None:
-            if had["WEBUI_PORT"] != port_n:
-                ports.append("port (WEBUI_PORT)")
-            if (had["WEBUI_ORIGIN_PORT_LO"], had["WEBUI_ORIGIN_PORT_HI"]) != origin:
-                ports.append("origin port range (WEBUI_ORIGIN_PORT_LO/HI)")
-            if (had["WEBUI_PASSTHROUGH_PORT_LO"],
-                    had["WEBUI_PASSTHROUGH_PORT_HI"]) != passthrough:
-                ports.append("pass-through port range "
-                             "(WEBUI_PASSTHROUGH_PORT_LO/HI)")
-        changed += ports or ["published ports"]
-    if webui_folders_changed():
-        changed.append("projects or broker folder (RS_DATA, RS_CACHE)")
-    return changed, ""
-
-
-def _webui_bind_warning(state: str, outcome: str) -> str:
-    """`research start`'s warning for a webui it will not keep up (B162):
-    `state` is webui_bind_state()'s "wildcard" or "unreadable", `outcome`
-    what was done about it."""
-    if state == "wildcard":
-        return (f"warning: {WEBUI_CONTAINER} is published on every address; "
-                f"{outcome} — {WEBUI_WILDCARD_REFUSAL}")
-    return (f"warning: could not read the address {WEBUI_CONTAINER} is published "
-            f"on, so RS does not keep it up; {outcome} — run `research webui "
-            f"start` (or `research webui start --bind <address>`), which "
-            f"recreates it on the configured address")
 
 
 def volume_exists(name: str) -> bool:
@@ -11583,7 +11385,7 @@ def _detach_shared_from_project_network(network: str) -> None:
     name and unconditionally ("not attached" is ignored): docker lists only
     RUNNING members, and a stopped container left attached to a removed
     network never starts again."""
-    # Disconnect every container research.py knows might be attached. The webui
+    # Disconnect every container main.py knows might be attached. The webui
     # (if running) was wired in by `wire_webui_to_projects()` and the registry
     # (if the project ever enabled an extension) by
     # `_connect_registry_to_project_network()`; without an explicit disconnect,
@@ -16873,6 +16675,14 @@ def _build_images(force: bool, progress=None) -> None:
         progress.step("build", f"building {tag}")   # tag is a fixed constant, view-log safe
         print(f"building {tag}...")
         run_check(argv)
+
+
+def _build_image(tag: str) -> None:
+    """Build one image of the set."""
+    with _image_set_refusals():
+        argv = image_set.build_argv(image_set.find(tag), load_versions())
+    print(f"building {tag}...", flush=True)
+    run_check(argv)
 
 
 def images_list() -> None:
@@ -27517,10 +27327,7 @@ def research_viewer_up(recreate: bool = False) -> None:
     (cached: seconds). `recreate` re-creates a running one (its image was
     rebuilt). Dies on failure, through docker_compose."""
     if not run_quiet(["docker", "image", "inspect", RESEARCH_VIEWER_IMAGE]):
-        print(f"building {RESEARCH_VIEWER_IMAGE}...")
-        with _image_set_refusals():
-            argv = image_set.build_argv(image_set.find(RESEARCH_VIEWER_IMAGE), load_versions())
-        run_check(argv)
+        _build_image(RESEARCH_VIEWER_IMAGE)
     docker_compose("--profile", "webui", "up", "-d", *(["--force-recreate"] if recreate else []),
                    RESEARCH_VIEWER_SERVICE, env=_compose_env_without_webui())
 
@@ -27570,16 +27377,6 @@ def research_front_connect() -> list[str]:
     except OSError as e:
         problems.append(f"the Research viewer's network could not be checked: {e.strerror}")
     return problems
-
-
-def resume_research_viewer_with_fleet(rebuild: bool = False) -> None:
-    """`research start`'s step: the viewer comes up whenever the web
-    interface is there (existence is the operator's signal, as for the web
-    interface itself), and the web interface joins its network when it is
-    not on it yet; a failure warns and the start carries on."""
-    if not _container_present(WEBUI_CONTAINER):
-        return
-    research_viewer_start(recreate=rebuild)
 
 
 # ---------------------------------------------------------------------------
@@ -38932,7 +38729,7 @@ def dev_board_import(req: "DevBoardImportRequest",
          duration, so the whole dump has to fit.
     """
     progress = progress or _NULL_PROGRESS
-    src = Path(req.path).expanduser()
+    src = path_in_rs_folders(req.path)
     if not src.is_file():
         raise ValidationError(f"no backup file at {src}")
     # ONE budget for the whole verb, spent down across three passes over the
@@ -41132,9 +40929,7 @@ def recreate_forwarding_shared_containers() -> list[str]:
     forwarding was turned off in them (B142), each through its one creator,
     data kept, in the state it was found in; returns the ones re-created. Runs
     at `research start` beside `pin_shared_gateways`. Not the webui: compose
-    gives it the setting whenever it creates it, and an existing one that
-    forwards is re-created by `_resume_webui` later in the same start and by
-    `research webui start`. The MCP gateway always had it."""
+    gives it the setting whenever it creates it. The MCP gateway always had it."""
     out = []
     if _recreate_registry_without_forwarding():
         out.append(REGISTRY_CONTAINER)
@@ -41732,29 +41527,6 @@ def refresh_webui_tailscale_cert() -> bool:
     return True
 
 
-def renew_webui_cert_at_start() -> None:
-    """`research start`'s renewal: nothing when no Tailscale certificate was
-    ever staged (no host record — the default self-signed install, checked
-    first so it makes no docker call), and nothing when the webui container is
-    absent (`research webui stop` removed it — the operator's "no UI" signal).
-    After a renewal, a running webui with the listen contract is restarted onto
-    the new files (a restart re-reads the volume); a stopped one reads them at
-    its next start. Never dies."""
-    if _read_webui_tls_record() is None:
-        return
-    if not _container_present(WEBUI_CONTAINER):
-        return
-    if not refresh_webui_tailscale_cert():
-        return
-    if container_running(WEBUI_CONTAINER) and webui_container_has_listen_contract():
-        r = run(["docker", "restart", WEBUI_CONTAINER], capture_output=True)
-        if r.returncode != 0:
-            err = (r.stderr or r.stdout or "").strip()
-            print(f"warning: could not restart {WEBUI_CONTAINER} onto the renewed "
-                  f"certificate: {err[-200:]}; it serves the new one after its next "
-                  f"restart", file=sys.stderr)
-
-
 def webui_listen_subnet() -> str:
     """The router network's IPv4 subnet, which the webui binds inside (B156).
     Dies with a one-line remedy when the network is absent (the router brings
@@ -41788,33 +41560,6 @@ def webui_image_has_listen_contract() -> bool:
     return r.returncode == 0 and r.stdout.strip() == WEBUI_LISTEN_LABEL_VALUE
 
 
-def webui_container_has_listen_contract() -> bool:
-    """Was the existing webui CONTAINER created from an image with the listen
-    contract? Docker copies image labels onto the container, so this reads the
-    image the container actually runs, not what the tag points at now."""
-    r = run(["docker", "container", "inspect", WEBUI_CONTAINER, "-f",
-             f'{{{{index .Config.Labels "{WEBUI_LISTEN_LABEL}"}}}}'],
-            capture_output=True)
-    return r.returncode == 0 and r.stdout.strip() == WEBUI_LISTEN_LABEL_VALUE
-
-
-def webui_container_subnet() -> str:
-    """The WEBUI_LISTEN_SUBNET the existing webui container was created with
-    ("" when absent or when the container does not exist)."""
-    r = run(["docker", "container", "inspect", WEBUI_CONTAINER,
-             "-f", "{{json .Config.Env}}"], capture_output=True)
-    if r.returncode != 0:
-        return ""
-    try:
-        env = json.loads(r.stdout or "null") or []
-    except json.JSONDecodeError:
-        return ""
-    for kv in env:
-        if isinstance(kv, str) and kv.startswith("WEBUI_LISTEN_SUBNET="):
-            return kv.split("=", 1)[1]
-    return ""
-
-
 def webui_container_user() -> str | None:
     """The `uid:gid` the existing webui container runs as (its Config.User).
 
@@ -41828,24 +41573,6 @@ def webui_container_user() -> str | None:
     if r.returncode != 0:
         return None
     return (r.stdout or "").strip()
-
-
-# A webui published on every host address is reachable from every project at
-# its own bridge gateway (Docker's port forwarding DNATs any local address onto
-# the webui's router-network listener), so no path brings one up (B162). One
-# sentence, shared by `research webui start`'s refusal and `research start`'s
-# warning; the remedy names --bind because a plain `webui start` over a
-# wildcard .env refuses too.
-WEBUI_WILDCARD_REFUSAL = (
-    "the webui must not listen on every address, because every project could "
-    "then reach it at its own bridge gateway; run `research webui start --bind "
-    "<address>` with 127.0.0.1, this host's LAN address or its tailnet address "
-    "(it rewrites WEBUI_BIND in .env)")
-
-# webui_container_bind()'s answer when the container exists but the address it
-# publishes 7777 on cannot be read: distinct from None (no container) and from
-# "" (docker's spelling of every address).
-WEBUI_BIND_UNREADABLE = object()
 
 
 def _parse_webui_address(value: str):
@@ -41881,134 +41608,36 @@ def _is_wildcard_address(addr) -> bool:
 
 
 def webui_bind_address(value: str):
-    """Validate the webui bind in effect (`--bind`, else .env's WEBUI_BIND) and
-    return it as an address. Raises ValidationError when it is not one IP
-    address, or when it is every address (B162) — callers check it before they
-    write .env or remove anything."""
+    """Validate the webui bind and return it as an address. Raises
+    ValidationError when it is not one IP address, or when it is every address:
+    a webui published there is reachable from every project at its own bridge
+    gateway, because Docker's port forwarding DNATs any local address onto the
+    webui's router-network listener (B162). Callers check it before they remove
+    anything."""
     addr = _parse_webui_address(value)
     if addr is None:
         raise ValidationError(
-            f"WEBUI_BIND must be one IP address (got {value!r}); set it in .env, or "
-            f"pass --bind <address>, to 127.0.0.1, this host's LAN address or its "
-            f"tailnet address")
+            f"WEBUI_BIND must be one IP address (got {value!r}). Set it in RS's "
+            f"settings to 127.0.0.1, this host's LAN address or its tailnet address, "
+            f"and start RS again")
     if _is_wildcard_address(addr):
-        raise ValidationError(f"refusing WEBUI_BIND={value}: {WEBUI_WILDCARD_REFUSAL}")
+        raise ValidationError(
+            f"refusing WEBUI_BIND={value}: every project could reach the web UI there. "
+            f"Set it in RS's settings to 127.0.0.1, this host's LAN address or its "
+            f"tailnet address, and start RS again")
     return addr
 
 
-def webui_published_address(host_ip):
-    """A container HostIp (webui_container_bind's string answer) as an address:
-    "" is docker's every-address, so it reads as 0.0.0.0. None for anything that
-    does not parse (and for the unreadable sentinel)."""
-    if not isinstance(host_ip, str):
-        return None
-    if host_ip == "":
-        return ipaddress.ip_address("0.0.0.0")
-    return _parse_webui_address(host_ip)
-
-
-def webui_container_bind():
-    """The host address the existing webui CONTAINER publishes its UI port on,
-    read from the container's own port bindings (they survive a stop, and are
-    what the container will bind again on `docker start` — .env may have
-    changed since). One key suffices: compose publishes the UI port, the origin
-    range and the pass-through block from the one WEBUI_BIND.
-
-    None: no webui container (the container-scoped inspect is itself the
-    presence read). WEBUI_BIND_UNREADABLE: the container exists but carries no
-    readable binding for 7777/tcp. Otherwise the HostIp string, "" meaning
-    every address."""
-    r = run(["docker", "container", "inspect", WEBUI_CONTAINER,
-             "-f", "{{json .HostConfig.PortBindings}}"], capture_output=True)
-    if r.returncode != 0:
-        return None
-    try:
-        bindings = json.loads(r.stdout or "null")
-        host_ip = bindings["7777/tcp"][0]["HostIp"]
-    except (json.JSONDecodeError, TypeError, KeyError, IndexError):
-        return WEBUI_BIND_UNREADABLE
-    return host_ip if isinstance(host_ip, str) else WEBUI_BIND_UNREADABLE
-
-
-def webui_bind_state() -> str:
-    """"absent" (no webui container), "ok" (published on one address),
-    "wildcard" (published on every address, B162) or "unreadable" (the
-    container's binding cannot be read — treated like a wildcard: never
-    resumed, stopped when running)."""
-    host_ip = webui_container_bind()
-    if host_ip is None:
-        return "absent"
-    addr = webui_published_address(host_ip)
-    if addr is None:
-        return "unreadable"
-    return "wildcard" if _is_wildcard_address(addr) else "ok"
-
-
-def webui_published_ports(port: str, origin: tuple[int, int],
-                          passthrough: tuple[int, int]) -> frozenset:
-    """The (container port key, host port) pairs compose publishes for the
-    webui with these values — docker-compose.yml's webui `ports:` (a lockstep,
-    pinned by a test): the UI's 7777/tcp on `port`, and every origin and
-    pass-through port 1:1. The address is not part of it (webui_container_bind
-    compares that)."""
-    pairs = {("7777/tcp", int(port))}
-    for lo, hi in (origin, passthrough):
-        pairs.update((f"{n}/tcp", n) for n in range(lo, hi + 1))
-    return frozenset(pairs)
-
-
-def webui_ports_changed(port: str, origin: tuple[int, int],
-                        passthrough: tuple[int, int]) -> bool:
-    """Does the existing webui CONTAINER publish other ports than compose would
-    publish for these values (a range or WEBUI_PORT changed since it was
-    created)? Read from its own HostConfig.PortBindings, like
-    webui_container_bind. False when there is no webui container (the
-    container-scoped inspect is the presence read); True when the bindings
-    cannot be read — fail closed, as an unreadable bind is."""
-    r = run(["docker", "container", "inspect", WEBUI_CONTAINER,
-             "-f", "{{json .HostConfig.PortBindings}}"], capture_output=True)
-    if r.returncode != 0:
-        return False
-    try:
-        bindings = json.loads(r.stdout or "null")
-        have = frozenset((key, int(b["HostPort"]))
-                         for key, lst in bindings.items() for b in lst)
-    except (json.JSONDecodeError, AttributeError, TypeError, KeyError, ValueError):
-        return True
-    return have != webui_published_ports(port, origin, passthrough)
-
-
-def _clean_abs_path(p: str) -> str:
-    """A path cleaned lexically, as Docker records a bind source: normpath,
-    and a leading `//` (which POSIX normpath keeps) collapsed to `/`. No link
-    is resolved."""
-    p = os.path.normpath(p)
-    return "/" + p.lstrip("/") if p.startswith("//") else p
-
-
-def webui_folders_changed() -> bool:
-    """Does the existing webui CONTAINER bind other host folders than the
-    settings name now (RS_DATA or RS_CACHE changed since it was created)? The
-    container's side is read from its own .Mounts, like webui_ports_changed
-    reads its ports. Docker records a bind source unresolved, with a trailing
-    slash and a leading `//` removed, so both sides are cleaned lexically and no
-    link is resolved.
-
-    False when there is no webui container (the container-scoped inspect is
-    the presence read); True when its mounts cannot be read (fail closed, as
-    webui_ports_changed does)."""
-    r = run(["docker", "container", "inspect", WEBUI_CONTAINER,
-             "-f", "{{json .Mounts}}"], capture_output=True)
-    if r.returncode != 0:
-        return False
-    try:
-        have = {m["Destination"]: m["Source"] for m in json.loads(r.stdout or "null")
-                if m["Destination"] in ("/projects", "/run/rs-broker")}
-        have = {dst: _clean_abs_path(src) for dst, src in have.items()}
-    except (json.JSONDecodeError, AttributeError, TypeError, KeyError):
-        return True
-    return have != {"/projects": _clean_abs_path(str(paths.projects_dir())),
-                    "/run/rs-broker": _clean_abs_path(str(paths.run_dir()))}
+def webui_entry_changed() -> bool:
+    """Would compose make the existing webui container otherwise now? Its own
+    hash of the service's entry, every setting filled in, against the one it
+    left on the container. The image's content is in the entry
+    (WEBUI_IMAGE_CONTENT), so a rebuild of an unchanged tree, which can give the
+    image a new Id, changes nothing. Call with webui_compose_env's variables set."""
+    now = run_check([*COMPOSE_CMD, "--profile", "webui", "config", "--hash", "webui"])
+    made = run_check(["docker", "container", "inspect", WEBUI_CONTAINER, "-f",
+                      '{{index .Config.Labels "com.docker.compose.config-hash"}}'])
+    return now.stdout.split()[-1:] != made.stdout.split()
 
 
 def webui_compose_env(bind: str, port: str, listen_subnet: str) -> dict[str, str]:
@@ -42017,10 +41646,11 @@ def webui_compose_env(bind: str, port: str, listen_subnet: str) -> dict[str, str
     recreate) passes the same set: the listen subnet, bind and port, the
     origin and pass-through port ranges from .env, the operator's uid/gid
     (the webui must run as the operator to reach the broker's 0700 run dir
-    and pass its SO_PEERCRED check; compose would fall back to 1000), and the
-    two host folders it mounts read-only: the projects folder and the broker's
-    run dir, the socket's parent. The compose file has no default for those two,
-    so a path that forgets them fails instead of mounting another folder.
+    and pass its SO_PEERCRED check; compose would fall back to 1000), the
+    content of the image as it is now, and the two host folders it mounts
+    read-only: the projects folder and the broker's run dir, the socket's
+    parent. The compose file has no default for those two, so a path that
+    forgets them fails instead of mounting another folder.
 
     Side effects, after every read has succeeded: the broker run dir and the
     projects folder are created, operator-owned, so both bind-mount sources
@@ -42042,6 +41672,7 @@ def webui_compose_env(bind: str, port: str, listen_subnet: str) -> dict[str, str
         "WEBUI_PASSTHROUGH_PORT_HI": str(pt_hi),
         "WEBUI_UID": str(os.getuid()),
         "WEBUI_GID": str(os.getgid()),
+        "WEBUI_IMAGE_CONTENT": _image_content(WEBUI_IMAGE),
         **_webui_folder_env(),
     }
     paths.run_dir().mkdir(parents=True, exist_ok=True)
@@ -42091,5 +41722,5 @@ def _webui_recreate_in_place() -> None:
 
 
 # Re-export every module-level name (incl. _underscore helpers) so
-# research.py's existing cmd_* call sites resolve via `from rscore import *`.
+# main.py's existing cmd_* call sites resolve via `from rscore import *`.
 __all__ = [_n for _n in list(globals()) if not _n.startswith('__')]

@@ -97,7 +97,7 @@ API_TIMEOUT_S = 15
 # downloads every pull-request reference (measured: 65,352 of them, 1.93 GiB
 # and 56 minutes for a tree of 16 objects). At
 # 60s a medium repo on a slow link false-fails; at 1200s a wedged clone would hold
-# the caller 20 min. This bound applies on the CLI path (research.py calls rscore
+# the caller 20 min. This bound applies on the CLI path (main.py calls rscore
 # directly) and inside the broker's DETACHED dev-box child — the only broker-side
 # repo-add (there is no inline repo-add verb). A future standalone webui repo-add
 # must also run detached, never inline (an inline relay would hold the serial
@@ -629,7 +629,7 @@ def mint_image_reader_token() -> str:
 # The whole pipeline runs INSIDE the gitea container, which must be running for
 # `gitea dump` anyway, using the `gpg` that image already ships. Three reasons it
 # cannot run host-side: rscore is stdlib-only by contract (no cipher in the
-# stdlib), `research.py` must work with any operator python (no `cryptography`),
+# stdlib), `main.py` must work with any operator python (no `cryptography`),
 # and shelling to a host `openssl` adds a dependency RS does not have.
 #
 # The scripts below are MODULE-LEVEL CONSTANTS with nothing interpolated into

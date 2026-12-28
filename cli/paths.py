@@ -370,16 +370,17 @@ def broker_socket_file() -> Path:
     return run_dir() / "broker.sock"
 
 
+def start_state_file() -> Path:
+    """How RS's last start went (broker.start_state)."""
+    return run_dir() / "start-state"
+
+
 def broker_oplogs_dir() -> Path:
     return run_dir() / "oplogs"
 
 
 def aldine_tab_record_file() -> Path:
     return run_dir() / "aldine.json"
-
-
-def broker_pid_file() -> Path:
-    return cache_root() / "broker.pid"
 
 
 def broker_code_file() -> Path:
@@ -406,6 +407,10 @@ def broker_full_oplogs_dir() -> Path:
 
 def locks_dir() -> Path:
     return cache_root() / "locks"
+
+
+def start_lock() -> Path:
+    return locks_dir() / "start.lock"
 
 
 def lifecycle_lock() -> Path:

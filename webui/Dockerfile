@@ -49,10 +49,9 @@ COPY static/icons/rs-512.png static/icons/
 
 # Per-workflow Explain docs (STAGE_WORKFLOW_EXPLAIN): render webui/explain/*.md
 # (+ inline interactive SVG) into static HTML at build. Pure-Python (Python-
-# Markdown) — no node, no Chromium. Pinned as an ARG: the webui image is built via
-# `docker compose build webui` (scoped ./webui context), which does NOT thread
-# versions.env, so this ARG is its named home (the XTERM_VERSION precedent). Runs
-# BEFORE the chown below so /app/static/explain/* is webui-owned.
+# Markdown) — no node, no Chromium. Pinned as an ARG, its named home: versions.env
+# does not hold it (the XTERM_VERSION precedent). Runs BEFORE the chown below so
+# /app/static/explain/* is webui-owned.
 ARG MD_LIB_VERSION=3.7
 RUN pip install --no-cache-dir markdown==${MD_LIB_VERSION}
 COPY explain/ explain/
