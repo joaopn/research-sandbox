@@ -18,7 +18,11 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    # Named, not `ubuntu-latest`: on Ubuntu 24.04 Docker uploads one manifest per
+    # image, the shape this job was tested with. Its first run, on `ubuntu-latest`,
+    # was refused by the registry at the second image; the newest machine's Docker
+    # adds an attestation to every build and uploads another way.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v7
