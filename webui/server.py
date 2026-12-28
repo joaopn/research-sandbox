@@ -196,14 +196,14 @@ PROJECT_SSH: dict[str, dict] = {}
 # (services.session_cookie_name) reaches these ports with no extra handshake —
 # cookies shared, storage isolated.
 #
-# The LO/HI defaults mirror .env.example / docker-compose.yml (a 3-file
-# lockstep); docker publishes exactly this range at container start, so a
-# drifted value here would listen on unpublished ports. 65 ports bounds
+# The LO/HI defaults mirror .env.example / docker-compose.yml / cli/rscore.py
+# (a 4-file lockstep); docker publishes exactly this range at container start,
+# so a drifted value here would listen on unpublished ports. 100 ports bounds
 # concurrent editor origins far above realistic single-operator use; the
 # 101xx block dodges common dev-tool squatters. Exhaustion is loud (the
 # service omits origin_url and logs), never a silent mis-assignment.
 ORIGIN_PORT_LO = int(os.environ.get("WEBUI_ORIGIN_PORT_LO", "10100"))
-ORIGIN_PORT_HI = int(os.environ.get("WEBUI_ORIGIN_PORT_HI", "10164"))
+ORIGIN_PORT_HI = int(os.environ.get("WEBUI_ORIGIN_PORT_HI", "10199"))
 
 # Pass-through block (STAGE_PASSTHROUGH_PORTS): host ports forwarded as RAW TCP
 # (no TLS termination, numbers preserved) into whichever project claimed them —
@@ -440,7 +440,8 @@ def _origin_port_free_one(project: str, service_id: str) -> None:
     on-disk `exported-ports.json`, so the in-webui ORIGIN_PORTS table is ours to
     maintain. Without this, a registered exported port that ever allocated a slot
     (which is now EVERY registered port, since the tab is no longer probe-gated)
-    leaks that slot until the project is destroyed."""
+    leaks that slot until the project is destroyed. A removed box's editor gives
+    its slot back the same way (`_run_op`)."""
     for p, e in list(ORIGIN_PORTS.items()):
         if e["project"] == project and e["service"] == service_id:
             del ORIGIN_PORTS[p]
@@ -449,9 +450,24 @@ def _origin_port_free_one(project: str, service_id: str) -> None:
             return
 
 
+def _box_editor_gone(entry: dict) -> bool:
+    """Whether an origin entry is the editor of a box its project no longer
+    records. False whenever the project's extensions.json could not be read and
+    parsed: that says nothing about its boxes, so their addresses stay."""
+    if not entry["service"].startswith(services.BOX_EDITOR_ID_PREFIX):
+        return False
+    how, raw = _read_project_bounded(
+        [entry["project"], "workspace", ".orchestrator", "extensions.json"],
+        ACTIVITY_ORCH_MAX_BYTES)
+    boxes = _parse_bounded_json(raw) if how == "ok" else None
+    return (isinstance(boxes, dict)
+            and entry["service"][len(services.BOX_EDITOR_ID_PREFIX):] not in boxes)
+
+
 def _origin_table_sweep() -> None:
     """Startup GC: drop entries whose project no longer exists on disk
-    (covers CLI-side destroys while the webui was down). Skipped entirely
+    (covers CLI-side destroys while the webui was down), and the editor
+    entries of boxes a living project no longer has. Skipped entirely
     when PROJECTS_ROOT is missing/unreadable — a misconfigured mount must
     not wipe the table and reshuffle every origin."""
     try:
@@ -461,7 +477,8 @@ def _origin_table_sweep() -> None:
         return
     stale = [p for p, e in ORIGIN_PORTS.items()
              if e["project"] not in SHARED_ORIGIN_KEYS
-             and _project_workspace(e["project"]) is None]
+             and (_project_workspace(e["project"]) is None
+                  or _box_editor_gone(e))]
     for p in stale:
         del ORIGIN_PORTS[p]
         ORIGIN_PORTS_FREED.append(p)
@@ -2589,6 +2606,11 @@ async def _run_op(op_id: str, verb: str, args: dict,
                 BROKER_SESSIONS.pop(cookie, None)
     if verb == "destroy" and reply.get("ok"):
         _project_destroyed_cleanup(str(args.get("name", "")))
+    if verb == "box_remove" and reply.get("ok"):
+        # The box's editor tab is gone with it, so its address is free again.
+        _origin_port_free_one(
+            str(args.get("project", "")),
+            f"{services.BOX_EDITOR_ID_PREFIX}{args.get('name', '')}")
     entry["result"] = reply
     entry["state"] = "ok" if reply.get("ok") else "failed"
 
@@ -5309,8 +5331,8 @@ async def _assemble_services(request: web.Request, project: str,
     for e in registry:
         if e.get("passthrough"):
             # Claims get a pass- LAUNCHER tab below, NEVER a page tab or an
-            # origin slot — a 66-wide span would exhaust the 65-wide origin
-            # pool on its own.
+            # origin slot — a wide span could exhaust the origin pool on its
+            # own.
             continue
         spec = services.exported_port_service(
             int(e["port"]), e["label"], follow_address=e.get("web") is True)

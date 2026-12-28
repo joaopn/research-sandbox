@@ -28861,7 +28861,7 @@ async function openHttpService(project, serviceId, svc, opts) {
     // back origin_url). The session cookie minted above is host-keyed and
     // port-blind, so it reaches the origin port with no extra handshake.
     if (!svc || !svc.origin_url) {
-        status.textContent = "No origin port available for this service.";
+        status.textContent = "No tab address is free. Remove a port or an opened app in a project's Ports section.";
         return;
     }
     // A box's (or a docker project's) own web app answers only at the exact

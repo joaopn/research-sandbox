@@ -51,7 +51,7 @@ The webui is published on one host address and port, by default `127.0.0.1:7777`
 
 All traffic is HTTPS. By default the webui generates a self-signed certificate covering `localhost` and the bind address, and regenerates it when the bind changes. A certificate issued by Tailscale can replace it and is never overwritten.
 
-The webui also publishes two port ranges on the same address. The **origin range** (default 10100–10164) gives each web surface inside a project its own port; the **pass-through range** (default 10200–10299) carries raw TCP. Behind a firewall, both ranges must be open.
+The webui also publishes two port ranges on the same address. The **origin range** (default 10100–10199) gives each web surface inside a project its own port; the **pass-through range** (default 10200–10299) carries raw TCP. Behind a firewall, both ranges must be open.
 
 A change in `.env`, to the address, a port or a folder for example, takes effect at the next `research start`, which re-creates the webui with the new values. When the webui cannot use one of them, everything else starts and the command ends with an error that names it.
 

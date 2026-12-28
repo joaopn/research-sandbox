@@ -4690,13 +4690,13 @@ def webui_passthrough_port_range() -> tuple[int, int]:
 
 
 # Defaults for the per-editor browser-origin port range (see .env.example).
-# 65 ports bounds concurrent editor origins well above a single operator's
+# 100 ports bounds concurrent editor origins well above a single operator's
 # realistic use (projects × boxes + exported apps) while keeping the squat
 # footprint small; the 101xx block dodges the common dev-tool squatters
 # (3000/8xxx dev servers, 9000 minio/portainer, 9090 prometheus). Exhaustion
 # and busy-port conflicts both fail loudly, never silently.
 WEBUI_ORIGIN_PORT_LO_DEFAULT = 10100
-WEBUI_ORIGIN_PORT_HI_DEFAULT = 10164
+WEBUI_ORIGIN_PORT_HI_DEFAULT = 10199
 
 
 def webui_origin_port_range() -> tuple[int, int]:
