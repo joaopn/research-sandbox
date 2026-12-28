@@ -1,0 +1,21 @@
+# Only what RS runs from and builds its images from goes in. Everything else
+# stays out, whatever its name: .git, .env, a data folder inside the checkout.
+*
+!.env.example
+!LICENSE
+!docker-compose.yml
+!research.py
+!rs-images.json
+!versions.env
+!agent
+!boxes
+!cli
+!container
+!models
+!router
+!webui
+!workflows
+
+**/.env
+**/__pycache__
+**/*.pyc

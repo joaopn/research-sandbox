@@ -9536,10 +9536,11 @@ def host_settings_set(req: HostSettingsSetRequest) -> dict:
 
 
 def read_env_value(key: str) -> str:
-    """Read a single key from .env (commented lines ignored)."""
+    """Read a single key from .env (commented lines ignored), or from the
+    environment when there is no .env."""
     env_file = SCRIPT_DIR / ".env"
     if not env_file.exists():
-        return ""
+        return os.environ.get(key, "")
     for line in env_file.read_text().splitlines():
         stripped = line.strip()
         if stripped.startswith("#") or not stripped:
@@ -11783,7 +11784,8 @@ def _preflight() -> None:
         die("docker daemon is not reachable. Start it and try again.")
 
     env_path = SCRIPT_DIR / ".env"
-    if not env_path.exists():
+    # With RS_DATA in the environment the settings come from there: no file to make.
+    if not env_path.exists() and not os.environ.get("RS_DATA"):
         example = SCRIPT_DIR / ".env.example"
         if example.exists():
             env_path.write_text(example.read_text())
@@ -13597,6 +13599,7 @@ def _stage_agent_dist(project_container: str, agents: "Sequence[str]" = (DEFAULT
                             stderr=subprocess.PIPE)
     per_agent: dict[str, set[str]] = {}
     outcome = _stream_agent_dists(proc, agents, per_agent)
+    proc.stdin = None       # closed already; some Python versions' communicate() would flush it
     _, err = proc.communicate()
     detail = (err.decode(errors="replace") if err else "").strip()
     if outcome == "broken":
@@ -16326,6 +16329,7 @@ def _stage_dist_tree(project_container: str, src: Path, mount: str, label: str) 
                 proc.stdin.close()
             except BrokenPipeError:
                 broken = True
+    proc.stdin = None       # closed already; some Python versions' communicate() would flush it
     _, err = proc.communicate()
     detail = (err.decode(errors="replace") if err else "").strip()
     if broken:
@@ -41393,7 +41397,10 @@ def _stage_webui_cert(cert_pem: bytes, key_pem: bytes,
     volume = _webui_tls_volume()
     if not run_quiet(["docker", "volume", "inspect", volume]):
         run_check(["docker", "volume", "create", volume])
-    with tempfile.TemporaryDirectory() as td:
+    # In the cache folder: Docker mounts it by its path on the machine, which a
+    # container running this code has only for RS's own folders.
+    paths.cache_root().mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=paths.cache_root()) as td:
         td_path = Path(td)
         (td_path / "cert.pem").write_bytes(cert_pem)
         (td_path / "key.pem").write_bytes(key_pem)

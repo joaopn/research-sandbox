@@ -13,6 +13,7 @@
     {"name": "rs-mcpgw", "dockerfile": "agent/Dockerfile.mcp-gateway", "context": "."},
     {"name": "rs-mcp-runner", "dockerfile": "agent/Dockerfile.mcp-runner", "context": "."},
     {"name": "rs-webui", "dockerfile": "webui/Dockerfile", "context": "webui"},
+    {"name": "rs-broker", "dockerfile": "agent/Dockerfile.broker", "context": "."},
     {"name": "rs-search", "dockerfile": "container/search/Dockerfile.service", "context": "."},
     {"name": "rs-search-agent", "dockerfile": "container/search/Dockerfile.agent", "context": "."},
     {"name": "rs-search-browser", "dockerfile": "container/search/Dockerfile.browser", "context": "."},

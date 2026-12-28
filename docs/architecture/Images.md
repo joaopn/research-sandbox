@@ -5,7 +5,7 @@ nav_order: 12
 ---
 # Images
 
-Everything RS runs from its own code runs from a container image that RS builds on this machine. There are 17 of them. One file at the root of the repository, `rs-images.json`, lists them in build order, with the Dockerfile and the build folder of each.
+Everything RS runs from its own code runs from a container image that RS builds on this machine. There are 18 of them. One file at the root of the repository, `rs-images.json`, lists them in build order, with the Dockerfile and the build folder of each.
 
 The programs agents work with (Claude Code, pi, the editor, the Reader) are not in the images. RS [downloads them separately](../user-guide/after-updating.md) and gives them to each project. Shared services made by others, such as Gitea and Aldine, run from their makers' images and are not in this list either.
 
@@ -25,6 +25,7 @@ The programs agents work with (Claude Code, pi, the editor, the Reader) are not 
 | `rs-mcpgw` | The [MCP gateway](MCP-servers.md) | Python on Alpine Linux |
 | `rs-mcp-runner` | MCP servers RS runs from an npm or PyPI package | Python on Debian |
 | `rs-webui` | The [web interface](Browser-and-broker.md) | Python on Debian |
+| `rs-broker` | Nothing yet: RS does not start it. It holds RS's control code, the `research` command and the [broker](Browser-and-broker.md), which still run on the machine itself | Python on Debian |
 | `rs-search` | The [runner](Runner.md) | `rs-sandbox-dind` |
 | `rs-search-agent` | The agent of a search or a security review | Python on Debian |
 | `rs-search-browser` | The browser of a [search](Search.md) | Python on Debian |
@@ -43,7 +44,7 @@ Each is tagged `latest`. The versions of the programs inside them come from `ver
 | `research webui start --rebuild` | `rs-webui`. A plain `research webui start` builds it when it is missing |
 | **Turn on**, **Restart** or **Update** under Services → Runner | The five `rs-search` images |
 | Adding, editing or updating an MCP server from a package | `rs-mcp-runner`, when missing |
-| `research images build` | All 17, or the ones named |
+| `research images build` | All 18, or the ones named. The only step that builds `rs-broker` |
 
 `research images build` only builds. It starts and restarts nothing, and it needs no `.env` and no data folder, so it runs on a fresh clone with only Docker and Python. `research images list` prints the set. An image built on another one of the set needs that one on the machine: name both, or build all. After it builds `rs-router`, the next `research start` can make a new router container, which cuts the open connections of running projects once.
 
@@ -51,12 +52,12 @@ It uses the versions the repository ships. A version you changed on this install
 
 ## Publishing the set
 
-Pushing a version tag (a tag starting with `v`) to the RS repository on GitHub makes GitHub build all 17 images and upload them to its container registry. Each is named `ghcr.io/<owner>/<image name>:<tag>`.
+Pushing a version tag (a tag starting with `v`) to the RS repository on GitHub makes GitHub build all 18 images and upload them to its container registry. Each is named `ghcr.io/<owner>/<image name>:<tag>`.
 
 | Tag | Uploads | `latest` |
 |---|---|---|
-| A release, such as `v0.11.0` | All 17 under the tag | Moves to this version |
-| Any other, such as `v0.11.0-rc1` | All 17 under the tag | Stays where it is |
+| A release, such as `v0.11.0` | All 18 under the tag | Moves to this version |
+| Any other, such as `v0.11.0-rc1` | All 18 under the tag | Stays where it is |
 
 A version that is already published is never replaced: the run stops before it builds. A run that was cut off can leave some images uploaded, and running it again is refused too. Push the next tag, or delete those versions in the packages' settings on GitHub and run it again.
 
@@ -68,7 +69,7 @@ GitHub may keep a new package private. Make it public once, by hand, in the pack
 
 **One version for the whole set.** The images are made from one checkout and belong together; RS does not track a version for each. An image built from a checkout carries no version number; a published one has the tag it was built from.
 
-**A checkout always builds its images.** RS never takes a ready-made copy of its own images from the internet, so what runs is what the checkout says, changes you made included. The cost is the first build, which takes about 15 to 20 minutes for all 17.
+**A checkout always builds its images.** RS never takes a ready-made copy of its own images from the internet, so what runs is what the checkout says, changes you made included. The cost is the first build, which takes about 15 to 20 minutes for all 18.
 
 **GitHub builds the published set, at a version tag.** The maintainer builds and uploads nothing from their own machine. RS stores no registry credential: the run signs in with the token GitHub gives it.
 

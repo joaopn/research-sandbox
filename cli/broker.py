@@ -4829,6 +4829,8 @@ def serve() -> None:
         _drop_own_code_stamp()
         raise
     server.code_stamp = stamp
+    # `start` writes it too, but `serve` can also be run directly.
+    paths.broker_pid_file().write_text(str(os.getpid()))
     # In-daemon session-token store: issued on login, never persisted, flushed
     # by construction on restart. The handler reaches it via self.server.tokens.
     server.tokens = broker_auth.TokenStore()
@@ -4846,6 +4848,11 @@ def serve() -> None:
         server.server_close()
         with contextlib.suppress(FileNotFoundError):
             os.unlink(paths.broker_socket_file())
+        # Its own records too: when it is a container's own process, `stop` ends
+        # with the container, before it can remove them.
+        _drop_own_code_stamp()
+        if _read_pid() == os.getpid():
+            paths.broker_pid_file().unlink(missing_ok=True)
         print("broker stopped", flush=True)
 
 
