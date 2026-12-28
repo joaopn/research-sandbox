@@ -7,6 +7,8 @@ nav_order: 4
 
 RS runs in containers. `research.py` starts them; the rest of the work is in the browser.
 
+This page installs RS from a checkout of the repository. The second way is one compose file and RS's published images: [Install without a checkout](install-without-checkout.md).
+
 **Before the first start: where RS keeps its files.** Three settings in `.env` decide it. The first `start` makes `.env` from `.env.example`, which puts everything in `~/.research-sandbox`; to use another disk, copy the file yourself first (`cp .env.example .env`) and edit it.
 
 | Setting | What it names | When it is not set |

@@ -13,6 +13,8 @@ An update to RS's own code (a `git pull`) takes effect in two steps, in this ord
 | What a project gets from RS: its container's image, its instructions, the working-mode and test-policy files, the box tool, the downloads | **Update** the project (⚙ → Project), running or stopped |
 | One download alone, without a rebuild | **Pull** on its row under Host → Software, or a command such as `python research.py agent pull --agent pi`; then **Update** each project that uses it. For an agent, Update in the project's ⚙ → Agents is enough, which deploys it without a new container |
 
+**Installed [without a checkout](install-without-checkout.md)?** The first step is then to change the version in the compose file and deploy it again, which downloads the images of that version. The second is the same. Where a section below says `python research.py start --rebuild`, do that instead.
+
 The cost is the rebuild time and one Update per project, which interrupts the work running in it. During the rebuild the browser UI goes away for a moment, and open terminals and editor tabs are cut; the projects keep running. Searches that run or wait end when the runner changed. While RS works on something, such as a create or a review, the rebuild is refused and names it: run it again afterwards.
 
 **Rebuild all** in the browser (Host → Software) does not bring an update: it builds the images of the version RS already runs.

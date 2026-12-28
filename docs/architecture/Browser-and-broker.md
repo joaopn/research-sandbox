@@ -26,9 +26,9 @@ flowchart TD
 
 The **webui** runs as the container `rs-webui`, connected to every project's network so it can reach each project container by name. It has no Docker socket. It reads the projects folder read-only for status figures, and sees one broker folder holding the broker's socket and the progress logs meant for display.
 
-**RS's own container** is `rs-broker`. It is built from the checkout, with the whole tree in its image, and `compose.yaml` at the root of the repository describes it. It has the machine's Docker socket, the machine's network, the data folder mounted under its own path, and every setting of `.env` as its environment. It starts as root, drops to the operator's user and group ids for good, and only then runs RS's code. It refuses a data folder that belongs to another user.
+**RS's own container** is `rs-broker`. Its image holds the whole tree. It is built from the checkout and described by `compose.yaml` at the root of the repository, or it is a published image in [a compose file of the user's](../user-guide/install-without-checkout.md). It has the machine's Docker socket, the machine's network, the data folder mounted under its own path, and every setting (from `.env`, or from that compose file) as its environment. It starts as root, drops to the operator's user and group ids for good, and only then runs RS's code. It refuses a data folder that belongs to another user.
 
-**`research.py`** on the machine is a small front. It starts and stops `rs-broker`, builds images, and asks Tailscale for a certificate, since these need the machine itself. Every other command it passes on to run in the container.
+**`research.py`** on the machine, in a checkout, is a small front. It starts and stops `rs-broker`, builds images, and asks Tailscale for a certificate, since these need the machine itself. Every other command it passes on to run in the container.
 
 The **broker** runs in `rs-broker` as the operator's user. It listens on a unix socket only that user can open, has no network listener, and accepts connections only from processes of the same user, which is why the webui container runs under the operator's uid. Each request names one verb from a closed list, and every argument is checked before it reaches a Docker command; no verb accepts a raw Docker argument, a host path or an environment variable.
 

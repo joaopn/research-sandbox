@@ -160,7 +160,7 @@ The collective workflow's decisions are proposals until built; they are listed o
 
 - The browser is the main way to operate RS; the command line is the complete fallback.
 - The broker is the only path to the host, over a closed list of checked verbs.
-- RS's control code runs in one container, built from the checkout, which makes every other one; it alone holds the machine's Docker socket.
+- RS's control code runs in one container, built from the checkout or published, which makes every other one; it alone holds the machine's Docker socket.
 - Stopping that container stops the web interface with it; the router and the projects keep running.
 - One master password, never sent: the vault key and the login proof are derived separately.
 - Agent activity is counted inside each container and only read by the webui; alerts are per browser and opt-in.

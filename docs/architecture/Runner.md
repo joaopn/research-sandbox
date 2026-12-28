@@ -36,7 +36,7 @@ flowchart TD
 | `research start` | End if the runner is on another version | Stay connected. It never starts a runner that was not turned on |
 | `research stop` | End | Stay connected; calls fail until the next `research start` |
 
-The first Turn on builds the runner's images and copies them into it, which takes minutes. Restart builds them too, while the old runner still answers, and then brings it back on this installation's version. After an update of RS, `research start --rebuild` brings the runner to it with the rest ([After updating RS](../user-guide/after-updating.md)).
+The first Turn on builds the runner's images and copies them into it, which takes minutes. [Without a checkout](Images.md#how-an-install-without-a-checkout-gets-them) they were downloaded, and it only copies them. Restart builds them too, while the old runner still answers, and then brings it back on this installation's version. After an update of RS, `research start --rebuild` brings the runner to it with the rest ([After updating RS](../user-guide/after-updating.md)).
 
 Turn on, Update and Restart also download the search service's [stealth browser](Search.md#the-browser-tiers), about 1.3 GB, when its switch is on in the searcher's settings and it is not there yet. It is their last step, so the runner already works, and searches run without that browser until it has finished. Turn on and Update ask first only in that case; Restart always asks, and then names the download too. If the download fails, the job ends as failed and the runner stays up without that browser. `research start` never downloads it.
 

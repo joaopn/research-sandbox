@@ -5,7 +5,7 @@ nav_order: 12
 ---
 # Images
 
-Everything RS runs from its own code runs from a container image that RS builds on this machine. There are 18 of them. One file at the root of the repository, `rs-images.json`, lists them in build order, with the Dockerfile and the build folder of each.
+Everything RS runs from its own code runs from a container image. RS builds them on the machine when it runs from a checkout, and downloads them when it was [installed without one](../user-guide/install-without-checkout.md). There are 18 of them. One file at the root of the repository, `rs-images.json`, lists them in build order, with the Dockerfile and the build folder of each.
 
 The programs agents work with (Claude Code, pi, the editor, the Reader) are not in the images. RS [downloads them separately](../user-guide/after-updating.md) and gives them to each project. Shared services made by others, such as Gitea and Aldine, run from their makers' images and are not in this list either.
 
@@ -52,9 +52,25 @@ Each is tagged `latest`. The versions of the programs inside them come from `ver
 
 It uses the versions the repository ships. A version you changed on this installation with **Refresh** (Host → Software) is used by all the other steps in the table and not by this command. To build with your own versions, use `research start --rebuild`.
 
+## How an install without a checkout gets them
+
+A published `rs-broker` image carries its version and the registry its set is in. That RS downloads images and does not build them:
+
+| Step | Downloads |
+|---|---|
+| A start after the version changed, the first start included | All 18 |
+| Any other start | The ones that are missing |
+| **Turn on**, **Restart** or **Update** under Services → Runner | The five `rs-search` images, when missing |
+
+A download that fails ends the start with an error that names the image. Nothing is built in its place.
+
+A build that is asked for still runs, from the tree in the `rs-broker` image: `research start --rebuild`, `research images build`, **Rebuild all**, and `rs-mcp-runner` for an MCP server from a package. Its images stay until the version changes. A version you changed with **Refresh** reaches an image only through `research start --rebuild` or **Rebuild all**.
+
+Host → Software shows the version, or that RS was built from a checkout.
+
 ## Publishing the set
 
-Pushing a version tag (a tag starting with `v`) to the RS repository on GitHub makes GitHub build all 18 images and upload them to its container registry. Each is named `ghcr.io/<owner>/<image name>:<tag>`.
+Pushing a version tag (a tag starting with `v`) to the RS repository on GitHub makes GitHub build all 18 images and upload them to its container registry. Each is named `ghcr.io/<owner>/<image name>:<tag>`. The `rs-broker` image is given the tag and `ghcr.io/<owner>`, so that an RS started from it downloads the rest.
 
 | Tag | Uploads | `latest` |
 |---|---|---|
@@ -71,7 +87,9 @@ GitHub may keep a new package private. Make it public once, by hand, in the pack
 
 **One version for the whole set.** The images are made from one checkout and belong together; RS does not track a version for each. An image built from a checkout carries no version number; a published one has the tag it was built from.
 
-**A checkout always builds its images.** RS never takes a ready-made copy of its own images from the internet, so what runs is what the checkout says, changes you made included. The cost is the first build, which takes about 15 to 20 minutes for all 18.
+**A checkout always builds its images.** It never takes a ready-made copy of them from the internet, so what runs is what the checkout says, changes you made included. The cost is the first build, which takes about 15 to 20 minutes for all 18.
+
+**Without a checkout, every image is downloaded.** All 18 come from one build, so the machine needs no build and what runs is what was published. The cost is that an image which cannot be downloaded stops the start.
 
 **GitHub builds the published set, at a version tag.** The maintainer builds and uploads nothing from their own machine. RS stores no registry credential: the run signs in with the token GitHub gives it.
 

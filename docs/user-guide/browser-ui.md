@@ -82,7 +82,7 @@ The left rail lists your projects, with New Project, Services, Host and Settings
   **Test** makes one tiny model call on the account; the runner makes it, so it has to be on. For pi, name the model to call. **Replace** stores a new token or key, and **Remove** deletes the account: reviews and searches that use it cannot start until it is added again. The page never shows a stored token or key.
 
   After an update from an RS without accounts, the page also names the files that still hold the older tokens and keys. RS does not read them; **Delete these files** removes them. See [Accounts](../architecture/Accounts.md).
-- **Runner.** Services → Runner is where you turn on the service that searches and security reviews run on. The first **Turn on** builds its images and takes minutes. When **Stealth browser** is on in Search → Settings and not downloaded yet, **Turn on**, **Update** and **Restart** also download it, about 1.3 GB, and say so before they start.
+- **Runner.** Services → Runner is where you turn on the service that searches and security reviews run on. The first **Turn on** prepares its images and takes minutes. When **Stealth browser** is on in Search → Settings and not downloaded yet, **Turn on**, **Update** and **Restart** also download it, about 1.3 GB, and say so before they start.
 
   - **Restart** brings it back on the installed version, and **Update** stands beside it when the version is behind. Waiting and running searches and reviews end; every project stays connected.
   - **Turn off** ends them too, and disconnects every project and box from search. No review can start until the runner is on again. Turning it on again leaves search switched off.
