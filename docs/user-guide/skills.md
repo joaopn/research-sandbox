@@ -13,6 +13,7 @@ You start a skill by typing its command in the agent's session. Claude Code and 
 |---|---|---|---|
 | `ootl` | `/ootl` | `/skill:ootl` | Explains the agent's last message again, for a reader who has lost the thread |
 | `paper-check` | `/paper-check <paper>` | `/skill:paper-check <paper>` | [Checks the citations](../architecture/Aldine.md#checking-a-papers-citations) of a paper in Aldine. It needs Aldine: until the project's agent is connected to it on Services → MCP, the skill waits |
+| `clean-prompt` | `/clean-prompt [area]` | `/skill:clean-prompt [area]` | Cleans up the project's instruction file, or the rule file of the area you name, and asks before it changes your directives |
 
 Some skills only you can start. Others the agent may also start by itself when a request fits the skill's description. The browser says which is which, and **Read the skill** shows a skill's full text.
 

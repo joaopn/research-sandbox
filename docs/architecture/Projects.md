@@ -71,6 +71,7 @@ RS ships a collection of **skills**, texts an agent loads for one kind of task. 
 |---|---|---|---|
 | `ootl` | Explains the agent's last message to a user who has lost the thread | Nothing | dev, dev-local, lab, researcher, companion |
 | `paper-check` | Checks the citations of a paper in [Aldine](Aldine.md#checking-a-papers-citations). It brings its helper role, the `source-checker` | Aldine | lab, researcher, companion |
+| `clean-prompt` | Cleans up the project's instruction file or one of its area rule files | Nothing | dev, dev-local |
 
 The user's own skills stand beside these, in the same groups, and are switched on in the same way ([below](#the-users-own-skills)).
 

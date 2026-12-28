@@ -9,6 +9,8 @@
      "default_types": ["dev", "dev-local", "lab", "researcher", "companion"]},
     {"id": "paper-check", "group": "research", "files": ["SKILL.md", "bibpass.py"],
      "own_writer": true, "needs": {"id": "aldine", "label": "Aldine"},
-     "default_types": ["lab", "researcher", "companion"]}
+     "default_types": ["lab", "researcher", "companion"]},
+    {"id": "clean-prompt", "group": "development", "files": ["SKILL.md", "check.py"],
+     "default_types": ["dev", "dev-local"]}
   ]
 }

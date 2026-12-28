@@ -21,7 +21,7 @@ flowchart TD
     agent --> mode["/rs-mode<br/>working mode"]
     agent --> test["/rs-test<br/>test policy"]
     agent --> style["/rs-style<br/>writing style"]
-    agent --> skills["/ootl, /paper-check<br/>skill collection"]
+    agent --> skills["/ootl, /paper-check, /clean-prompt<br/>skill collection"]
   end
   subgraph fetch["Project or box created with rs-fetch"]
     person["Maintainer"] --> rsfetch["rs-fetch<br/>collect work"]
@@ -58,6 +58,7 @@ flowchart TD
 | `/rs-style` | The agent's session (pi: `/skill:rs-style`) | Every project with its own inner Docker and its boxes, whatever the workflow |
 | `/ootl` | The agent's session (pi: `/skill:ootl`) | Every project with its own inner Docker that has the skill on |
 | `/paper-check` | The agent's session (pi: `/skill:paper-check`) | The same, while the project's agent is connected to Aldine; and zotero boxes |
+| `/clean-prompt` | The agent's session (pi: `/skill:clean-prompt`) | Every project with its own inner Docker that has the skill on |
 | `rs-role` | A Claude Code session, or pi's subagent launch | Dev projects where the Doer or the Checker has a chosen agent |
 | `rs-fetch` | Maintainer | Projects and boxes created with the rs-fetch option |
 | `rs-sync` | Maintainer | Same as rs-fetch |
@@ -163,6 +164,10 @@ A repository that still has one board per `area:*` label is moved over by its fi
 ### /paper-check — a paper's citations
 
 `/paper-check <paper>` has the agent check the citations of a paper in Aldine and leave a review comment for each problem: see [Checking a paper's citations](Aldine.md#checking-a-papers-citations). It is a skill of RS's collection that needs Aldine.
+
+### /clean-prompt — the project's instruction files
+
+`/clean-prompt` has the agent clean up the project's instruction file; `/clean-prompt <area>` cleans that area's rule file instead. It first copies the instruction file and every rule file to a new dated folder under `/workspace/PLAN/INSTRUCTION_SNAPSHOTS/`. The agent moves, merges and retires its own notes by itself, and keeps what it retires in `/workspace/.claude/history/`; for each of the user's directives it would move or retire, it asks first. It is a skill of RS's collection that only the user can start, on in new `dev` and `dev-local` projects.
 
 ## For the maintainer
 
