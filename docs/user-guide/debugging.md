@@ -5,6 +5,10 @@ nav_order: 16
 ---
 # Debugging
 
+### RS does not start
+
+`python research.py start` prints the error and ends with a non-zero exit code. The same error is the last line of `docker logs rs-broker`. Correct what it names, then run `start` again.
+
 ### MCP not reachable
 
 A server under Services → MCP: run its Test on the MCP tab (or `python research.py mcp test <name>`), then check that its row in the wiring table is on for that project or box, and read the row's line if it shows one. `python research.py mcp wiring` shows the same from the host.

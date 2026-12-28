@@ -5,24 +5,45 @@ nav_order: 6
 ---
 # Browser and broker
 
-The researcher runs RS from a browser. The **web interface** (webui) is a container that serves the pages and relays each project's terminals, editors and apps. The **broker** is a daemon on the host that carries out every lifecycle step the browser asks for, and it accepts only verbs from a fixed list. The webui has no Docker access of its own, so every change on the host goes through the broker.
+The researcher runs RS from a browser. The **web interface** (webui) is a container that serves the pages and relays each project's terminals, editors and apps. The **broker** carries out every lifecycle step the browser asks for, and it accepts only verbs from a fixed list. It runs in **RS's own container**, which holds all of RS's control code and creates every other container. The webui has no Docker access of its own, so every change on the host goes through the broker.
 
 ## Parts
 
 ```mermaid
 flowchart TD
   browser["Browser"] -->|"HTTPS: pages, terminals, tabs"| webui["Web interface (container)"]
-  webui -->|"verbs over a local socket"| broker["Broker (host daemon)"]
-  broker -->|"Docker, as the operator"| projects["Project containers"]
+  front["research.py, on the machine"] -->|"starts and stops it, passes commands in"| commands
+  subgraph control["RS's own container"]
+    commands["research commands"]
+    broker["Broker"]
+  end
+  webui -->|"verbs over a local socket"| broker
+  control -->|"makes them, over Docker's socket"| shared["Router, web interface, shared services"]
+  control -->|"makes them, over Docker's socket"| projects["Project containers"]
   webui -->|"SSH and HTTP on each project network"| projects
   webui -->|"Gitea pages"| gitea["Shared Gitea"]
 ```
 
 The **webui** runs as the container `rs-webui`, connected to every project's network so it can reach each project container by name. It has no Docker socket. It reads the projects folder read-only for status figures, and sees one broker folder holding the broker's socket and the progress logs meant for display.
 
-The **broker** runs on the host as the operator's user, with that user's Docker access. It listens on a unix socket only that user can open, has no network listener, and accepts connections only from processes of the same user, which is why the webui container runs under the operator's uid. Each request names one verb from a closed list, and every argument is checked before it reaches a Docker command; no verb accepts a raw Docker argument, a host path or an environment variable.
+**RS's own container** is `rs-broker`. It is built from the checkout, with the whole tree in its image, and `compose.yaml` at the root of the repository describes it. It has the machine's Docker socket, the machine's network, the data folder mounted under its own path, and every setting of `.env` as its environment. It starts as root, drops to the operator's user and group ids for good, and only then runs RS's code. It refuses a data folder that belongs to another user.
 
-The broker keeps running the code it was started with. After RS is updated on disk the broker must be restarted; until then the projects rail shows that it runs older code.
+**`research.py`** on the machine is a small front. It starts and stops `rs-broker`, builds images, and asks Tailscale for a certificate, since these need the machine itself. Every other command it passes on to run in the container.
+
+The **broker** runs in `rs-broker` as the operator's user. It listens on a unix socket only that user can open, has no network listener, and accepts connections only from processes of the same user, which is why the webui container runs under the operator's uid. Each request names one verb from a closed list, and every argument is checked before it reaches a Docker command; no verb accepts a raw Docker argument, a host path or an environment variable.
+
+## What starts what
+
+| Event | RS's own container | The web interface | Router, projects |
+|---|---|---|---|
+| `research start` | Made when missing; restarted only when its image or a setting changed, and never while an operation runs | Created, or re-created when its image or settings changed | The router and the shared services come up; the router is re-created only when it changed |
+| `research start --rebuild` | Its image is built from the checkout, and it restarts when that changed | Its image is built again | Every other image is built again; projects follow at their Update |
+| The machine boots | Docker starts it, and it starts RS by itself | Comes up with it | The router comes back; projects stay stopped until their Start |
+| `rs-broker` stops or restarts | | Stops with it, and is back once it is up again, about 10 seconds for a restart. Open terminals and editor tabs are cut meanwhile | Keep running |
+| `research stop` | Stopped last | Stopped | The router and the shared services stop; projects keep running |
+| `research webui stop` | Keeps running | Removed until RS next starts | Keep running |
+
+A start that fails, on a busy web interface port for example, leaves the container running and marked unhealthy. `research start` prints the error and ends with a failure, and the error is the last line of `docker logs rs-broker`.
 
 ## Reaching the web interface
 
@@ -32,7 +53,7 @@ All traffic is HTTPS. By default the webui generates a self-signed certificate c
 
 The webui also publishes two port ranges on the same address. The **origin range** (default 10100–10164) gives each web surface inside a project its own port; the **pass-through range** (default 10200–10299) carries raw TCP. Behind a firewall, both ranges must be open.
 
-A change to the address, the port or either range in `.env`, or to the data or cache folder (`RS_DATA`, `RS_CACHE`, in `.env` or the environment), takes effect at the next `research webui start`, which re-creates a running webui. `research start` brings back a webui that `research stop` stopped only when it was created with the values the settings in `.env` (or the environment) give now; otherwise, or when one of those settings holds a value the webui cannot use, it leaves the webui down, warns which one, and carries on with the rest, and `research webui start` then re-creates it with the new values.
+A change in `.env`, to the address, a port or a folder for example, takes effect at the next `research start`, which re-creates the webui with the new values. When the webui cannot use one of them, everything else starts and the command ends with an error that names it.
 
 ## The installable app and the offline library
 
@@ -159,6 +180,8 @@ The broker handles one request at a time, and reads run inside that loop. Work t
 | Review | Review of a pull request or commit | Parallel; the [runner](Runner.md) runs them, as many at a time as [the account's number](Accounts.md#the-queue-and-the-state-of-an-account) says |
 | Dev | Dev box and dev project setup; image builds of repositories; Gitea upgrade and rollback | Parallel; one image build per repository; Gitea actions refused during an upgrade, while a backup copies Gitea and during a restore |
 
+These processes run in RS's own container, so a restart of it ends them. `research start` therefore refuses to restart it while one runs, and names what runs.
+
 Every write operation produces two logs. The **view log** holds milestones and is what the browser shows, as a checklist of the verb's stages; the **full log** holds raw output and stays on the host, because it contains host paths. A build's full output can be read through an authenticated verb. A long operation (a build, a project create, start, stop, update or destroy, a review) can be sent to the background; when it ends, a corner notice says so, or for a review or a successful sidebar action, the cell or row itself updates (a sidebar action that finished with warnings posts a notice too). While it runs, its row, its "waiting…" or "reviewing…" cell or the project's spinning power button opens the progress box again, from the start of the log. After a page reload the browser asks the broker which operations are still running, and those can be opened the same way. It asks for the reviews when Security review is opened; until then, the Fetch tab shows a review that is still running with a plain **Review** button.
 
 ```mermaid
@@ -202,21 +225,17 @@ While a restore runs, everything that uses Gitea and every change to Aldine, the
 
 ## After updating RS
 
-An update to RS's own code (a pull, or agent work collected with rs-fetch) reaches the running system in parts. Each part is brought live by one step.
+RS's code is in its images, so an update to it (a pull, or agent work collected with rs-fetch) changes nothing that runs until two steps are done.
 
 | Part of RS | Brought live by |
 |---|---|
-| Host commands (`research …`) | Nothing; each command runs the current code |
-| The broker | `research broker stop`, then `research broker start`; it loads the code once, when it starts |
-| The web interface | `research webui start --rebuild`; its pages are built into its image |
-| What a project gets from RS: its instructions, the working-mode and test-policy files, the box tool | Update the project (⚙ → Project) |
-| Container images, and the downloads RS copies into projects (the agents, the editor, the Reader, Node, OpenKnowledge) | Host → Software → Rebuild all, then Update each project |
+| RS itself: its commands, the broker, the web interface, the [runner](Runner.md), the container images, and the downloads RS copies into projects (the agents, the editor, the Reader, Node, OpenKnowledge) | `research start --rebuild` |
+| What a project gets from RS: its container's image, its instructions, the working-mode and test-policy files, the box tool, the downloads | Update the project (⚙ → Project), after the rebuild |
 | One download alone | Pull on its row under Host → Software, then Update each project that uses it |
-| The [runner](Runner.md), which searches and security reviews run on | Restart under Services → Runner, or `research start`; Rebuild all does not build its images. Projects stay connected |
 
-When it is unclear which parts an update touched, do all of them. The cost is the rebuild time and one Update per project, which interrupts the work running in it.
+Rebuild all, under Host → Software, builds from the tree inside `rs-broker`, so it renews the images and downloads of the version that runs and does not bring an update.
 
-A project that was not updated since keeps working as before, a stop and start included. An action that needs the new version there is refused with a message. The runner is the same: after the update that lets searches run on pi, the broker and the runner are each restarted once, and until the runner is, choosing pi is refused with a message that says to restart it. After the update that runs security reviews on it, a review fails with such a message until the runner is restarted.
+A project that was not updated since keeps working as before, a stop and start included. An action that needs the new version there is refused with a message.
 
 ## What stays on the command line
 
@@ -224,14 +243,26 @@ Every normal operation is done in the browser. These host steps are not:
 
 | Step | Command | Why |
 |---|---|---|
-| Bring up the webui; set its address or certificate | `research webui start`, `research webui cert-tailscale` | Done before there is a web interface |
-| Start the broker | `research broker start` | The browser reaches the host only through the broker |
+| Start RS; apply a changed setting or an update | `research start`, with `--rebuild` for an update | It restarts the container that serves the browser's actions |
+| Give the webui a Tailscale certificate | `research webui cert-tailscale` | Tailscale runs on the machine |
 | Set the operator password | `research broker passwd` | With mismatched passwords there is no session to fix it through |
 | Restore the services, or Gitea alone, from a backup | `research services restore <file>`, with `--only gitea` for Gitea alone | It replaces the services that are there, so it is confirmed at the host. Onto a machine without service data the browser restores too |
 
-The browser names these commands only where they apply: when the broker is unreachable, when the passwords do not match, and in the backup dialog (the Backup button on the Services page). Broker error messages follow the same rule, since they reach the browser unchanged.
+The browser names one of these commands only where it applies: when the passwords do not match, and in the backup dialog (the Backup button on the Services page). When the broker does not answer, it names the container to restart. Broker error messages follow the same rule, since they reach the browser unchanged.
 
 ## Design decisions
+
+**One container holds the control code and makes every other one.** The commands and the broker are one body of code with one set of locks and records, so they run in one place. Only this container is described for the operator to start; the router, the web interface, the shared services and the projects are made by it, since which of them exist depends on what the operator turned on.
+
+**RS's own container uses the machine's network.** It checks which ports of the machine are free and reaches services RS publishes on the loopback address, both of which a network of its own would hide. It opens no listener: the broker answers on a unix socket only.
+
+**The code is in the image.** What runs is one build of the checkout, so an edit or a pull half done never reaches a running RS. The cost is that every change of RS's code needs a rebuild and a restart.
+
+**Settings reach the container as its environment.** `.env` is read once, when the container is made, and RS does not write to it. The cost is that a changed setting needs a `research start`.
+
+**The container starts as root and becomes the operator before RS runs.** An image cannot know the operator's ids, and a data folder Docker has just made has to be handed over. Nothing RS runs there can become root again. The container does hold Docker's socket, which is as good as root on the machine, so whoever owns the data folder controls both; see [Security](../SECURITY.md).
+
+**Stopping RS's own container stops the web interface and leaves the router.** The web interface can do nothing without the broker, and a page that looks alive while every action fails is worse than one that is gone. The router carries the projects' connections, so it stays, and work in the projects goes on. The cost is that open terminals and editor tabs are cut at each restart.
 
 **Pages are grouped by what they hold.** Services holds what runs once on the host and every project shares: Gitea and what flows through it, the MCP gateway, Aldine, the runner, the search service, the accounts reviews and searches sign in with; and the Research view, which shows any lab project's record in one place. Host holds the machine itself: the projects on it, the software, the writing styles, the ports and the defaults new projects start with. Anything done to one project sits on its sidebar row or in its ⚙ window, and Host → Projects acts only on a project the sidebar cannot show. The cost is that the project table is no longer a control panel: a stopped project is started from the sidebar's Stopped fold.
 

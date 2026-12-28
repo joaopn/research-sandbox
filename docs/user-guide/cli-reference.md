@@ -7,20 +7,25 @@ nav_order: 23
 
 The complete `research.py` surface. Every subcommand also has `--help`; this is the map, not a substitute for it.
 
-Every command needs `RS_DATA` in `.env` ([Install](install.md)) and stops with an error without it, except `images list` and `images build`. `<data>` below stands for that folder.
+`start`, `stop`, `images list`, `images build` and `webui cert-tailscale` run on the machine. Every other command runs in RS's container, `rs-broker`, so RS has to be running; `docker exec -it rs-broker research …` is the same command without Python on the machine.
+
+Every command needs `RS_DATA` in `.env` ([Install](install.md)) and stops with an error without it, except `images list` and `images build`. `<data>` below stands for that folder. Settings go in `.env`: of those given in the shell, only `RS_GITHUB_PAT` and `RS_GITHUB_SSH_KEY_FILE` reach a command.
+
+A file or folder given to a command has to be in RS's data, cache or datasets folder, named by its absolute path.
 
 ### Infrastructure
 
 ```
-start [--rebuild]                  Build images (if missing) + start the shared fleet (router, registry, gitea,
-                                   enabled MCPs, and the webui if it was stopped) + cache agent/editor dists.
-                                   --rebuild builds every image again, then pulls again each download that is
-                                   stale; one that fails keeps its old copy, and the command then ends with an
-                                   error once RS is up
-                                   A webui created with another address, port, port range, data or cache folder
-                                   than the settings now give stays down, with a warning; webui start re-creates it
-stop                               Stop the whole shared fleet: webui, shared MCPs, gitea, registry, router.
-                                   Projects, images and volumes untouched. Non-zero exit if anything survives
+start [--rebuild]                  Build images (if missing) + start RS's container and the shared fleet (router,
+                                   registry, gitea, enabled MCPs, webui) + cache agent/editor dists. Applies a
+                                   changed .env; restarts RS's container only when something changed, and refuses
+                                   to while a job runs, naming the jobs
+                                   --rebuild builds every image again from the checkout, then pulls again each
+                                   download that is stale; one that fails keeps its old copy, and the command then
+                                   ends with an error once RS is up
+stop                               Stop the whole shared fleet: webui, shared MCPs, gitea, registry, router, then
+                                   RS's container. Projects, images and volumes untouched. Non-zero exit if
+                                   anything survives
 images list                        Print the images RS builds, in build order: name, Dockerfile, build folder
 images build [<image>...]          Build the named images, or all of them, in that order; stops at the first that
                                    fails. Starts no container; needs no .env and no data folder. Uses the versions
@@ -53,7 +58,8 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 
 ```
 --workflow <name>          The project's workflow (required: a create without it is refused). See `workflow list`.
---mount <paths>            Comma-separated host folders (repeatable), each RO at /workspace/mnt/<basename>/
+--mount <paths>            Comma-separated folders inside RS's folders (repeatable), each RO at
+                           /workspace/mnt/<basename>/
 --egress {open,locked,allowlist}   Egress policy (default: locked);
                            allowlist: only the hosts on the Allowlist (`settings allowlist`)
 --enable / --disable <ids> Services to turn on or off at create (code-server, reader, node)
@@ -126,16 +132,18 @@ pi also carries subagents: the pi dist ships the `pi-subagents` extension packag
 
 The pi download also carries `fd` and `rg` (pins `FD_VERSION` and `RIPGREP_VERSION`), which pi's find and grep tools use, so pi needs no GitHub access for them.
 
-### Browser UI + broker (optional)
+### Browser UI + broker
 
 ```
 broker passwd                      Set/replace the master password (the same one the browser uses)
-broker start | stop | status       The host-side lifecycle-verb daemon (owns docker access)
-webui  start [--bind IP] [--port N] [--rebuild]   Start the HTTPS browser UI
-webui  stop | status | import | cert-tailscale
+webui  start [--rebuild]           Bring the HTTPS browser UI back after webui stop
+webui  stop                        Remove it until RS next starts
+webui  status | import | cert-tailscale
 ```
 
-`cert-tailscale` stages a Tailscale certificate for the browser UI and also turns on its automatic renewal: from then on `research start` and `research webui start` ask Tailscale for a newer certificate and install it. An install whose Tailscale certificate was staged before this release runs `cert-tailscale` once to turn renewal on.
+The browser UI and the broker come up with `research start`. The address and port are `WEBUI_BIND` and `WEBUI_PORT` in `.env`.
+
+`cert-tailscale` stages a Tailscale certificate for the browser UI and also turns on its automatic renewal: from then on `research start` asks Tailscale for a newer certificate and installs it. An install whose Tailscale certificate was staged before this release runs `cert-tailscale` once to turn renewal on.
 
 ### Accounts (Services → Accounts)
 
@@ -185,7 +193,7 @@ dev board import <file> [--no-safety-export]
 dev board discard                  Remove the kept backup of Gitea alone
 ```
 
-The browser restores a backup only on a machine without service data ([Restoring](browser-ui.md#restoring)). Both refuse a backup of the services taken by RS 0.10 or earlier; RS 0.10 reads it. `dev board import` still restores a backup of Gitea alone, such as the one an upgrade of Gitea takes first.
+The file to restore has to be in RS's data folder. The browser restores a backup only on a machine without service data ([Restoring](browser-ui.md#restoring)). Both refuse a backup of the services taken by RS 0.10 or earlier; RS 0.10 reads it. `dev board import` still restores a backup of Gitea alone, such as the one an upgrade of Gitea takes first.
 
 What a backup holds: [Backup](browser-ui.md#backup).
 

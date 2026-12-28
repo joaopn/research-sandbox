@@ -25,7 +25,7 @@ The programs agents work with (Claude Code, pi, the editor, the Reader) are not 
 | `rs-mcpgw` | The [MCP gateway](MCP-servers.md) | Python on Alpine Linux |
 | `rs-mcp-runner` | MCP servers RS runs from an npm or PyPI package | Python on Debian |
 | `rs-webui` | The [web interface](Browser-and-broker.md) | Python on Debian |
-| `rs-broker` | Nothing yet: RS does not start it. It holds RS's control code, the `research` command and the [broker](Browser-and-broker.md), which still run on the machine itself | Python on Debian |
+| `rs-broker` | [RS's own container](Browser-and-broker.md): the `research` commands and the broker, with the whole checkout inside | Python on Debian |
 | `rs-search` | The [runner](Runner.md) | `rs-sandbox-dind` |
 | `rs-search-agent` | The agent of a search or a security review | Python on Debian |
 | `rs-search-browser` | The browser of a [search](Search.md) | Python on Debian |
@@ -38,15 +38,17 @@ Each is tagged `latest`. The versions of the programs inside them come from `ver
 
 | Step | Builds |
 |---|---|
-| `research start` | The project and box images, their bases and the Research viewer's, when missing. The router, the MCP gateway and `rs-mcp-runner` every time, which takes seconds when nothing changed. The five `rs-search` images too, when the runner is turned on |
-| `research start --rebuild` | The same, with the project and box images, their bases and the viewer's built again |
+| `research start` | `rs-broker`, the web interface's, the project and box images, their bases and the Research viewer's, when missing. The router, the MCP gateway and `rs-mcp-runner` every time, which takes seconds when nothing changed. The five `rs-search` images too, when the runner is turned on |
+| `research start --rebuild` | The same, with `rs-broker`, the web interface's, the project and box images, their bases and the viewer's built again |
 | **Rebuild all** (Host → Software) | The project and box images, their bases, the viewer's, the MCP gateway's and `rs-mcp-runner` |
-| `research webui start --rebuild` | `rs-webui`. A plain `research webui start` builds it when it is missing |
+| `research webui start --rebuild` | `rs-webui` |
 | **Turn on**, **Restart** or **Update** under Services → Runner | The five `rs-search` images |
 | Adding, editing or updating an MCP server from a package | `rs-mcp-runner`, when missing |
-| `research images build` | All 18, or the ones named. The only step that builds `rs-broker` |
+| `research images build` | All 18, or the ones named |
 
-`research images build` only builds. It starts and restarts nothing, and it needs no `.env` and no data folder, so it runs on a fresh clone with only Docker and Python. `research images list` prints the set. An image built on another one of the set needs that one on the machine: name both, or build all. After it builds `rs-router`, the next `research start` can make a new router container, which cuts the open connections of running projects once.
+`research images build` and the build of `rs-broker` read the checkout. Every other step runs in RS's own container and builds from the tree in its image, so a change of the checkout reaches an image only through `research start --rebuild`, which builds `rs-broker` first.
+
+`research images build` only builds. It starts and restarts nothing, and it needs no `.env` and no data folder, so it runs on a fresh clone with only Docker and Python. `research images list` prints the set. An image built on another one of the set needs that one on the machine: name both, or build all. After it builds `rs-router`, the next `research start` can make a new router container, which cuts the open connections of running projects once; after it builds `rs-broker`, the next `research start` restarts RS's own container.
 
 It uses the versions the repository ships. A version you changed on this installation with **Refresh** (Host → Software) is used by all the other steps in the table and not by this command. To build with your own versions, use `research start --rebuild`.
 
@@ -65,7 +67,7 @@ GitHub may keep a new package private. Make it public once, by hand, in the pack
 
 ## Design decisions
 
-**One file names the set.** RS's own builds and `research images build` read the same list, so an image has one Dockerfile and one build rule whichever step builds it. An image RS needs that the file does not list is an error, and so is a damaged file. The router and the web interface are built by Docker Compose, whose own file names their folders as well: moving either means changing both files.
+**One file names the set.** RS's own builds and `research images build` read the same list, so an image has one Dockerfile and one build rule whichever step builds it. An image RS needs that the file does not list is an error, and so is a damaged file. The router is built by Docker Compose, whose own file names its folder as well: moving it means changing both files.
 
 **One version for the whole set.** The images are made from one checkout and belong together; RS does not track a version for each. An image built from a checkout carries no version number; a published one has the tag it was built from.
 

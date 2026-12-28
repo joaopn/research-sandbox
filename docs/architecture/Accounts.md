@@ -25,7 +25,7 @@ pi takes an API key only, not a sign-in with a subscription. A key is one line o
 ```mermaid
 flowchart TD
   operator["Operator"] -->|"token or API key, once"| page["Services → Accounts"]
-  page --> broker["Broker (host)"]
+  page --> broker["Broker"]
   broker --> store["Accounts on the host"]
   store -->|"every account"| runner["Runner"]
   runner -->|"one account"| agent["Search agent"]

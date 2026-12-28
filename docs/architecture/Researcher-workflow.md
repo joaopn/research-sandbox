@@ -107,7 +107,7 @@ A staged claim, still waiting for the user, can be corrected in place with `amen
 
 A long run left going, such as a build of many hours, is registered with `job add`, by its process id and its log. Every session start shows each registered job as running, ended (with its log's last line, so a crash shows) or gone, so the next session knows about it and a crash does not go unnoticed.
 
-The memory command is part of the project's image, while RS's instructions to the agent are rewritten at every Update, so the two must match. A researcher project is refused at create when RS's image has an older memory command than the instructions need. An existing one's Update ends with an error, and its memory is not set up, until **Rebuild all** on **Host → Software** and another Update of the project.
+The memory command is part of the project's image, while RS's instructions to the agent are rewritten at every Update, so the two must match. A researcher project is refused at create when RS's image has an older memory command than the instructions need. An existing one's Update ends with an error, and its memory is not set up, until `research start --rebuild` and another Update of the project.
 
 ## A session
 

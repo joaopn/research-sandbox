@@ -36,6 +36,6 @@ Yes — `--dind privileged` falls back to running the project's container with `
 <details markdown="1">
 <summary><strong>How do I migrate existing projects after editing RS's code?</strong></summary>
 
-Rebuild the images, then **Update** each project (⚙ → Project, or `python research.py project update <name>`). The project gets a new container from the rebuilt image; its workspace, sign-ins, inner Docker and what was installed outside `/workspace` are kept; untick **Keep what was installed outside /workspace** (`--fresh`) for a clean container. A stop and start keeps the version the project has. See [After updating RS](after-updating.md).
+Run `python research.py start --rebuild`, then **Update** each project (⚙ → Project, or `python research.py project update <name>`). The project gets a new container from the rebuilt image; its workspace, sign-ins, inner Docker and what was installed outside `/workspace` are kept; untick **Keep what was installed outside /workspace** (`--fresh`) for a clean container. A stop and start keeps the version the project has. See [After updating RS](after-updating.md).
 
 </details>

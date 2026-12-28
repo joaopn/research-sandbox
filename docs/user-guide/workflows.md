@@ -34,7 +34,7 @@ A store workflow clones a public GitHub repository at a fixed branch into the wo
 | `open-knowledge` | copies in OpenKnowledge, a markdown knowledge base kept in `notes/` and edited in its own tab; its notes' history can be kept on Gitea | single |
 
 ```bash
-python research.py project create pilot --workflow lab --mount ~/data
+python research.py project create pilot --workflow lab --mount ~/.research-sandbox/datasets/pilot
 python research.py project create study --workflow researcher --agent claude
 python research.py project create memo --workflow researcher --agent pi --subagents off --checks off
 python research.py project create helper --workflow companion --agent claude

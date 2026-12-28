@@ -378,7 +378,7 @@ What stays by design: the imported pieces and their history (each says it came f
 
 **A page's badges are drawn from the record each time it is shown.** A badge says a finding's standing or a piece's state as the record holds it at that moment, not as it was when a report was written, so a finding objected to after a report shows "objected" in that report's text too, and a handle in a text is resolved to its piece at each showing. The page never stores what it drew. The cost: an old report's text can read differently later than when it was written, which is what a reader needs from a badge; the text itself is never rewritten.
 
-**The page is served apart from the project.** The Research page's files come from the shared viewer, built with RS's images, not from inside each project. A new version of the page then goes live for every lab project with a Rebuild all, without stopping a project and ending its sessions; the service inside the project, which the agents depend on, still changes only with the project's image.
+**The page is served apart from the project.** The Research page's files come from the shared viewer, built with RS's images, not from inside each project. A new version of the page then goes live for every lab project with `research start --rebuild`, without stopping a project and ending its sessions; the service inside the project, which the agents depend on, still changes only with the project's image.
 
 **A stopped project's record is read by a reader of its own, with no network.** Each reader holds one project's record and can reach nothing, so a record crafted to attack its reader cannot reach another project's record, the network or the host. It costs a container's start the first time a stopped project's record is opened.
 

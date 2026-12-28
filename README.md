@@ -99,10 +99,8 @@ You need Docker 29 or newer with Compose 2.33.1 or newer, Python 3.9 or newer, a
 
 ```sh
 git clone https://github.com/joaopn/research-sandbox && cd research-sandbox
-python research.py start            # builds the images, starts the router
+python research.py start            # builds the images, starts RS and its web interface
 python research.py broker passwd    # sets the master password, once
-python research.py broker start
-python research.py webui start
 ```
 
 Open https://localhost:7777. The [install guide](https://joaopn.github.io/research-sandbox/docs/user-guide/install.html) covers settings and updates.

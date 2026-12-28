@@ -19,7 +19,7 @@ All outbound traffic from a project goes through the **router**, which applies t
 ```mermaid
 flowchart TD
   browser["Browser"] --> webui["Web interface"]
-  webui -->|"create, start, stop"| broker["Broker (host)"]
+  webui -->|"create, start, stop"| broker["RS's own container, with the broker"]
   webui -->|"terminals, editor, tabs"| project
   broker --> project
   subgraph project["Project container"]
@@ -44,7 +44,7 @@ flowchart TD
 | [Dev lane](Dev-lane.md) | Mirror, one fork per agent, pull requests, landing, collection |
 | ↳ [GitHub mirror](GitHub-mirror.md) | rs-sync: a fork's issues and merged PRs, the wiki and boards when asked, copied to GitHub by hand, reversibly |
 | ↳ [Container commands](Container-commands.md) | rs-wt, rs-land, rs-manifest, rs-board, rs-docs, /rs-mode, /rs-test, /rs-style, rs-fetch, rs-sync, rs-publish, image builds: where each is and how to use it |
-| [Browser and broker](Browser-and-broker.md) | The web interface, the broker on the host, sign-in, bringing an RS update live |
+| [Browser and broker](Browser-and-broker.md) | The web interface, RS's own container with the broker in it, what starts what, sign-in, bringing an RS update live |
 | [Networking and egress](Networking-and-egress.md) | Isolation from the host and the LAN; open and locked egress |
 | [Aldine](Aldine.md) | The shared LaTeX editor: turned on in the browser, reached by agents as the MCP server `aldine` |
 | [Search service](Search.md) | The shared search service: an agent hands over a question and later collects the relevant items it found, each with a reason and, when asked for, the passage it located; reached as the MCP server `search` |
@@ -160,6 +160,8 @@ The collective workflow's decisions are proposals until built; they are listed o
 
 - The browser is the main way to operate RS; the command line is the complete fallback.
 - The broker is the only path to the host, over a closed list of checked verbs.
+- RS's control code runs in one container, built from the checkout, which makes every other one; it alone holds the machine's Docker socket.
+- Stopping that container stops the web interface with it; the router and the projects keep running.
 - One master password, never sent: the vault key and the login proof are derived separately.
 - Agent activity is counted inside each container and only read by the webui; alerts are per browser and opt-in.
 - The tokens and dollars of a project's agents are added up inside the project while they work; the browser only reads the sums.

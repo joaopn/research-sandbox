@@ -36,7 +36,7 @@ Destroying a project deletes its folder, so its usage goes with it.
 
 ## The data folder
 
-This is the folder to back up. `RS_DATA` must be an absolute path and has no default: without it RS stops with an error.
+This is the folder to back up. `RS_DATA` must be an absolute path and has no default: without it RS stops with an error. The folder has to belong to the user who runs `research.py`. A file or folder you give to a command has to be in it, or in the cache or datasets folder.
 
 | Folder | What is in it |
 |---|---|
@@ -66,7 +66,7 @@ For Gitea, Aldine, the runner, the MCP servers RS runs and the projects' inner D
 | `RS_MCP_DATA` | `rs-mcpsrv-<server>-data/` for an MCP server with a data folder, and `rs-mcpsrv-<server>-pkg-<n>/` for one installed from a package |
 | `RS_INNER_DOCKER` | `rs-docker-<project>/` for each project with inner Docker: its images, its containers and its boxes |
 
-**Choose before you first turn the service on**, add the first MCP server or create the first project. Make the folder yourself and put its absolute path in `.env` (`${HOME}` may be used). RS makes the folders inside it; a folder that is not there is an error, so a disk that is not connected is noticed. The files belong to the users the services run as, so reading them on the host can need root. The runner's own Docker and a project's inner Docker do not work on an overlay filesystem, which matters only when RS itself runs in a container.
+**Choose before you first turn the service on**, add the first MCP server or create the first project. Make the folder yourself and put its absolute path in `.env` (`${HOME}` may be used). RS makes the folders inside it; a folder that is not there is an error, so a disk that is not connected is noticed. A folder outside the data folder also needs its line in `compose.override.yaml` ([Install](install.md)), and so do a cache or datasets folder there. The files belong to the users the services run as, so reading them on the host can need root. The runner's own Docker and a project's inner Docker do not work on an overlay filesystem, which matters only when this machine is itself a container.
 
 **The folder must be yours alone.** Make it as the user who runs RS, with no access for the group and others: `mkdir -m 700 <folder>`, or `chmod 700 <folder>` for one you have. RS refuses a folder that belongs to another user, one that other users can enter (sharing it through a group counts), and a link. The error says which folder it is and what is wrong with it. RS does not change the folder's owner or mode itself.
 
@@ -74,7 +74,7 @@ The reason is that the containers' files are on the host there, with the owners 
 
 If the folder is opened to others later, close it again. Until then RS gives the same error when you start or update a service, an MCP server or a project that has its data there, remove or destroy one, or back up or restore the services. RS stops nothing by itself: what is running keeps running until it is next stopped, and RS then does not start it again. A service that was running when the machine went down is started again by Docker itself when the machine comes back, without RS being asked.
 
-**Changing the setting later moves nothing.** It decides where new data is made. Data still in a Docker volume goes on being used from there. Data in a folder the setting no longer names is not used: RS stops with an error that says where it is. Data found both in a volume and in the folder is an error too. A change in `.env` reaches what you do in the browser only after the broker is started again; until then the browser's actions go on using the folders the broker was started with.
+**Changing the setting later moves nothing.** It decides where new data is made. Data still in a Docker volume goes on being used from there. Data in a folder the setting no longer names is not used: RS stops with an error that says where it is. Data found both in a volume and in the folder is an error too. A change in `.env` takes effect at the next `python research.py start`.
 
 For a service, an MCP server or a project the error comes when you start or update it; what is running keeps running until it is next stopped. Removing the server or destroying the project works also then: its folder stays where it is, and a warning names it.
 

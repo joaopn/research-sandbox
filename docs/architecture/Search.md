@@ -26,7 +26,7 @@ An agent gets the service when the operator ticks `search` for it on Services �
 flowchart LR
   agent["Agent or box"] -->|"token"| gateway["MCP gateway"]
   gateway -->|"servers search and search-vpn, with the caller"| service["Search service"]
-  page["Services → Search"] --> broker["Broker (host)"]
+  page["Services → Search"] --> broker["Broker"]
   broker -->|"accounts, searcher, VPN version and exits, the operator's asks"| service
   subgraph inner["The runner's own Docker"]
     service --> search1["A normal search: private network, search agent, its browsers, volume"]
@@ -200,7 +200,7 @@ In the search agent's container, Claude Code sends Anthropic no telemetry or err
 
 Settings saved before there were accounts mean the account of the agent and model they name. From the host, `research search settings --account <id> --model <model>` changes the account.
 
-**After the update that adds pi**, the broker and the runner are each restarted once ([After updating RS](Browser-and-broker.md#after-updating-rs)). Until the runner is, saving a searcher on pi is refused with that remedy, because the old service would go on searching with Claude; searches on Claude Code are not affected.
+**After the update that adds pi**, `research start --rebuild` brings the broker and the runner to it ([After updating RS](Browser-and-broker.md#after-updating-rs)). While the runner is still on the older version, saving a searcher on pi is refused with that remedy, because the old service would go on searching with Claude; searches on Claude Code are not affected.
 
 ## Provider API keys
 

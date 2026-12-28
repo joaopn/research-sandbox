@@ -4019,8 +4019,7 @@ def build_parser() -> argparse.ArgumentParser:
     wus = wu_sub.add_parser("start",
                             help="start the webui (builds image if missing)")
     wus.add_argument("--rebuild", action="store_true",
-                     help="rebuild the webui image first "
-                          "(use after editing webui/server.py, app.js, etc.)")
+                     help="rebuild the webui image first")
     wus.set_defaults(func=cmd_webui)
 
     wup = wu_sub.add_parser("stop", help="remove the webui container, until RS next starts")

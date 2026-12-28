@@ -9,7 +9,8 @@
 The tests create, stop, start and update real projects, so they never run
 against a Docker daemon that holds anything else. A run stands up a privileged
 `docker:dind` container with a daemon of its own, builds this tree's images
-inside it, starts RS there as an ordinary uid-1000 user, and runs pytest on
+inside it, starts RS there as an ordinary uid-1000 user (its own container,
+which brings up the router and the web UI), and runs pytest on
 tests/lifecycle/ inside it. Nothing reaches the Docker daemon the command is
 started from except the environment's own container, image and two volumes,
 all named after ENV_NAME. conftest.py refuses to run the tests against any
@@ -36,6 +37,7 @@ import fcntl
 import io
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tarfile
@@ -50,7 +52,7 @@ TREE = Path(__file__).resolve().parents[2]
 # Every name the environment creates on the outer daemon derives from this.
 ENV_NAME = "rs-lifecycle-tests"
 DOCKER_VOLUME = f"{ENV_NAME}-docker"      # the inner daemon's store
-HOME_VOLUME = f"{ENV_NAME}-rs-home"       # RS's cache folder inside (RS_CACHE)
+HOME_VOLUME = f"{ENV_NAME}-rs-home"       # RS's cache folder inside
 
 # The label on the environment's container and volumes (outer daemon), and on
 # its inner daemon (`docker info` Labels). conftest.py reads DAEMON_LABEL.
@@ -61,9 +63,10 @@ DAEMON_LABEL = f"{LABEL_KEY}=daemon"
 # The inner daemon. 29.5.3 is the Engine RS is developed against; RS refuses
 # to start below Engine 29.0.0 (rscore.ENGINE_VERSION_FLOOR), so the stock
 # image of an older line cannot serve. The derived image adds what RS and the
-# tests need inside (research.py is stdlib Python and calls only `docker`;
-# GNU tar unpacks the tree streamed in; pytest runs the tests) and the
-# uid-1000 user RS runs as, as on a real host.
+# tests need inside (research.py is stdlib Python and calls only `docker`,
+# whose Compose and Buildx plugins the stock image has; GNU tar unpacks the
+# tree streamed in; pytest runs the tests) and the uid-1000 user RS runs as, as
+# on a real host.
 DIND_BASE = "docker:29.5.3-dind"
 ENV_IMAGE = f"{ENV_NAME}:29.5.3"
 ENV_DOCKERFILE = f"""\
@@ -71,8 +74,7 @@ FROM {DIND_BASE}
 RUN apk add --no-cache bash python3 py3-pytest tar \\
  && (getent group docker >/dev/null || addgroup -S docker) \\
  && adduser -D -u 1000 -s /bin/bash research && addgroup research docker \\
- && mkdir -p /home/research/.research-sandbox /work \\
- && chown research:research /home/research/.research-sandbox /work
+ && mkdir -p /work && chown research:research /work
 """
 
 # The inner daemon's own address pools. They sit outside every range the
@@ -87,13 +89,19 @@ INNER_NETWORK_POOL = "10.220.0.0/16"
 INNER_NETWORK_SLICE = 24
 
 # Paths inside the environment. The tree and RS's data folder live in the
-# container's filesystem, fresh at every run; RS's cache folder is HOME_VOLUME.
+# container's filesystem, fresh at every run; RS's cache folder is HOME_VOLUME,
+# mounted at its default place in the data folder, which RS's container mounts.
+# The data folder has a name of its own at every run: a run that was killed left
+# containers that come up again with the daemon, and Docker makes the folders
+# they mount, as root.
 INNER_USER = "research"
 INNER_HOME = "/home/research"
-INNER_RS_DATA = "/work/data"
-INNER_RS_CACHE = f"{INNER_HOME}/.research-sandbox"
+INNER_RS_DATA = f"/work/data-{secrets.token_hex(3)}"
+INNER_RS_CACHE = f"{INNER_RS_DATA}/cache"
 INNER_TREE = "/work/research-sandbox"
 INNER_RESULTS = "/work/pytest-results.xml"
+# RS's own container there (compose.yaml).
+RS_CONTAINER = "rs-broker"
 
 # Set in pytest's environment by --editor; test_lifecycle.py reads it.
 EDITOR_ENV = "RS_LIFECYCLE_EDITOR"
@@ -240,14 +248,17 @@ def start_env() -> None:
     labels = json.loads(out(in_env("docker", "info", "--format", "{{json .Labels}}")) or "[]")
     if DAEMON_LABEL not in (labels or []):
         raise EnvError(f"the environment's daemon does not carry {DAEMON_LABEL}")
-    # A volume made empty takes the ownership of the image's folder, but one
-    # made by an older image may not: the cache folder must be the inner user's.
-    in_env("chown", f"{INNER_USER}:{INNER_USER}", INNER_RS_CACHE)
+    # Docker made both for the volume's mount, as root: they must be the inner
+    # user's.
+    in_env("chown", f"{INNER_USER}:{INNER_USER}", INNER_RS_DATA, INNER_RS_CACHE)
 
 
 def clear_inner_daemon() -> None:
     """Remove what an earlier run left in the environment's daemon (its
     containers, volumes and networks; images stay as the build cache)."""
+    # First: a run that was killed left RS running, so it has come up again with
+    # the daemon and would make containers while the others are removed.
+    in_env("docker", "rm", "-f", RS_CONTAINER, check=False)
     ids = out(in_env("docker", "ps", "-aq")).split()
     if ids:
         in_env("docker", "rm", "-f", *ids)
@@ -281,11 +292,11 @@ def tree_files() -> list[str]:
 
 def env_file_text() -> str:
     """The inner stack's .env: the template's lines, with RS's data folder
-    inside the environment and its cache folder on the kept volume."""
+    inside the environment."""
     example = (TREE / ".env.example").read_text()
     lines = [line for line in example.splitlines() if not line.startswith("RS_DATA=")]
     return ("\n".join(lines) + "\n\n# Written by tests/lifecycle/run.py for the "
-            "throwaway environment.\n" + f"RS_DATA={INNER_RS_DATA}\nRS_CACHE={INNER_RS_CACHE}\n")
+            "throwaway environment.\n" + f"RS_DATA={INNER_RS_DATA}\n")
 
 
 def copy_tree() -> None:
@@ -388,6 +399,10 @@ def cmd_run(editor: bool, only: str | None) -> int:
         # Nothing keeps running unattended: the container stops, and stays
         # (with its volumes) for a look until the next run or `down`.
         if started:
+            # RS's container by itself first: it stops the web UI through the
+            # inner daemon, which must still answer, and one stopped by a
+            # command does not come up with the daemon at the next run.
+            in_env("docker", "stop", RS_CONTAINER, check=False)
             docker("stop", "-t", str(ENV_STOP_S), ENV_NAME, check=False)
         lock.close()
 

@@ -49,7 +49,7 @@ Some agents can check the citations of a paper in Aldine and leave review commen
 | A zotero box | The box's agent, in every project type that holds boxes |
 | Other projects, other box types | No one |
 
-The agent must be ticked for Aldine on Services → MCP. In a project the skill waits until then; a zotero box always has it. The user asks it to check a paper: `/paper-check <paper>` in Claude Code, `/skill:paper-check <paper>` in pi, or in plain words. Later changes to the check reach existing projects and zotero boxes after **Rebuild all** on **Host → Software** and an Update of the project.
+The agent must be ticked for Aldine on Services → MCP. In a project the skill waits until then; a zotero box always has it. The user asks it to check a paper: `/paper-check <paper>` in Claude Code, `/skill:paper-check <paper>` in pi, or in plain words. Later changes to the check reach existing projects and zotero boxes after `research start --rebuild` and an Update of the project.
 
 ### What comes back
 
@@ -109,7 +109,7 @@ On the page, Turn off asks first, because it disconnects projects. To stop and s
 | Restart | Downloads the pinned images when they are missing, then stops Aldine and brings it back on the pinned version. Calls fail until it answers. The papers are kept and every project and box stays connected. It is there only while Aldine is on |
 | `research start` | Brings a turned-on Aldine back; never starts one that was not turned on |
 | `research stop` | Stops it with the rest of the shared services |
-| An RS update that pins a newer Aldine | The row offers Update; the next Update, Restart or `research start` replaces the containers, keeping the papers |
+| An RS update that pins a newer Aldine | `research start --rebuild` replaces the containers, keeping the papers. When that fails, the row offers Update |
 
 The papers are in Docker volumes, or in a folder that `RS_ALDINE_DATA` in `.env` names; choose it before the first Turn on. Changing it later moves nothing: a backup and a restore move the papers. See [The services' data in a folder](../user-guide/on-disk.md#the-services-data-in-a-folder).
 

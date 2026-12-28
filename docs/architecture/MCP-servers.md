@@ -117,7 +117,7 @@ The agent sees a change in its next session, in Claude Code and pi alike. Nothin
 
 ```mermaid
 flowchart TD
-    P[Services → MCP tab] --> B[Broker on the host]
+    P[Services → MCP tab] --> B[Broker]
     N[Box window, when a box is added] --> B
     C[research mcp ...] --> L
     B --> L[Server list, and each project's wiring, on the host]
