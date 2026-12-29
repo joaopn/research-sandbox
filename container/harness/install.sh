@@ -1447,7 +1447,8 @@ if [ "$HAS_CLAUDE" = 1 ] || [ "$HAS_PI" = 1 ]; then
             printf '%s\n' '#!/usr/bin/env -S python3 -I' \
                 '# rs-role — written by RS (its harness installer); rewritten at every RS start and settings change.' \
                 "ROLE_AGENTS = {$RR_AGENTS}" \
-                "ROLE_CLAUDE_MODELS = {$RR_MODELS}"
+                "ROLE_CLAUDE_MODELS = {$RR_MODELS}" \
+                "TRACKING = $TRACKING"
             cat "$SRC/rs-role.py"
         } | put "$RS_ROLE_CMD" 755 || FAILED=1
     else

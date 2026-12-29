@@ -233,7 +233,7 @@ HELPER_EVENTS = (HELPER_START, HELPER_END)
 # The fields of an event besides runtime and event, with their JSON types; a field a runtime cannot give is left out.
 EVENT_FIELDS = {'session': str, 'file': str, 'cwd': str, 'pid': int, 'role': str,
                 'agent': str, 'agent_type': str, 'agent_file': str, 'last_message': str,
-                'stop_hook_active': bool}
+                'stop_hook_active': bool, 'for': str}
 # A helper's end with `stop_hook_active` (Claude Code's mark of a stop that a stop hook already blocked) is never
 # held: the runtime would not block it again, so the helper ends for real.
 
@@ -243,6 +243,10 @@ PI_SESSION = 'PI_SESSION_ID'
 PI_FILE = 'PI_SESSION_FILE'                    # the file of the pi session (or helper) that runs the command
 PI_CHILD = 'PI_SUBAGENT_CHILD'                 # '1' in a pi background helper
 PI_PARENT = 'PI_SUBAGENT_PARENT_SESSION'       # a pi background helper's session
+# The mark of a helper that `rs-role` runs on an agent, `<runtime>:<session id>:<role>`: the session it was launched for
+# and its type. It comes with the helper's calls (this variable) and with its events (their field `for`). The session
+# the runtime names there is rs-role's own, which does nothing but the launch and has no row.
+LAUNCHED_FOR = 'RS_TRACK_FOR'
 CLAUDE_AGENT_PID = 'CLAUDE_PID'                # the Claude Code process that runs the command
 
 # The analyst's hold: a helper of this kind that ends having recorded nothing (no event with it as actor) is held
@@ -5945,9 +5949,20 @@ class Service:
                             parent_id=s.user()['id'], scope_id=s.project())
         return w
 
+    def _launcher(self, runtime, session, mark):
+        """The row of the session a helper belongs to, and the helper's type when its mark says it: the session its
+        runtime names, or the one the mark of `rs-role` does (LAUNCHED_FOR)."""
+        kind = None
+        if mark:
+            runtime, session, kind = mark.split(':')
+        return self._session(runtime, session), kind
+
     def caller(self, env):
         """The caller's worker row, added at its first call. No session id in `env` is the user."""
         env = env or {}
+        mark = env.get(LAUNCHED_FOR)
+        if mark:
+            env.pop(CLAUDE_AGENT_PID, None)     # it names rs-role's own session's process
         claude, pi = env.get(CLAUDE_SESSION), env.get(PI_SESSION)
         if claude and pi:
             raise Refused('This call carries the session ids of both Claude Code and pi, so the tracking service cannot '
@@ -5958,7 +5973,7 @@ class Service:
         # helper's command carries no marker: its own file's shape and first line name the session it belongs to.
         # Any value marks a background helper, as for the pi extension and rs-memory (pi-subagents sets '1').
         reader, background = READERS['pi'], bool(env.get(PI_CHILD))
-        parent_file = parent_id = helper_data = None
+        parent_file = parent_id = helper_data = kind = None
         if pi and not background and env.get(PI_FILE):
             parent_file = self._pi_read(reader.parent_of, env[PI_FILE])
             if parent_file:
@@ -5971,13 +5986,13 @@ class Service:
                                                                'tool_call': meta.get('tool_call')}}
         with self.store.transaction():
             if claude:
-                runtime, session, helper = 'claude', self._session('claude', claude), env.get(CLAUDE_HELPER)
+                runtime, (session, kind), helper = 'claude', self._launcher('claude', claude, mark), env.get(CLAUDE_HELPER)
             elif background:
                 parent = env.get(PI_PARENT)
                 if not parent:
                     raise Refused('This call says it comes from a pi helper but names no session it belongs to, so the '
                                   'tracking service cannot record it. Run rs-track from the helper pi started.')
-                runtime, session, helper = 'pi', self._session('pi', parent), pi
+                runtime, (session, kind), helper = 'pi', self._launcher('pi', parent, mark), pi
             elif parent_file:
                 runtime, session, helper = 'pi', self._session('pi', parent_id), pi
                 if not row:
@@ -5991,7 +6006,7 @@ class Service:
                                              name='%s helper %s' % (runtime, helper), parent_id=session['id'],
                                              scope_id=session['scope_id'])
             if added and helper_data:
-                w = self.store.update_worker(w['id'], kind=self._kind(helper_data['type']),
+                w = self.store.update_worker(w['id'], kind=self._kind(kind or helper_data['type']),
                                              data={k: v for k, v in helper_data['data'].items() if v is not None})
             return w
 
@@ -6387,6 +6402,8 @@ class Service:
         return 'turn ended'
 
     def _session_end(self, reader, ev):
+        if ev.get('for'):
+            return self._launch_end(reader, ev)
         row = self.store.find_worker(ev['runtime'], ev['session'])
         path = self._session_file(ev, row)
         last = self._read(reader.last_message, path)
@@ -6414,8 +6431,19 @@ class Service:
             # A helper the look found is saved by the look, once, when it ends.
             if h['id'] not in looked and hfile and os.path.lexists(hfile) \
                     and (saved is None or saved < h['data'].get('started', h['started_at'])):
-                self.saver.put(h['id'], ev['runtime'], hfile)
+                self.saver.put(h['id'], h['runtime'], hfile)
         return 'session ended'
+
+    def _launch_end(self, reader, ev):
+        """The pi session of `rs-role` ended: the helper it launched, found in its files as any pi helper is, ends with
+        it, under the session the mark names."""
+        children = self._children(reader, ev, ev.get('file'), ending=True)
+        with self.store.transaction():
+            session, kind = self._launcher(None, None, ev['for'])
+            ended, _ = self._keep_children(ev['runtime'], session, [dict(c, type=kind) for c in children])
+        for wid, file in ended:
+            self.saver.put(wid, ev['runtime'], file)
+        return 'helper ended'
 
     def _children(self, reader, ev, path, ending):
         """The look at a session's helpers that its runtime's files show (a runtime whose helpers say nothing
@@ -6470,7 +6498,7 @@ class Service:
             meta = {}
         data = {'started': now(), 'file': path, 'tool_call': meta.get('tool_call')}
         with self.store.transaction():
-            session = self._session(ev['runtime'], ev['session'])
+            session, _ = self._launcher(ev['runtime'], ev['session'], ev.get('for'))
             w = self._helper(ev, session)
             if w['ended_at']:
                 # A helper's start that arrives after its end (each hook posts from its own process) leaves it
@@ -6490,7 +6518,7 @@ class Service:
         meta = self._read(reader.helper_meta, path) or {}
         data = {'file': path, 'tool_call': meta.get('tool_call')}
         with self.store.transaction():
-            session = self._session(ev['runtime'], ev['session'])
+            session, _ = self._launcher(ev['runtime'], ev['session'], ev.get('for'))
             w = self._helper(ev, session)
             kind = self._kind(ev.get('agent_type') or meta.get('type'))
             if not ev.get('stop_hook_active') and self._to_hold(w, kind):
@@ -6530,15 +6558,15 @@ class Service:
         parent_id = row['runtime_id'] if row else self._pi_read(reader.session_id, parent_file)
         meta = self._pi_read(reader.helper_meta, path) or {}
         with self.store.transaction():
-            session = self._session('pi', parent_id)
-            if not row:
+            session, kind = self._launcher('pi', parent_id, ev.get('for'))
+            if not row and not ev.get('for'):
                 self.store.update_worker(session['id'], data={'file': parent_file})
             w, added = self.store.worker_for('pi', ev['session'], mode='subagent', kind=HELPER_KIND,
                                              name='pi helper %s' % ev['session'], parent_id=session['id'],
                                              scope_id=session['scope_id'])
             if added:
                 data = {'started': now(), 'file': path, 'tool_call': meta.get('tool_call')}
-                w = self.store.update_worker(w['id'], kind=self._kind(meta.get('type')),
+                w = self.store.update_worker(w['id'], kind=self._kind(kind or meta.get('type')),
                                              data={k: v for k, v in data.items() if v is not None})
             if not self._to_hold(w):
                 return {'text': 'not held', 'hold': False}

@@ -35,6 +35,9 @@
 //   helper (PI_SUBAGENT_CHILD, where pi loads a discovered extension), and
 //   under the marker of a check's run (RS_TRACK_CHECK), which is not a session;
 //   and it posts nothing for a session whose own file is a child's.
+// - rs-role's own pi session (its PI_SUBAGENT_CHILD, with RS_TRACK_FOR) only
+//   launches a helper for another session, and is none of the record: its end
+//   alone is told, by which the service ends that helper.
 // - Waking: the service writes the number of the latest event recorded for
 //   the session (a check of a finding it raised ended) into the session's
 //   own file `wake/pi-<session id>` under its data folder (RS_TRACK_DATA_DIR
@@ -101,6 +104,10 @@ export function standsDown(env: Record<string, string | undefined>, file: string
 	return Boolean(env.PI_SUBAGENT_CHILD) || Boolean(env.RS_TRACK_CHECK) || child;
 }
 
+export function onlyLaunches(env: Record<string, string | undefined>): boolean {
+	return env.PI_SUBAGENT_CHILD === "rs-role" && Boolean(env.RS_TRACK_FOR);
+}
+
 export function hookPath(env: Record<string, string | undefined>): string {
 	return env.RS_TRACK_HOOK || HOOK;
 }
@@ -141,8 +148,9 @@ function text(f: () => unknown): string {
 }
 
 export default function (pi: any) {
-	if (standsDown(process.env, "")) return;
-	const isChild = (ctx: any) => standsDown(process.env, text(() => ctx?.sessionManager?.getSessionFile?.()));
+	const launches = onlyLaunches(process.env);
+	if (standsDown(process.env, "") && !launches) return;
+	const isChild = (ctx: any) => !launches && standsDown(process.env, text(() => ctx?.sessionManager?.getSessionFile?.()));
 	const hook = hookPath(process.env);
 	let told = false;
 	const tell = (ctx: any, why: string) => {
@@ -175,6 +183,19 @@ export default function (pi: any) {
 			tell(ctx, String(e?.message ?? e));
 		}
 	};
+	const ended = (ctx: any) => {
+		try {
+			if (isChild(ctx)) return;
+			const args = argsFor("session-end", ctx);
+			if (!args) return tell(ctx, "pi gave no session id at session-end");
+			const r = spawnSync("setsid", ["-f", hook, ...args], { stdio: "ignore" });
+			if (r.error || r.status !== 0) tell(ctx, `${hook} could not be started at the session's end`);
+		} catch { /* never into pi */ }
+	};
+	if (launches) {
+		pi.on("session_shutdown", (_e: any, ctx: any) => ended(ctx));
+		return;
+	}
 	// The start, waited for: its text, or undefined when the post failed (told).
 	const started = (ctx: any): string | undefined => {
 		try {
@@ -269,12 +290,6 @@ export default function (pi: any) {
 	};
 	pi.on("session_shutdown", (_e: any, ctx: any) => {
 		wakeStop();
-		try {
-			if (isChild(ctx)) return;
-			const args = argsFor("session-end", ctx);
-			if (!args) return tell(ctx, "pi gave no session id at session-end");
-			const r = spawnSync("setsid", ["-f", hook, ...args], { stdio: "ignore" });
-			if (r.error || r.status !== 0) tell(ctx, `${hook} could not be started at the session's end`);
-		} catch { /* never into pi */ }
+		ended(ctx);
 	});
 }

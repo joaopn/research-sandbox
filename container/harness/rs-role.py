@@ -1,11 +1,12 @@
 # The body of rs-role: run one of RS's helper roles on the agent chosen for it, as
 # a real subagent of that agent, and print its final report. RS's harness
 # installer writes it to ~/.local/bin/rs-role, only when a role has a chosen
-# agent, as a shebang, the two lines setting
+# agent, as a shebang, the lines setting
 #   ROLE_AGENTS         {"doer": "claude", "pi" or "", "checker": ...}: the
 #                       roles this project has (also analyst and surveyor)
 #   ROLE_CLAUDE_MODELS  the Claude model each role names ("" = none: the
 #                       subagents' model in Claude's settings)
+#   TRACKING            1 in a project with a tracking service (a lab project)
 # and then this text.
 #
 #   rs-role [--on <claude|pi>] <role> <brief file>
@@ -34,6 +35,9 @@ import time
 
 AGENT_NAMES = {"claude": "Claude Code", "pi": "pi"}
 PI_HOME = "~/.local/share/pi-agent/agent"      # unless PI_CODING_AGENT_DIR
+# Tells a lab project's tracking service whose helper the role is, as
+# <runtime>:<session id>:<role> (LAUNCHED_FOR in its service.py).
+TRACK_FOR = "RS_TRACK_FOR"
 # Where the installer keeps each agent's own definition of a role whose chosen
 # agent is the other one: no session of that agent reads these.
 CLAUDE_KEPT_ROLES = "~/.claude/rs/role-agents"          # <role>.json
@@ -196,7 +200,19 @@ def agent_env():
     return {k: v for k, v in os.environ.items()
             if (not k.startswith("CLAUDE_CODE_") or k == "CLAUDE_CODE_OAUTH_TOKEN")
             and k not in ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT",
-                          "PI_SUBAGENT_PARENT_SESSION")}
+                          "PI_SUBAGENT_PARENT_SESSION", "PI_SESSION_ID", "PI_SESSION_FILE")}
+
+
+def launching_session(role):
+    """The session that runs this command, as <runtime>:<id>. pi's shell gives
+    a command its session's id; the command of an agent file gets it as the
+    parent's."""
+    claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    pi = os.environ.get("PI_SUBAGENT_PARENT_SESSION") or os.environ.get("PI_SESSION_ID")
+    if bool(claude) == bool(pi):
+        raise Failed(f"cannot tell which session launches the {role}, so its work could not be recorded: "
+                     "ask a session of Claude Code or pi to launch it")
+    return f"claude:{claude}" if claude else f"pi:{pi}"
 
 
 def not_signed_in(agent, role):
@@ -224,8 +240,9 @@ def run_pi(exe, role, brief, folder, kept):
     # In the background, as a session of pi's launches a role: pi ends a /run in
     # the foreground after 30 minutes, whatever deadline the role's file sets.
     message += " --bg"
-    # Any value but "1" in PI_SUBAGENT_CHILD changes one thing: RS's activity
-    # recorder does not count this session in the sidebar.
+    # Any value but "1" in PI_SUBAGENT_CHILD keeps this session out of two of
+    # RS's records: the sidebar's activity, and a lab project's sessions
+    # (rs-track.ts knows it by this very value).
     # --no-tools is this session's only (the role has its own): a notice about
     # the run can wake its model, which must not act on the role's work. pi
     # launches a role that names MCP servers, as the analyst does, only from a
@@ -400,6 +417,8 @@ def run_role(role, source, on):
     if (role, agent) == ("surveyor", "pi"):
         # pi would find rs-role's own file for the role, and run it on Claude Code.
         raise Failed("pi has no surveyor: it runs on Claude Code only")
+    if TRACKING:
+        os.environ[TRACK_FOR] = f"{launching_session(role)}:{role}"
     brief = read_brief(source)
     exe = shutil.which(agent, path=os.path.expanduser("~/.local/bin") + os.pathsep
                        + os.environ.get("PATH", ""))

@@ -29,9 +29,13 @@ every other event it prints nothing but the rewritten command. It never stops th
 answer within its deadline, or refuses, it prints one line on standard error and exits 1 (never 2, which would
 block a stop); the session starts without the text then. A Claude Code session's start that fails so exits 0
 instead, with the sentence pi's extension shows the user (that the session's work is not being recorded, and why)
-as `systemMessage`. Under the marker of a check's run it does
-nothing at all. Python standard library only; it imports nothing of the service, and loads the HTTP client only when
-it posts, so that the hook before every shell command stays small.
+as `systemMessage`. Under the marker of a check's run it does nothing at all.
+
+A helper that runs through `rs-role` carries RS_TRACK_FOR (the session it was launched for and its role), which goes with
+its events as `for`. Claude Code runs it in a session of rs-role's own, whose own moments are not posted.
+
+Python standard library only; it imports nothing of the service, and loads the HTTP client only when it posts, so that
+the hook before every shell command stays small.
 """
 import json
 import os
@@ -48,6 +52,7 @@ PORT_VARIABLE = 'RS_TRACK_PORT'        # another port (tests)
 HELPER_VARIABLE = 'RS_TRACK_SUBAGENT'  # the stamp: who runs the command, read by the service from rs-track's call
 CHECK_MARKER = 'RS_TRACK_CHECK'        # set in the environment of a check's run, which is not a session
 ROLE_VARIABLE = 'RS_TRACK_ROLE'        # the role a session-role shortcut starts the agent in (service.py's)
+FOR_VARIABLE = 'RS_TRACK_FOR'          # set by rs-role: the session its helper was launched for (service.py's)
 START_EVENT = 'session-start'          # the one event whose answer is printed (besides a helper's hold)
 
 EXIT_HOOK_FAILED = 1   # the event was not kept; a hook error that never blocks the agent (2 would)
@@ -131,6 +136,8 @@ def post(event, show=None, held=None):
     import http.client
     if event['event'] == START_EVENT and os.environ.get(ROLE_VARIABLE):
         event['role'] = os.environ[ROLE_VARIABLE]
+    if os.environ.get(FOR_VARIABLE):
+        event['for'] = os.environ[FOR_VARIABLE]
     try:
         port = int(os.environ.get(PORT_VARIABLE, PORT))
         if not 0 < port < 65536:
@@ -229,6 +236,8 @@ def from_claude(raw):
         return stamp(hook)
     if name not in CLAUDE_EVENTS:
         return fail('the hook event %r is not one the tracking service keeps; nothing was kept.' % (name,))
+    if os.environ.get(FOR_VARIABLE) and name not in CLAUDE_HELPER_EVENTS:
+        return EXIT_DONE
     session = hook.get('session_id')
     if not (isinstance(session, str) and session):
         return fail('the %s hook named no session; nothing was kept.' % name)
