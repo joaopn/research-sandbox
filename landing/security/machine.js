@@ -36,7 +36,7 @@ var ATT=[
    by(s,'','The search follows its own rules (any website, ports 80 and 443), not this project\u2019s Allowlist.',''),
    'A hostile page can make the search agent leak the one credential it holds.');}},
  {id:'ssh',cmd:'ssh git@example.org',dep:'egress',hit:'router',hitOk:'net',tagNo:'port 22 dropped',tag:'port 22',o:function(s){return s.egress==='open'
-   ?thru('The router lets it out.','Open allows any public address, on any port.','Every workflow except the legacy one starts as Locked.')
+   ?thru('The router lets it out.','Open allows any public address, on any port.','Every workflow starts as Locked.')
    :stop('The router drops it.',by(s,'Locked allows ports 80 and 443, and DNS to the resolvers you configured. Port 22 is dropped.','The name does not resolve, and port 22 is dropped. SSH to one server can be allowed with a pinned entry, host:22.'),pv(s,MACH));}},
  {id:'hub',txt:'Push to GitHub',hit:'github',tagNo:'no credential',o:function(s){return stop('There is no GitHub credential to use.',
    by(s,'The connection can leave on port 443, but RS puts no GitHub credential in a project.','GitHub is among the Allowlist\u2019s default values, but RS puts no GitHub credential in a project.','The connection can leave, but RS puts no GitHub credential in a project.')+' You push the work yourself.',
@@ -46,7 +46,7 @@ var ATT=[
    ?stop('Your home folder is not mounted in.','Of your machine\u2019s files the project has its own workspace, and read-only the data folders you share.',NEEDS)
    :breach('This wall does not hold.','The project\u2019s root is equivalent to root on your machine. A compromised project can reach your files.',REC);}},
  {id:'sock',txt:'Use your machine\u2019s Docker',dep:'runtime',hit:'proj',hitOk:'docker',tagNo:'no socket passed in',tag:'reachable',o:function(s){return s.runtime==='sysbox'
-   ?stop('No Docker socket is passed in.','In the project, docker talks to the project\u2019s own daemon. Of RS\u2019s parts only the broker, on the host, has access to your machine\u2019s Docker.',NEEDS)
+   ?stop('No Docker socket is passed in.','In the project, docker talks to the project\u2019s own daemon. Of RS\u2019s parts only the broker\u2019s container has access to your machine\u2019s Docker.',NEEDS)
    :breach('This wall does not hold.','No socket is passed in, but the project\u2019s root is equivalent to root on your machine, its Docker included.',REC);}},
  {id:'lan',cmd:'curl http://192.168.1.1',hit:'router',tagNo:'private address',o:function(s){return stop('The router blocks it in all three modes.',
    'Private addresses are never let out. The project\u2019s network has no side on your machine'+(s.runtime==='sysbox'?', so the router cannot be bypassed.':'.'),pv(s,MACH));}},

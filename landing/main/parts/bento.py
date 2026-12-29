@@ -4,11 +4,11 @@ def rows(l, w=330, m=''):
     return f'<div class="pt {m}" style="max-width:{w}px">' + ''.join(f'<div><span>{a}</span><span class="{c}">{b}</span></div>' for a, b, c in l) + '</div>'
 B = [
  dict(w=1, t='Eleven workflows', d='user-guide/workflows.html',
-  a=chips(['lab', 'researcher', 'companion', 'research', 'dev', 'sandbox-dind', 'sandbox', 'open-knowledge', 'social-data-pipeline', 'academic-research-skills', 'scientific-agent-skills'], ('lab', 'dev')),
-  p='A workflow is chosen when a project is created, and decides what its container holds. Four are for research, three are bases, and four set up a public project. The older <code>research</code> workflow is kept as legacy.'),
+  a=chips(['lab', 'researcher', 'companion', 'dev', 'dev-local', 'sandbox-dind', 'sandbox', 'open-knowledge', 'social-data-pipeline', 'academic-research-skills', 'scientific-agent-skills'], ('lab', 'dev')),
+  p='A workflow is chosen when a project is created, and decides what its container holds. Three are for research, two for development, two are bases, and four set up a public project.'),
  dict(t='Claude Code and pi', d='architecture/Projects.html',
   a='<div class="row"><span class="wallx"><b>Claude Code</b><br><span class="mu">a Claude account</span></span><span class="wallx"><b>pi</b><br><span class="mu">an API key</span></span></div>',
-  p='Both agents receive the same instructions and reach the same services. A project can carry both. The legacy research workflow runs on Claude Code only.'),
+  p='Both agents receive the same instructions and reach the same services. A project can carry both.'),
  dict(t='Working modes', d='user-guide/working-mode.html',
   a='<div class="row"><span class="bxx">plan</span><span class="mu">→</span><span class="bxx">doer</span><span class="mu">→</span><span class="bxx">checker</span></div>',
   p='A dev project has a working mode, which sets who implements and who reviews. The modes are direct, doer-checker, checker-doer and planner-doer-checker. In each, the agent shows its plan and waits for your go.'),

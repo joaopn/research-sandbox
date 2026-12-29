@@ -33,16 +33,6 @@
   ]
  },
  {
-  "n": "research",
-  "t": "research (legacy)",
-  "g": "research",
-  "d": "The full research workflow: supervisor agent + analysis workers + specialized workers.",
-  "l": "",
-  "x": [
-   "research"
-  ]
- },
- {
   "n": "dev",
   "t": "dev",
   "g": "base",
