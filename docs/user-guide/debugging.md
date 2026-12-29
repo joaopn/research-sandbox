@@ -33,5 +33,3 @@ A `docker exec` that names no user runs as root in a project or a box. Root has 
 docker exec -it -u research rs-project-<proj> bash
 docker exec -it -u research rs-project-<proj> docker exec -it -u worker rs-box-<box> bash
 ```
-
-A project that was not updated since RS works this way still runs such a command as its user; naming the user is right there too.

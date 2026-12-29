@@ -74,8 +74,6 @@ That is the agents' instruction. The service itself lists and hands over a file 
 
 A ticked kind is handed over exactly as the network returned it. A PDF is known by its content, so a web page saved under a PDF's name does not pass as one; the other kinds go by the file name's ending. Any other file is refused with an error that says why, and the service's answers name the kinds it hands over. The operator's own view of a report still names every source's saved file. From the host, `research search settings --file-kinds pdf,csv` replaces the ticked kinds.
 
-A runner from before this setting hands over every file a search saved, whatever is ticked, until it is updated: after updating RS, press **Restart** under Services → Runner. Running and waiting searches end then, and ended ones nobody collected are lost.
-
 ## The plain tier
 
 A search tries the cheapest way first. This first tier has five parts:
@@ -148,7 +146,6 @@ The block is a choice saved in the project. It does not follow the connection to
 
 - **At create** the box is ticked when `search` or `search-vpn` is on the MCP server list. While neither is, it cannot be ticked. Ticking it also ticks both servers under **Extensions & MCPs**, whichever are on the list; each can be unticked again, and the window says when the agent would have no web.
 - **In ⚙** it changes only the block, never the project's servers, which are set on Services → MCP. It can be turned on only while a search server is on the list, and turned off at any time. Nothing restarts.
-- **A project made before this choice** gets it written down at its next Update: on for a `researcher` or `lab` project whose agent is connected to `search`, off for every other.
 
 From the host: `--block-own-web` and `--no-block-own-web` on `research project create` and `project update`. A create there does not connect the agent to the service; `research mcp wire <project> --set search` does. Boxes have no such block. What the block cannot stop: [Limits](Projects.md#what-a-projects-agent-may-do).
 
@@ -198,9 +195,7 @@ When the account is not there, or its token or key cannot be used, Settings says
 
 In the search agent's container, Claude Code sends Anthropic no telemetry or error reports; beside the model's requests it only asks Anthropic for the account's policy limits and the organization's settings.
 
-Settings saved before there were accounts mean the account of the agent and model they name. From the host, `research search settings --account <id> --model <model>` changes the account.
-
-**After the update that adds pi**, `research start --rebuild` brings the broker and the runner to it ([After updating RS](Browser-and-broker.md#after-updating-rs)). While the runner is still on the older version, saving a searcher on pi is refused with that remedy, because the old service would go on searching with Claude; searches on Claude Code are not affected.
+From the host, `research search settings --account <id> --model <model>` changes the account.
 
 ## Provider API keys
 
