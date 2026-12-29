@@ -17,7 +17,7 @@ const SIZE_UNITS = ["bytes", "KB", "MB", "GB"];
 const SIZE_STEP = 1024;
 
 const TEXT = {
-    empty: "No copies here yet. To keep one, open RS, then a project's ⚙ → Project → Save for offline.",
+    empty: "No copies here yet. To keep one, open RS, then a project's ⚙ → General → Save for offline.",
     noCaches: "This browser keeps no offline library for this address.",
     noWorker: "Opening a copy needs the library's helper, which is not running in this page yet. Reload the page.",
     offline: "No network: Refresh needs RS to answer.",
@@ -96,7 +96,7 @@ function errText(body) {
 
 // ---- Refresh: a new copy from RS, replacing the entry ------------------------
 // A lab project's record is read by its tracking service while it runs, or by
-// its reader once stopped: the reader is asked for first, the way ⚙ → Project
+// its reader once stopped: the reader is asked for first, the way ⚙ → General
 // → Save for offline asks (POST /broker/research/reader). For a RUNNING
 // project the broker refuses that request (an {ok:false} answer: the record is
 // read from the project's own service), and that refusal means go on; any

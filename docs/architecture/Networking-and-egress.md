@@ -61,7 +61,7 @@ Projects resolve names through the configured resolvers, by default the public Q
 
 The egress mode is chosen in the create form's Security box (Open, Locked or Allowlist; the Allowlist brings the installation's one list). Every shipped workflow defaults to locked.
 
-The mode can be changed later from the project's ⚙ window, on its Project tab, whether the project runs or not. The change rewrites the router's rules for the project's network range and then the project's record (`container.json`, beside its workspace), which every later start applies. If a stopped project's network was removed, starting the project makes it again with the recorded mode. Switching to locked or to the allowlist also drops the connections the router is tracking for that range, because the router accepts packets of established connections before any per-project rule and would otherwise let them carry on.
+The mode can be changed later from the project's ⚙ window, in its General section, whether the project runs or not. The change rewrites the router's rules for the project's network range and then the project's record (`container.json`, beside its workspace), which every later start applies. If a stopped project's network was removed, starting the project makes it again with the recorded mode. Switching to locked or to the allowlist also drops the connections the router is tracking for that range, because the router accepts packets of established connections before any per-project rule and would otherwise let them carry on.
 
 ## The allowlist filter
 
@@ -95,7 +95,7 @@ Switching away, destroying the project or clearing a range for reuse removes the
 
 ### What was refused
 
-The filter and the resolver write one line for each refusal: the time, the project's address, how the name was asked for (TLS, HTTP or DNS) and the name, nothing else. A recorder in the router folds those lines, every second, into one record per allowlist range: each distinct name with its number of attempts, its last attempt and how it was asked for, at most 200 names, the oldest dropped. A refusal with no usable name (https to a bare address) is counted under one label. The ⚙ Project tab reads the record through the broker and shows it as "Blocked recently", leaving out names the Allowlist admits by now.
+The filter and the resolver write one line for each refusal: the time, the project's address, how the name was asked for (TLS, HTTP or DNS) and the name, nothing else. A recorder in the router folds those lines, every second, into one record per allowlist range: each distinct name with its number of attempts, its last attempt and how it was asked for, at most 200 names, the oldest dropped. A refusal with no usable name (https to a bare address) is counted under one label. The ⚙ window's General section reads the record through the broker and shows it as "Blocked recently", leaving out names the Allowlist admits by now.
 
 ```mermaid
 flowchart LR

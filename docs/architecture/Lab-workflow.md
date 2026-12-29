@@ -201,7 +201,7 @@ flowchart LR
 
 ## Offline copies
 
-A lab project's Research page can be saved as one HTML file that is read with no network and no RS at all: ⚙ → Project → **Save for offline**, for a running project and a stopped one. The browser asks the web interface for `GET /broker/offline/<project>`, a request of the Management session like the web interface's other `/broker/` reads; for a stopped project it first asks for the project's reader, as Services → Research does. The web interface checks that the project is a lab project (its record marker says `tracking: true`) and builds the copy itself:
+A lab project's Research page can be saved as one HTML file that is read with no network and no RS at all: ⚙ → General → **Save for offline**, for a running project and a stopped one. The browser asks the web interface for `GET /broker/offline/<project>`, a request of the Management session like the web interface's other `/broker/` reads; for a stopped project it first asks for the project's reader, as Services → Research does. The web interface checks that the project is a lab project (its record marker says `tracking: true`) and builds the copy itself:
 
 | Part of the copy | Read from |
 |---|---|

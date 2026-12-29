@@ -67,7 +67,7 @@ The evidence copy is what makes a result page last: a finding's notebook output 
 
 ### Offline copies
 
-⚙ → Project → **Save for offline** saves a researcher's or a companion's pages as one HTML file, for a running project and a stopped one (`GET /broker/offline/<project>`, the same request as a lab project's copy; the project's record names its workflow). The web interface builds it from the project's folder on its read-only projects mount, off its event loop, with no reader and nothing asked of the project:
+⚙ → General → **Save for offline** saves a researcher's or a companion's pages as one HTML file, for a running project and a stopped one (`GET /broker/offline/<project>`, the same request as a lab project's copy; the project's record names its workflow). The web interface builds it from the project's folder on its read-only projects mount, off its event loop, with no reader and nothing asked of the project:
 
 | Part of the copy | From |
 |---|---|

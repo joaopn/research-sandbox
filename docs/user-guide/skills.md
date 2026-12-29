@@ -47,7 +47,7 @@ The browser shows a waiting skill in amber:
 To deliver the paper check, connect the project's agent to Aldine:
 
 1. Turn Aldine on under Services → Aldine, if it is not on yet.
-2. In the project's ⚙ → MCP, or on Services → MCP, switch `aldine` on for the project's agent. For a new project, tick it under **Extensions & MCPs** in the New Project window.
+2. In the project's ⚙ → Sharing & MCP, or on Services → MCP, switch `aldine` on for the project's agent. For a new project, tick it under **Extensions & MCPs** in the New Project window.
 
 A running project's agent then has the skill in its next session, and a stopped project's agent has it after the next start. When you disconnect Aldine, the skill is taken away and waits again.
 

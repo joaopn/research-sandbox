@@ -12,7 +12,7 @@ An update to RS's own code (a `git pull`) takes effect in two steps, in this ord
 | Part of RS | Brought live by |
 |---|---|
 | RS itself: its commands, the browser UI, the runner, the container images, and the downloads RS copies into projects (Claude Code, pi with RS's rules extension for it, the editor, the Reader, Node and OpenKnowledge) | `python research.py start --rebuild`. It builds the images, then pulls again each download that reads "stale — re-pull" |
-| What a project gets from RS: its container's image, its instructions, the working-mode and test-policy files, the box tool, the downloads | **Update** the project (⚙ → Project), running or stopped |
+| What a project gets from RS: its container's image, its instructions, the working-mode and test-policy files, the box tool, the downloads | **Update** the project (⚙ → General), running or stopped |
 | One download alone, without a rebuild | **Pull** on its row under Host → Software, or a command such as `python research.py agent pull --agent pi`; then **Update** each project that uses it. For an agent, Update in the project's ⚙ → Agents is enough, which deploys it without a new container |
 
 **Installed [without a checkout](install-without-checkout.md)?** The first step is then to change the version in the compose file and deploy it again, which downloads the images of that version, and then to press **Pull** on each row under Host → Software that reads "stale — re-pull". The second is the same.

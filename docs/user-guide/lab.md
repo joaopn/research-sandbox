@@ -232,7 +232,7 @@ The badge and the buttons follow at the page's next look when the project is sto
 
 ## Saving for offline reading
 
-A lab project's research can be saved as one file that you read without the sandbox: on a laptop on a train, or to send to a colleague. In the project's ⚙ window, open the **Project** tab and press **Save for offline**; it is there for a running project and for one in the "Stopped" fold. The web interface builds the copy, which takes a moment while the button says so, and your browser downloads it as `<project>-<date>-<time>.html` (the date and time it was saved, in UTC).
+A lab project's research can be saved as one file that you read without the sandbox: on a laptop on a train, or to send to a colleague. In the project's ⚙ window, in its **General** section, press **Save for offline**; it is there for a running project and for one in the "Stopped" fold. The web interface builds the copy, which takes a moment while the button says so, and your browser downloads it as `<project>-<date>-<time>.html` (the date and time it was saved, in UTC).
 
 Open the file in any browser, on a computer or a phone, with no network and nothing else installed. It is the project's Research page as it stood when you saved it: Explore with its filters, the Wiki, the Sessions list, every report with its figures, and the Wiki's search. Its bar says **Offline copy** and when it was saved, in place of Running or Stopped.
 

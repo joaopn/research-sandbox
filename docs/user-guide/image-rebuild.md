@@ -7,7 +7,7 @@ nav_order: 21
 
 Edits to `research.py` take effect at the next command (it runs on the host with your Python).
 
-Edits to anything else of RS's code, `cli/` and `webui/` included, take effect after `python research.py start --rebuild`. After rebuilding, *existing* projects keep the version they have, across a stop and start too, until their **Update** (⚙ → Project, or `python research.py project update <name>`), which gives them a new container from the rebuilt images.
+Edits to anything else of RS's code, `cli/` and `webui/` included, take effect after `python research.py start --rebuild`. After rebuilding, *existing* projects keep the version they have, across a stop and start too, until their **Update** (⚙ → General, or `python research.py project update <name>`), which gives them a new container from the rebuilt images.
 
 | Edited path | Rebuild | Reach existing projects |
 |---|---|---|

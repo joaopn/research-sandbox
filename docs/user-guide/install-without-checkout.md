@@ -54,7 +54,7 @@ Then open `https://localhost:7777`, accept the self-signed certificate, and set 
 
 ## Updating
 
-Change the version in the file's `image:` line and deploy it again. This ends the jobs RS is running, such as a create, an Update or a review, so wait until they have finished. When the browser UI is back, press **Pull** on each row under Host → Software that reads "stale — re-pull", then **Update** on each project (⚙ → Project). [After updating RS](after-updating.md) says what an Update does.
+Change the version in the file's `image:` line and deploy it again. This ends the jobs RS is running, such as a create, an Update or a review, so wait until they have finished. When the browser UI is back, press **Pull** on each row under Host → Software that reads "stale — re-pull", then **Update** on each project (⚙ → General). [After updating RS](after-updating.md) says what an Update does.
 
 ## What is different
 

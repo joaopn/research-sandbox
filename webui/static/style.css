@@ -502,25 +502,25 @@ html.mobile .project-rail .rail-separator { cursor: default; }
    Desktop: app.js pins the card in px (position: fixed, centred at open) so
    the corner drag grows it right and down, and sets --config-room-w/-h to the
    room right of and below its top-left, which caps a drag at the window
-   edges. Default width: the section list (--config-tabs-w), the 16px gap, a
-   pane as wide as the Agents model cell and its effort picker need on one
-   line (420px) plus a scrollbar's room (20px), and the card's two 24px side
-   paddings. Default height (--config-win-h): a laptop screen's usable height
-   (768px less the browser's chrome) less a margin; a taller section (Agents)
-   scrolls inside it. The minimum width keeps the list beside a pane at the
-   width every section was laid out for (280px), with the same gap and
-   paddings (64px).
+   edges. Default size: the approved mock's (1080 x 720), wide enough for the
+   tab list and the folder fields in two columns; a taller section scrolls
+   inside it. The left column (--config-tabs-w) holds the section list and,
+   under it, the extensions' badges, "Editor" and "Reader" side by side. The
+   minimum width keeps that column beside a pane at the width every section was
+   laid out for (280px), with the gap (16px) and the card's two 24px paddings.
    The Settings box (.float-settings, app.js renderSettingsInto) takes the same
    section layout: the rules below that it shares name it beside
-   .project-config-box (only the ⚙ window's own rules read the size
-   variables here). */
+   .project-config-box. */
 .project-config-box,
 .float-settings {
-    --config-tabs-w: 130px;
-    --config-win-w: calc(var(--config-tabs-w) + 16px + 420px + 20px + 48px);
-    --config-win-h: 560px;
     font-size: 13px;
     color: var(--fg-base);
+}
+.float-settings { --config-tabs-w: 130px; }
+.project-config-box {
+    --config-tabs-w: 160px;
+    --config-win-w: 1080px;
+    --config-win-h: 720px;
 }
 .float-backdrop .float-box.float-project-config {
     position: fixed;
@@ -560,6 +560,72 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     border-right: 1px solid var(--border);
     padding-right: 8px;
 }
+/* The ⚙ window's left column scrolls as one: the list and the badges. */
+.project-config-box .config-side {
+    flex: 0 0 var(--config-tabs-w);
+    min-width: 0;
+    overflow-y: auto;
+    border-right: 1px solid var(--border);
+    padding-right: 8px;
+}
+.project-config-box .config-tabs { overflow: visible; border-right: none; padding-right: 0; }
+.project-config-box .config-exts {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+}
+.project-config-box .config-ext-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.project-config-box .config-ext {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 3px 9px 3px 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    background: none;
+    color: var(--fg-muted);
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.35;
+    text-align: left;
+    cursor: pointer;
+}
+.project-config-box .config-ext:hover:not(:disabled) { border-color: var(--accent, #4a9eff); }
+.project-config-box .config-ext:disabled { opacity: 0.6; cursor: default; }
+.project-config-box .config-ext[aria-pressed="true"] { color: var(--fg-base); background: var(--bg-active); }
+.project-config-box .config-ext-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1px solid var(--fg-muted);
+}
+.project-config-box .config-ext[aria-pressed="true"] .config-ext-dot {
+    background: var(--status-up);
+    border-color: var(--status-up);
+}
+.project-config-box .config-ext > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.project-config-box .config-ext small { display: block; font-size: 11px; color: var(--fg-muted); }
+.project-config-box .config-ext small:empty { display: none; }
+.project-config-box .config-ext-msg {
+    margin-top: 8px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--fg-muted);
+    overflow-wrap: anywhere;
+}
+.project-config-box .config-ext-ask {
+    margin-top: 8px;
+    padding: 8px;
+    border: 1px solid var(--warn-fg);
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.35;
+}
+.project-config-box .config-ext-msg:empty,
+.project-config-box .config-ext-ask:empty { display: none; }
+.project-config-box .config-ext-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .project-config-box .config-tab,
 .float-settings .config-tab {
     text-align: left;
@@ -596,6 +662,124 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     overflow-y: auto;
     padding-right: 4px;
 }
+/* What a pane shows in columns goes by the pane's own width (@container below). */
+.project-config-box .config-pane { container-type: inline-size; }
+/* A part of a section under its small heading (app.js configGroup), and what
+   the parts hold. */
+.project-config-box .config-group + .config-group {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+}
+.project-config-box .config-group:last-child { padding-bottom: 16px; }
+.project-config-box .config-group-h { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.project-config-box .config-group .config-hint {
+    margin-top: 5px;
+    color: var(--fg-muted);
+    font-size: 12px;
+    line-height: 1.35;
+}
+.project-config-box .config-group .config-hint:empty { display: none; }
+.project-config-box .config-group .config-hint.config-box-warn,
+.project-config-box .config-group .config-hint .config-box-warn { color: var(--warn-fg); }
+.project-config-box .config-group select,
+.project-config-box .config-group input[type="text"],
+.project-config-box .config-group input[type="number"] {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    margin: 0;
+    padding: 6px 8px;
+    font-size: 13px;
+    background: var(--bg-input);
+    color: var(--fg-base);
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+}
+.project-config-box .config-group input:focus { outline: none; border-color: var(--bg-input-focus-border); }
+.project-config-box .config-group .btn { padding: 5px 12px; font-size: 12px; }
+.project-config-box .config-tablist .config-check { break-inside: avoid; }
+.project-config-box .config-egress { margin-bottom: 14px; }
+.project-config-box .config-egress-h { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.project-config-box .config-egress-h > .btn { margin-left: auto; }
+.project-config-box .config-egress .security-cards { display: grid; grid-template-columns: minmax(0, 1fr); }
+.project-config-box .config-egress .security-slot {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px 28px;
+    margin-top: 12px;
+}
+.project-config-box .config-egress .allowlist-heading {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+.project-config-box .config-two { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 28px; }
+.project-config-box .config-fold-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+}
+.project-config-box .config-fold-field.box {
+    grid-template-columns: minmax(90px, 0.45fr) minmax(0, 1fr) auto;
+}
+.project-config-box .config-wire-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px 14px;
+    align-items: center;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--border);
+    overflow-wrap: anywhere;
+}
+.project-config-box .config-wire-row .box-opt-card { padding: 4px 12px; }
+/* A port or an opened app: its name over its address, and its ✕ at the end of a
+   line short enough (620px, the mock's) to see which ✕ is whose. */
+.project-config-box .config-port-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    max-width: 620px;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--border);
+    overflow-wrap: anywhere;
+}
+.project-config-box .config-port-row > .close-tab-btn {
+    background: none;
+    border: none;
+    color: var(--fg-muted);
+    padding: 2px 6px;
+    font-size: 12px;
+    cursor: pointer;
+}
+.project-config-box .config-port-row > .close-tab-btn:hover { color: var(--fg-base); }
+/* The port form: the mode, then the shown form's fields on the same line
+   (their wrappers take no box), and what it says on lines of its own. */
+.project-config-box .config-port-form { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.project-config-box .config-port-form :is(.config-port-page, .pt-claim-form, .config-port-add) { display: contents; }
+.project-config-box .config-port-form :is(select, input) { flex: 1 1 125px; }
+.project-config-box .config-port-form :is(.config-hint, .pt-claim-err) { flex-basis: 100%; margin-top: 0; }
+.project-config-box .pt-claim-err:empty { display: none; }
+/* A section with an Apply bar (app.js configApplyBar): the bar stays at the
+   bottom of the pane while the section scrolls under it. */
+.project-config-box .config-apply-page { min-height: 100%; display: flex; flex-direction: column; }
+.project-config-box .config-foot {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: auto;
+    padding: 10px 0 2px;
+    background: var(--bg-card);
+    border-top: 1px solid var(--border);
+}
+.project-config-box .config-foot-msg { flex: 1; min-width: 0; color: var(--fg-muted); font-size: 12px; }
+.project-config-box .research-switch-box { gap: 14px 28px; padding-bottom: 16px; }
+.project-config-box .research-switches { flex-basis: 230px; }
+.project-config-box .research-switch-box .hint { color: var(--fg-muted); }
+.project-config-box .research-switch-box .research-lock { color: var(--warn-fg); }
 .project-config-box .config-pane > .config-section + .config-section,
 .float-settings .config-pane > .config-section + .config-section { margin-top: 10px; }
 .project-config-box .config-section-label,
@@ -617,7 +801,7 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .project-config-box .config-check input,
 .float-settings .config-check input { cursor: pointer; }
 .project-config-box .config-check.floor { opacity: 0.6; cursor: default; }
-/* ⚙ → Alerts while Settings → General → "Alert me for every project" is on:
+/* ⚙ → General → Alerts while Settings → General → "Alert me for every project" is on:
    the tick is on, disabled and greyed with its label. */
 .project-config-box .mgmt-check.alerts-all { opacity: 0.6; cursor: default; }
 .project-config-box .config-empty { color: var(--fg-faint); font-size: 12px; }
@@ -630,7 +814,7 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     overflow-wrap: anywhere;
     user-select: all;
 }
-/* A setting row (Extensions, Agents, Ports …): name, a muted state word,
+/* A setting row (Agents): name, a muted state word,
    then its buttons, spaced apart; the row wraps inside its box. */
 .project-config-box .config-box-row {
     display: flex;
@@ -644,12 +828,6 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 /* A setting row whose buttons do not fit (Agents: Update + Add) wraps them to
    the right-hand side of the next line, not under the name. */
 .project-config-box .config-box-row:has(> .config-box-meta) { justify-content: flex-end; }
-/* A port row (Ports list, Opened apps) keeps a long label and its ✕ on one line:
-   a zero basis lets the label wrap beside the ✕ instead of pushing it down. */
-.project-config-box .config-box-row:has(> .close-tab-btn) > .config-box-name { flex-basis: 0; }
-.project-config-box .config-box-row > .close-tab-btn { flex-shrink: 0; }
-/* The address still takes its own full-width line under the label. */
-.project-config-box .config-box-row > .config-port-addr { flex-basis: 100%; }
 .project-config-box .config-hint,
 .float-settings .config-hint {
     margin-top: 8px;
@@ -663,20 +841,33 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .project-config-box .config-hint,
 .create-card .error,
 .op-check.warn { white-space: pre-line; }
-/* ⚙ → Project: one block per action (Update, Destroy, Remove from sidebar),
-   its button with the line saying what it does under it. */
+/* ⚙ → General → Project: one row per action (Save for offline, Update, Destroy,
+   Remove from sidebar), its button and the line saying what it does. */
 .project-config-box .config-action {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-    padding: 4px 2px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    align-items: center;
+    gap: 4px 14px;
+    padding: 7px 0;
 }
-.project-config-box .config-action + .config-action { margin-top: 8px; }
+.project-config-box .config-action > button { white-space: nowrap; }
 .project-config-box .config-action-text {
     color: var(--fg-muted);
     font-size: 12px;
     line-height: 1.3;
+}
+/* A wide pane. 560px: two columns of 266px with the 28px gap still hold the
+   longest tab names and a folder field with its Save (a container query takes
+   no custom property, so the number stands here). After the rules it
+   widens, which are as specific. */
+@container (min-width: 560px) {
+    .project-config-box .config-tablist { columns: 2; column-gap: 28px; }
+    .project-config-box .config-egress .security-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .project-config-box .config-egress .security-slot,
+    .project-config-box .config-two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .project-config-box .config-action { grid-template-columns: 150px minmax(0, 1fr); }
+    .project-config-box .config-wire-row { grid-template-columns: 170px minmax(0, 1fr); }
 }
 
 .project-rail .project.up .status-dot { background: var(--status-up); }
@@ -2117,7 +2308,8 @@ html.mobile .box-collapse-head { padding: 8px 0; }
     box-shadow: inset 0 0 0 1px var(--accent, #4a9eff);
 }
 .box-opt-name { white-space: nowrap; }
-/* The Security box (New Project window's Settings, the ⚙ Project tab): a
+/* The Security box (New Project window's Settings; in ⚙ → General its cards
+   alone, .security-plain): a
    bordered box captioned Security holding one single-select .box-opt-card per
    egress mode, its description wrapping under its name. The cards share the
    row from an equal basis and stack when the box is too narrow for two. */
@@ -2142,8 +2334,6 @@ html.mobile .box-collapse-head { padding: 8px 0; }
     gap: 2px;
 }
 .security-card-desc { font-size: 12px; color: var(--fg-muted); }
-/* In the ⚙ Project tab's Egress row the box takes its own line. */
-.project-config-box .config-box-row > .security-box { flex-basis: 100%; margin-bottom: 0; }
 /* The Allowlist's read-only view under the Security box's badges, and its
    editable list in Host → Defaults. Self-scoped classes only: the list's text
    field is an .allowlist-input, never a bare input, so a .field around it
@@ -2180,10 +2370,9 @@ html.mobile .box-collapse-head { padding: 8px 0; }
    and so does each line of what a save did to the allowlist projects. */
 .mgmt-settings-row > .mgmt-settings-hosts,
 .mgmt-settings-row > .mgmt-settings-push { flex-basis: 100%; }
-/* "Blocked recently" (the ⚙ Project tab, an allowlist project): its own line
-   under the Egress row, its heading and Refresh on one line, then one
+/* "Blocked recently" (⚙ → General, an allowlist project): beside the
+   Allowlist, its heading and Refresh on one line, then one
    .allowlist-row per refused name with its Allow. */
-.project-config-box .config-box-row > .blocked-panel { flex-basis: 100%; margin-top: 6px; }
 .blocked-head { display: flex; align-items: center; gap: 8px; }
 .blocked-head > .allowlist-heading { margin-bottom: 0; }
 .blocked-noname { color: var(--fg-muted); font-size: 13px; font-style: italic; }
@@ -2211,28 +2400,14 @@ html.mobile .box-collapse-head { padding: 8px 0; }
     white-space: pre-line;
     margin: 2px 0 6px;
 }
-/* The ⚙ Box folders path field: the box window's input look, full width. */
-.project-config-box .config-folders-input {
-    width: 100%;
-    box-sizing: border-box;
-    margin-top: 6px;
-    padding: 6px 8px;
-    background: var(--bg-input);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    color: var(--fg-base);
+/* The ⚙ folder fields hold paths. */
+.project-config-box .config-group .config-folders-input {
     font-family: ui-monospace, Menlo, Consolas, monospace;
-    font-size: 13px;
 }
-.project-config-box .config-folders-input:focus {
-    outline: none;
-    border-color: var(--bg-input-focus-border);
-}
-html.mobile .project-config-box .config-folders-input { font-size: 16px; }
+html.mobile .project-config-box .config-group :is(select, input) { font-size: 16px; }
 .project-config-box .config-box-warn { color: var(--warn-fg); }
 /* Box agents sits under the Agents box's own controls, not beside a section. */
 .project-config-box .config-box-agents { margin-top: 10px; }
-.project-config-box .config-save-row { justify-content: flex-end; }
 .box-settings .mgmt-check {
     display: inline-flex;
     align-items: center;
@@ -3727,8 +3902,9 @@ html.mobile .term-keybar .key.active {
 /* The ⚙ window on a phone: the floating boxes' full-width sheet at the
    screen's height, no drag corner, not pinned; the section list becomes one
    scrollable row of tabs over the pane (a left column would take a third of a
-   phone's width). It is the mobile enable/disable surface for the
-   whitelisted tabs (Editor/Reader live in Extensions). */
+   phone's width), and the extensions' badges a second row under it. It is the
+   mobile enable/disable surface for the whitelisted tabs (the Editor's and the
+   Reader's badges). */
 html.mobile .float-backdrop .float-box.float-project-config {
     position: static;
     resize: none;
@@ -3741,7 +3917,34 @@ html.mobile .float-backdrop .float-box.float-project-config {
 }
 html.mobile .project-config-box .config-layout,
 html.mobile .float-settings .config-layout { flex-direction: column; gap: 10px; }
-html.mobile .project-config-box .config-tabs,
+html.mobile .project-config-box .config-side {
+    flex: 0 0 auto;
+    overflow: visible;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 0 0 6px;
+}
+html.mobile .project-config-box .config-tabs {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+html.mobile .project-config-box .config-exts {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0 8px;
+    margin-top: 6px;
+    padding-top: 6px;
+}
+html.mobile .project-config-box .config-exts > .config-section-label { margin-bottom: 0; }
+html.mobile .project-config-box .config-ext-row { flex-wrap: nowrap; overflow-x: auto; padding: 2px; }
+html.mobile .project-config-box .config-ext { flex: 0 0 auto; white-space: nowrap; padding: 5px 11px 5px 10px; }
+html.mobile .project-config-box .config-ext small:not(:empty) { display: inline; margin-left: 4px; }
+html.mobile .project-config-box .config-ext-msg,
+html.mobile .project-config-box .config-ext-ask { grid-column: 1 / -1; margin-top: 6px; }
+html.mobile .project-config-box .config-fold-field.box { grid-template-columns: minmax(0, 1fr) auto; }
+html.mobile .project-config-box .config-fold-field.box > select { grid-column: 1 / -1; }
 html.mobile .float-settings .config-tabs {
     flex: 0 0 auto;
     flex-direction: row;
@@ -3769,7 +3972,7 @@ html.mobile .float-settings .config-reset-btn { align-self: flex-start; }
 /* 16px fields and dropdowns stop iOS Safari's auto-zoom-on-focus (fires below
    16px), which otherwise leaves the page zoomed. A rule for one kind of field
    that names two classes outranks the first line: it needs its own line here
-   (.config-folders-input has its phone rule beside its own). The terminal's
+   (the ⚙ window's fields have their phone rule beside their own). The terminal's
    hidden textarea is xterm's own and keeps its size. */
 html.mobile select, html.mobile input { font-size: 16px; }
 html.mobile .allowlist-list .allowlist-input { font-size: 16px; }

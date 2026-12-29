@@ -22,7 +22,7 @@ Untested. Sysbox is Linux only, and whether DIND-under-`--privileged` works on y
 <details markdown="1">
 <summary><strong>How do I share results with collaborators?</strong></summary>
 
-For a lab, researcher or companion project, **Save for offline** (⚙ → Project) gives you one file with the research, which anyone can read in a browser without RS (see [Lab projects](lab.md#saving-for-offline-reading) and [Workflows](workflows.md#saving-for-offline-reading)). The data, scripts and figures are plain files in `projects/<proj>/workspace/` of the [data folder](on-disk.md#the-data-folder). Copy them, sync them, commit them — whatever your group does.
+For a lab, researcher or companion project, **Save for offline** (⚙ → General) gives you one file with the research, which anyone can read in a browser without RS (see [Lab projects](lab.md#saving-for-offline-reading) and [Workflows](workflows.md#saving-for-offline-reading)). The data, scripts and figures are plain files in `projects/<proj>/workspace/` of the [data folder](on-disk.md#the-data-folder). Copy them, sync them, commit them — whatever your group does.
 
 </details>
 
@@ -36,6 +36,6 @@ Yes — `--dind privileged` falls back to running the project's container with `
 <details markdown="1">
 <summary><strong>How do I migrate existing projects after editing RS's code?</strong></summary>
 
-Run `python research.py start --rebuild`, then **Update** each project (⚙ → Project, or `python research.py project update <name>`). The project gets a new container from the rebuilt image; its workspace, sign-ins, inner Docker and what was installed outside `/workspace` are kept; untick **Keep what was installed outside /workspace** (`--fresh`) for a clean container. A stop and start keeps the version the project has. See [After updating RS](after-updating.md).
+Run `python research.py start --rebuild`, then **Update** each project (⚙ → General, or `python research.py project update <name>`). The project gets a new container from the rebuilt image; its workspace, sign-ins, inner Docker and what was installed outside `/workspace` are kept; untick **Keep what was installed outside /workspace** (`--fresh`) for a clean container. A stop and start keeps the version the project has. See [After updating RS](after-updating.md).
 
 </details>

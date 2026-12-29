@@ -38294,7 +38294,7 @@ def dev_detach(req: "DevDetachRequest", _progress=None) -> DevDetachResult:  # t
     if _project_is_local(req.project):
         die(f"project {req.project!r} is a local dev project: its repository "
             f"on the shared Gitea belongs to it and cannot be detached. "
-            f"Destroying the project (its ⚙ window, on the Project tab) "
+            f"Destroying the project (its ⚙ window, under General) "
             f"archives the repository; its history is kept in Gitea")
     _require_rs_commands(container_name_for(req.project))
     entries = [e for e in gitea.project_entries(req.project)

@@ -51,9 +51,10 @@ const RAIL_WIDTH_MAX = 480;
 // The ⚙ project window's width and height after the operator dragged its
 // corner (one size for every project's window; the defaults live in
 // style.css). Kept apart, so a window only ever dragged wider keeps the
-// default height.
-const CONFIG_PANEL_WIDTH_KEY = "rs-webui-config-panel-width";
-const CONFIG_PANEL_HEIGHT_KEY = "rs-webui-config-panel-height";
+// default height. A size dragged under the narrower window these sections had
+// before is under other names and is not read.
+const CONFIG_PANEL_WIDTH_KEY = "rs-webui-project-window-width";
+const CONFIG_PANEL_HEIGHT_KEY = "rs-webui-project-window-height";
 // Settings → Sidebar, kept in this browser. SIDEBAR_SERVICES_KEY: the
 // services that get their own sidebar entry and their order, a JSON list of
 // {key, on} (sidebarServices decodes it tolerantly). HOST_STATS_SHOWN_KEY:
@@ -3221,7 +3222,7 @@ function renderSettingsInto(view) {
 }
 
 const OFFLINE_LIBRARY_HINT =
-    "Keeps, in this browser, the copies you save with a project's ⚙ → Project → Save for "
+    "Keeps, in this browser, the copies you save with a project's ⚙ → General → Save for "
     + "offline, readable with no network. Installed as an app, RS opens on it when there is no network.";
 
 // Settings → Offline library: one line and the button to the library page
@@ -3282,7 +3283,7 @@ const UNLOCK_LANDING_HINT =
     + "can still be chosen; a project that is gone or stopped falls back to the welcome page.";
 const ALERT_ALL_HINT =
     "Every project, including ones created later, alerts you when a session hands back. "
-    + "While this is on, each project's ⚙ → Alerts shows its tick on and greyed.";
+    + "While this is on, each project's ⚙ → General shows its tick on and greyed.";
 const ALERT_SOUND_HINT =
     "A short tone with the corner notice. Browsers stay silent until you have clicked "
     + "somewhere in the page once after loading it.";
@@ -4747,7 +4748,7 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
             el("h3", { class: "mgmt-infra-title" }, ["Wiring"])]);
     if (!wiring) {
         section.appendChild(el("div", { class: hintClass }, [one
-            ? "The wiring could not be read. Open this window again to try again."
+            ? "The servers could not be read. Open this window again to try again."
             : "The wiring could not be read. Refresh to try again."]));
         return section;
     }
@@ -4779,15 +4780,14 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
         !one ? "Click a server to switch it on or off for a project’s agent or one of "
             + "its boxes; a highlighted one is on, and each click saves. An agent "
             + "sees a change in its next session."
-            : "Click a server to switch it on or off for this project’s agent or one "
-            + "of its boxes; a highlighted one is on, and each click saves. An agent "
-            + "sees a change in its next session."]));
+            : "Click a server to switch it on or off. An agent sees the change in its "
+            + "next session."]));
     // What is left of a server no longer on the list has no `run` and cannot be wired.
     const listed = servers.filter((s) => s.kind !== "run" || s.run);
     if (!targets.length || !listed.length) {
         section.appendChild(el("div", { class: hintClass }, [
             !listed.length ? "Add a server first."
-            : one ? "This project has no container on the host, so there is nothing to wire."
+            : one ? "This project has no container, so there is nothing to switch on."
             : "There is no project to wire yet."]));
         return section;
     }
@@ -4801,13 +4801,17 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
     // Those of a row's servers that are no longer on the list, as badges too: a
     // click switches one off.
     const gone = (row) => confirmed(row).gone || [];
+    const goneNote = (name) => one
+        ? el("div", { class: "config-box-warn" }, [
+            name + " no longer exists. Click it to switch it off."])
+        : el("div", {}, [name + ": this server no longer exists. Click it to switch it off."]);
     const notes = (row) => {
-        const lines = gone(row).map((name) =>
-            name + ": this server no longer exists. Click it to switch it off.");
+        const lines = [];
         if (!row.wirable) {
-            lines.push("This project was made before boxes could reach "
-                       + "the MCP gateway: Update it first (after Rebuild all "
-                       + "under Host → Software).");
+            lines.push(one ? "Update the project first (after Rebuild all under Host → Software)."
+                : "This project was made before boxes could reach "
+                  + "the MCP gateway: Update it first (after Rebuild all "
+                  + "under Host → Software).");
         }
         if (row.answer) lines.push(...mcpAppliedLines(row.answer));
         else if (confirmed(row).servers.length) {
@@ -4835,6 +4839,7 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
         }
         for (const [name, btn] of addAll || []) btn.disabled = !lacking(name).length;
         row.note.replaceChildren(
+            ...gone(row).map(goneNote),
             ...notes(row).map((l) => el("div", {}, [l])),
             ...(row.error ? [el("div", { class: "mcp-test-bad" }, [row.error])] : []));
     };
@@ -4856,7 +4861,7 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
                 if (status === 401) {
                     // The clicks still waiting are dropped. Not awaited: the page
                     // the sign-in lands on waits for these saves to end.
-                    if (table.isConnected) {
+                    if (section.isConnected) {
                         if (one) one.onSignedOut();
                         else renderMgmtLogin(view, view.__rsRender || renderMcpInto);
                     }
@@ -4906,31 +4911,41 @@ function mcpWiringSection(view, servers, wiring, onWired, one, addAll) {
     for (const [name, btn] of addAll || []) {
         btn.onclick = () => click(lacking(name).map((row) => ({ row, name, on: true })));
     }
+    // A row's badges over its notes.
+    const badgesOf = (row) => {
+        row.badges = [...listed, ...gone(row).map((name) => (
+            { name, url: "no longer exists" }))].map((srv) => {
+            const badge = el("button", { type: "button", title: srv.url,
+                class: "box-opt-card agent-badge mcp-wire-badge" }, [srv.name]);
+            badge.disabled = !row.wirable;
+            badge.classList.toggle("disabled", !row.wirable);
+            badge.onclick = () => click([{ row, name: srv.name,
+                on: badge.getAttribute("aria-pressed") !== "true" }]);
+            return [srv.name, badge];
+        });
+        row.note = el("div", { class: "mcp-wire-note" });
+        paint(row);
+        return [el("div", { class: "box-opt-cards" }, row.badges.map((b) => b[1])), row.note];
+    };
+    if (one) {
+        section.appendChild(el("div", {}, rows.map((row) =>
+            el("div", { class: "config-wire-row" }, [
+                el("span", {}, [row.box ? "box: " + row.box : el("b", {}, [row.project])]),
+                el("div", {}, badgesOf(row)),
+            ]))));
+        section.appendChild(el("div", { class: hintClass }, ["Add servers under Services → MCP."]));
+        return section;
+    }
     const table = el("table", { class: "mgmt-ptable" }, [
         el("thead", {}, [el("tr", {}, [
             el("th", { scope: "col" }, ["Project"]),
             el("th", { scope: "col" }, ["MCP servers"])])]),
-        el("tbody", {}, rows.map((row) => {
-            row.badges = [...listed, ...gone(row).map((name) => (
-                { name, url: "no longer exists" }))].map((srv) => {
-                const badge = el("button", { type: "button", title: srv.url,
-                    class: "box-opt-card agent-badge mcp-wire-badge" }, [srv.name]);
-                badge.disabled = !row.wirable;
-                badge.classList.toggle("disabled", !row.wirable);
-                badge.onclick = () => click([{ row, name: srv.name,
-                    on: badge.getAttribute("aria-pressed") !== "true" }]);
-                return [srv.name, badge];
-            });
-            row.note = el("div", { class: "mcp-wire-note" });
-            paint(row);
-            return el("tr", { class: "mcp-wire-row" + (row.box ? " mcp-wire-box" : "") }, [
+        el("tbody", {}, rows.map((row) =>
+            el("tr", { class: "mcp-wire-row" + (row.box ? " mcp-wire-box" : "") }, [
                 row.box ? el("td", {}, ["box: " + row.box])
                     : el("td", {}, [el("span", { class: "mgmt-pname" }, [row.project])]),
-                el("td", { class: "mcp-wire-cell" }, [
-                    el("div", { class: "box-opt-cards" }, row.badges.map((b) => b[1])),
-                    row.note]),
-            ]);
-        })),
+                el("td", { class: "mcp-wire-cell" }, badgesOf(row)),
+            ]))),
     ]);
     section.appendChild(el("div", { class: "mgmt-ptable-wrap mcp-wire-wrap" }, [table]));
     return section;
@@ -4948,14 +4963,14 @@ function rerenderMcpTabIfOpen() {
 }
 
 // As the create's own refusal says it (rscore.MCP_GATEWAY_ABSENT): the New
-// Project window's server list and the ⚙ window's MCP section.
+// Project window's server list and the ⚙ window's MCP group.
 const MCP_GATEWAY_NOT_STARTED = "The MCP gateway has not been started yet; use Start in "
     + "Services → MCP first.";
 const MCP_SECTION_SIGNED_OUT = "Your Management sign-in has ended — sign in again under "
     + "Host, then open this window again.";
 
-// ⚙ MCP: this project's rows of Services → MCP's Wiring table (its agent
-// and its boxes), with the same badges,
+// ⚙ → Sharing & MCP, its MCP group: this project's rows of Services → MCP's
+// Wiring table (its agent and its boxes), with the same badges,
 // clicks, saves and notes, in every project state. It reads what the page
 // reads, at open. When nothing can be wired it is one line and no controls:
 // no server on the list, the gateway never started, the Management sign-in
@@ -4995,7 +5010,7 @@ function appendMcpSection(box, project) {
         }
         const servers = Array.isArray(r.servers) ? r.servers : [];
         if (!servers.some((x) => x.kind !== "run" || x.run)) {
-            return line("No MCP servers yet. Add one under Services → MCP first.");
+            return line("No MCP servers yet. Add servers under Services → MCP.");
         }
         if (r.gateway === "absent" || r.gateway === "image_missing") {
             return line(MCP_GATEWAY_NOT_STARTED);
@@ -5338,7 +5353,7 @@ function renderSoftwareScreen(view, result) {
     }
     const distHints = [el("div", { class: "hint" }, [
         "Projects keep the agent versions they have until their Update (⚙ → " +
-        "Project, or ⚙ → Agents for the agents alone); new projects get these.",
+        "General, or ⚙ → Agents for the agents alone); new projects get these.",
     ])];
     if (apps.length) {
         distHints.push(el("div", { class: "hint" }, [
@@ -5976,13 +5991,13 @@ function skillReadButton(skill, cls) {
 
 // The collection as cards under filter chips, for a project (its ⚙ window) and
 // for a new one (the New Project window). `isOn(id)` says what a switch shows,
-// `waits(id)` whether a skill that is on waits for what it needs, and `where`
-// names the project in the card's sentence about that; `flip(id, on)` is a click
+// `waits(id)` whether a skill that is on waits for what it needs, and
+// `needsLine(label, waiting)` is the card's sentence about that; `flip(id, on)` is a click
 // on a switch, `errorOf(id)` the sentence under a card; `installed` are the
 // skills RS installs by itself, shown on and greyed after the others; `note`, a
 // line under the chips. Returns {node, paint}: paint() draws the switches, counts
 // and sentences again on the same elements.
-function skillCards(result, { isOn, waits, where, flip, errorOf, installed = [], note = null }) {
+function skillCards(result, { isOn, waits, needsLine, flip, errorOf, installed = [], note = null }) {
     const { groups, skills } = result;
     let picked = "all";
     const count = (key) => key === "all" ? skills.length + installed.length
@@ -6040,9 +6055,7 @@ function skillCards(result, { isOn, waits, where, flip, errorOf, installed = [],
             c.node.classList.toggle("on", on && !waiting);
             c.node.classList.toggle("wait", waiting);
             const label = c.s.needs && c.s.needs.label;
-            c.needs.textContent = waiting
-                ? `Waiting for ${label}. The agent gets this skill once ${label} is connected to ${where}.`
-                : label && !on ? `Needs ${label} connected to ${where}.` : "";
+            c.needs.textContent = waiting || (label && !on) ? needsLine(label, waiting) : "";
             c.error.textContent = errorOf(c.s.id) || "";
             c.node.style.display = picked === "all" || (picked === "on" ? on : c.s.group === picked)
                 ? "" : "none";
@@ -6081,7 +6094,7 @@ function appendSkillsSection(box, project) {
             return line(skillsReadError(r), retry);
         }
         const result = r.body.result;
-        if (!result.holds) return line(result.holds_why);
+        if (!result.holds) return line("This project type has no skills.");
         skillIds = result.skills.map((s) => s.id);
         skillsTake(project.name, result.on, result.waiting, at);
         const p = skillProject(project.name);
@@ -6089,7 +6102,9 @@ function appendSkillsSection(box, project) {
         const cards = skillCards(result, {
             isOn: (id) => skillIsOn(project.name, id),
             waits: (id) => skillWaits(project.name, id),
-            where: "this project (⚙ → MCP)",
+            needsLine: (label, waiting) => waiting
+                ? `Waiting for ${label}: switch it on in Sharing & MCP.`
+                : `Needs ${label} (Sharing & MCP).`,
             flip: (id, on) => skillFlip(project.name, id, on),
             errorOf: (id) => p.errors.get(id),
             installed: result.installed.filter((s) => s.applies),
@@ -6097,8 +6112,11 @@ function appendSkillsSection(box, project) {
         });
         const paint = () => {
             cards.paint();
-            note.replaceChildren(...skillsAnswerLines(p.answer, result.skills)
-                .map((l) => el("div", {}, [l])));
+            note.replaceChildren(...(p.answer ? [
+                p.answer.state === "pending" ? "Saved. Applied at the project's next start."
+                    : "Saved. An agent has the change in its next session.",
+                ...(p.answer.warnings || []),
+            ] : []).map((l) => el("div", {}, [l])));
         };
         content.replaceChildren(cards.node);
         skillViews.add({ node: content, paint, signedOut });
@@ -6632,7 +6650,7 @@ function mgmtCompare(a, b, key, dir) {
 // state than running or exited — so it has no sidebar row and no ⚙; an
 // orphaned one has Start too. Creating is New
 // Project's job; Start and Stop are on each project's sidebar row; Update and
-// Destroy in its ⚙ → Project (the hint under the table says so).
+// Destroy in its ⚙ → General (the hint under the table says so).
 function renderMgmtTable(view, projects) {
     view.innerHTML = "";
     const refresh = el("button", { class: "btn-small" }, ["Refresh"]);
@@ -6705,7 +6723,7 @@ function renderMgmtTable(view, projects) {
         // project that was not removed is already in the fold, and gets no
         // button). Destroy only on a row the sidebar cannot show
         // (orphaned, or a container stuck created, paused, restarting or
-        // dead): a running or stopped project is destroyed from its ⚙ → Project.
+        // dead): a running or stopped project is destroyed from its ⚙ → General.
         const noSidebarRow = !running && p.state !== "exited";
         const actions = [];
         if (running) {
@@ -6762,7 +6780,7 @@ function renderMgmtTable(view, projects) {
     ]));
     view.appendChild(el("div", { class: "hint mgmt-ptable-hint" }, [
         "Start and stop a project on its row in the sidebar; update or destroy it "
-        + "in its ⚙ → Project. A project whose container is gone (orphaned) is "
+        + "in its ⚙ → General. A project whose container is gone (orphaned) is "
         + "started and destroyed here. Attach brings back a project you removed from "
         + "the sidebar.",
     ]));
@@ -16717,27 +16735,28 @@ function boxShareLine(rows) {
 
 // The ⚙ Project folders line under its field (the long form rides the ⓘ).
 const PROJECT_FOLDERS_SHORT =
-    "Paths in RS's datasets folder, comma-separated. Read-only in the project " +
-    "at /workspace/mnt/<name>/.";
+    "Paths in RS's datasets folder, comma-separated. Read-only at /workspace/mnt/<name>/.";
 
 // The ⓘ beside both fields that take folders in RS's datasets folder (New
 // Project's Share folders, ⚙ Project folders). It names a host command, as the
 // refusal of a link does (rscore._data_level_problem): the maintainer's
 // exception to the no-host-command rule, for these texts only (2026-12-20).
+const DATA_FOLDER_MOUNT =
+    "mkdir my-dataset && sudo mount --bind /path/to/my-dataset my-dataset";
 function dataFoldersInfo(dataDir) {
     return (dataDir ? "RS's datasets folder is " + dataDir + ". " : "") +
         "A missing folder is created, a link is refused.\n" +
         "To use a folder from elsewhere, run in the datasets folder on the host:\n" +
-        "mkdir my-dataset && sudo mount --bind /path/to/my-dataset my-dataset";
+        DATA_FOLDER_MOUNT;
 }
 
-// The one line shown under a box's folder field (box window and ⚙ Box
-// folders); the full explanation below rides the section title's ⓘ.
+// The one line shown under the box window's folder field; the full explanation
+// below rides the section title's ⓘ.
 const BOX_FOLDERS_SHORT =
     "Paths in the project, comma-separated. Read-only in the box at /mnt/<path>.";
 
 // What a box's read-only folder means for the operator — the ⓘ text beside
-// the folder section's title in the box window and the ⚙ Box folders section.
+// the folder section's title in the box window.
 const BOX_FOLDERS_HINT =
     "Comma-separated paths relative to the project's workspace, for example " +
     "data, results/run3. Each appears in the box under /mnt/<path>, " +
@@ -18174,8 +18193,14 @@ const SECURITY_MODES = [
     ["allowlist", "Allowlist", "Only the hosts on the Allowlist (Host → Defaults); nothing else."],
 ];
 
+// The descriptions the ⚙ window's Egress shows where they are shorter.
+const SECURITY_SHORT = {
+    locked: "Web ports only (80 and 443), to any host.",
+    allowlist: "Only the hosts on the Allowlist.",
+};
+
 // Whether the Security box shows the Allowlist badge (and with it the
-// Allowlist's read-only view) on both surfaces. On since the ⚙ Project tab
+// Allowlist's read-only view) on both surfaces. On since the ⚙ window's Egress
 // lists the names an allowlist project was refused, each with Allow (an
 // allowlist is offered once finding a missing host costs a glance).
 const ALLOWLIST_BADGE_SHOWN = true;
@@ -18198,21 +18223,22 @@ function securityKeyStep(key, index, count, mods) {
     return null;
 }
 
-// The Security box (New Project window's Settings, ⚙ Project tab): a bordered
-// box captioned Security with one single-select badge per egress mode. Not a
+// The Security box (New Project window's Settings, ⚙ → General): a bordered
+// box captioned Security with one single-select badge per egress mode; with
+// `short` (descriptions by mode, the ⚙ window's Egress) the badges alone. Not a
 // `.field` and no <label>/<input> inside (the `.field` bleed). An `initial`
 // that is not a mode shown selects locked, the stricter side. `onChange` runs
 // after the operator picks a badge (click or key), not on `set`. `slot` is an
 // empty holder under the badges, inside the box, where a surface puts what a
 // mode needs (the Allowlist's view) and shows or hides it itself.
-function securityBox(initial, onChange) {
+function securityBox(initial, onChange, short) {
     const modes = securityModesShown();
     const values = modes.map(([v]) => v);
-    const cards = modes.map(([, name, desc]) => el("div", {
+    const cards = modes.map(([v, name, desc]) => el("div", {
         class: "box-opt-card security-card", role: "radio",
     }, [
         el("span", { class: "box-opt-name" }, [name]),
-        el("span", { class: "security-card-desc" }, [desc]),
+        el("span", { class: "security-card-desc" }, [(short && short[v]) || desc]),
     ]));
     let current = null;
     const mark = (v) => {
@@ -18241,9 +18267,10 @@ function securityBox(initial, onChange) {
     mark(initial);
     const slot = el("div", { class: "security-slot" });
     slot.style.display = "none";
-    const node = el("div", { class: "security-box" }, [
-        el("span", { class: "security-box-caption" }, ["Security"]),
-        el("div", { class: "box-opt-cards security-cards", role: "radiogroup", "aria-label": "Security" },
+    const node = el("div", { class: short ? "security-plain" : "security-box" }, [
+        short ? null : el("span", { class: "security-box-caption" }, ["Security"]),
+        el("div", { class: "box-opt-cards security-cards", role: "radiogroup",
+                    "aria-label": short ? "Egress" : "Security" },
            cards),
         slot,
     ]);
@@ -18355,7 +18382,7 @@ function allowlistEntryList(initial, check, placeholder) {
 }
 
 // The Allowlist, read-only, under the Allowlist badge of the Security box on
-// the New Project window and the ⚙ Project tab. `data` is the broker's
+// the New Project window and ⚙ → General. `data` is the broker's
 // allowlist read: {entries (null when the saved list is damaged), saved,
 // error, pins: [{pin, addresses, resolved_at}]}. Each line in order, a pinned
 // host:port with the addresses it resolved to last; then where it is edited.
@@ -18410,7 +18437,7 @@ function allowlistReadError({ res, b }) {
     return "";
 }
 
-// "Blocked recently" under the ⚙ Project tab's Egress row, for a project whose
+// "Blocked recently" under the ⚙ window's Egress, for a project whose
 // egress is the allowlist: the names RS's router refused it
 // (GET /broker/project/<name>/blocked), newest first, each with its attempts,
 // how long ago the last one was and how it was asked for (DNS, HTTP, TLS),
@@ -18482,8 +18509,7 @@ function blockedPanel(name, onAllowed) {
             el("span", { class: "allowlist-heading" }, ["Blocked recently"]), refresh]),
         rowsEl, errEl,
         el("div", { class: "allowlist-note" }, [
-            "Names this project asked for that are not on the Allowlist. Allow adds the exact "
-            + "name to the Allowlist, for every allowlist project."]),
+            "Allow adds the name for every allowlist project."]),
     ]);
     return { node, load };
 }
@@ -20175,7 +20201,9 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                 const { needs } = skills.find((s) => s.id === id);
                 return !!needs && !mcpsPicked().includes(needs.id);
             },
-            where: "the project",
+            needsLine: (label, waiting) => waiting
+                ? `Waiting for ${label}. The agent gets this skill once ${label} is connected to the project.`
+                : `Needs ${label} connected to the project.`,
             flip: (id, on) => {
                 skillsSwitched.set(id, on);
                 cards.paint();
@@ -20889,11 +20917,6 @@ async function mgmtAttachStopped(name, btn) {
 
 // ---- update (a new container) ----------------------------------------------
 
-// What a project's Update brings, in ⚙ → Project and in its confirmation.
-const PROJECT_UPDATE_BRINGS =
-    "It gets a new container with RS's images as last rebuilt, the agent and app " +
-    "versions downloaded on this host, and RS's current instructions.";
-
 // What a change that needs a new container costs, in each one's confirmation.
 const NEW_CONTAINER_COST =
     "it gets a new container, which also brings RS's newest software for it; " +
@@ -20901,7 +20924,7 @@ const NEW_CONTAINER_COST =
 
 // Re-render Host → Projects when it is the page on screen (gated on the page
 // AND its tab), and only when the table holds none of the operator's typing:
-// the landing of a ⚙ → Project dialog, which must never re-render a page that
+// the landing of a ⚙ → General dialog, which must never re-render a page that
 // is not open.
 function rerenderProjectsTabIfOpen() {
     const view = hostBody();
@@ -20911,42 +20934,27 @@ function rerenderProjectsTabIfOpen() {
     }
 }
 
-// ⚙ → Project → Update. It runs on the lifecycle lane, so the sidebar row
+// ⚙ → General → Update. It runs on the lifecycle lane, so the sidebar row
 // shows "updating…" and a background finish posts the corner notice, as for
 // every start, stop and update. On success it closes THIS project's ⚙ window
 // (which shows the state from before the update); Done re-renders Host →
-// Projects only when that page is open. `kind` is the project's (null when it
-// could not be read): a plain Docker one has no inner Docker to keep.
-function mgmtUpdate(name, kind) {
+// Projects only when that page is open. A `stopped` project has no work to
+// interrupt.
+function mgmtUpdate(name, stopped) {
     const keep = el("input", { type: "checkbox" });
     keep.checked = true;
     mgmtConfirmThenTail(boxOpView(), {
-        title: `Update project ${name}`,
+        title: `Update ${name}`,
         tailTitle: `Updating ${name}`,
         verb: "update",
         project: name,
         confirmLabel: "Update",
         body: [
-            el("p", {}, [
-                `Update "${name}"? ${PROJECT_UPDATE_BRINGS} Its /workspace` +
-                (kind === "docker" ? " and its sign-ins are kept; "
-                    : ", its sign-ins and its inner Docker are kept; ") +
-                "running work is interrupted.",
-            ]),
+            el("p", {}, [stopped ? "The project runs afterwards."
+                : "Running work is interrupted; the project runs afterwards."]),
             el("p", {}, [
                 el("label", { class: "mgmt-check" },
                    [keep, "Keep what was installed outside /workspace"]),
-            ]),
-            el("p", {}, [
-                "Kept: tools and packages that you, an agent or the setup script " +
-                "installed. If something cannot be brought over, the Update fails " +
-                "and names it. Untick the box for a clean container, for example " +
-                "when an install is what broke the project.",
-            ]),
-            el("p", {}, [
-                "The project runs afterwards. If the new container does not pass " +
-                "its start checks, the project is left stopped on its previous " +
-                "version. A finished Update cannot be undone.",
             ]),
         ],
         request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
@@ -20960,7 +20968,7 @@ function mgmtUpdate(name, kind) {
 
 // ---- destroy (type-name confirm + step-up re-auth) -------------------------
 
-// Opened from a project's ⚙ → Project (`fromGear`, with boxOpView() as the
+// Opened from a project's ⚙ → General (`fromGear`, with boxOpView() as the
 // view) or from an orphaned Host → Projects row (the table's view). It runs in
 // the broker's detached child and is followed by the lifecycle box, so it can
 // be sent to the background (the rail row reads "destroying…"); the sidebar
@@ -20972,17 +20980,14 @@ function mgmtDestroyDialog(view, name, fromGear) {
     const nameI = el("input", { type: "text", placeholder: name, autocomplete: "off" });
     const pwI = el("input", { type: "password", autocomplete: "current-password" });
     mgmtConfirmThenTail(view, {
-        title: "Destroy project",
+        title: `Destroy ${name}`,
         tailTitle: `Destroying ${name}`,
         verb: "destroy",
         project: name,
         confirmLabel: "Destroy",
         danger: true,
         body: [
-            el("p", {}, [
-                `This permanently deletes "${name}" — its container, workspace, ` +
-                "volume, and network. This cannot be undone.",
-            ]),
+            el("p", {}, ["The project and its files are deleted. This cannot be undone."]),
             el("div", { class: "field" }, [
                 el("label", {}, ["Type the project name to confirm"]), nameI,
             ]),
@@ -23430,7 +23435,7 @@ function openAddProjectModal() {
 // Render-free teardown of a project's in-page state — close its terminals +
 // websockets (so a destroyed container stops drawing reconnect attempts), drop
 // its cached services, and clear it as active if it was. Callers handle the
-// vault entry + re-render. Used when a project is destroyed (⚙ → Project, or
+// vault entry + re-render. Used when a project is destroyed (⚙ → General, or
 // an orphaned Host → Projects row) and by Remove from sidebar.
 function teardownProjectState(name) {
     for (const k of Object.keys(state.terminals)) {
@@ -23869,7 +23874,8 @@ function visibleServiceIds(projectName, enabled) {
 // section shows (a taller one scrolls inside); the corner drags it, and the
 // dragged size is remembered for every project's window. Closed like the other
 // floating boxes (✕, Escape, the dim); a section's dialog opens above it and
-// closes it when its change finishes, so a section never shows stale state.
+// closes it when its change finishes, so a section never shows stale state. A
+// switch of an extension's badge leaves it open and draws what changed.
 // With a name, only that project's window closes: a change sent to the
 // background can finish while another project's window is open.
 function closeProjectConfigBox(name) {
@@ -23987,17 +23993,41 @@ function whenInnerDocker(agentsRead, fill) {
     });
 }
 
-// The window's content: the section list and one pane per section, Tabs,
-// Extensions, Agents, Skills, Workflow, Sharing, MCP, Ports, Alerts and Project in that
-// order, whether the project is stopped, running or opened: a part that needs
-// the tab list says so while it is missing (openFirstText). Workflow's tab
-// shows only on a researcher or lab project, once the agents read says so. It
-// opens on Tabs; which section was picked is not remembered.
-// Every pane is built at open (the hidden ones are display:none), so each
-// section loads as it did when it was a folded box. Every section builder
-// below fills its pane.
+// A part of a section under its own small heading.
+function configGroup(pane, title) {
+    const group = el("section", { class: "config-group" }, [
+        el("h3", { class: "config-group-h" }, [title])]);
+    pane.appendChild(group);
+    return group;
+}
+
+// The bar at the bottom of a section that saves with Apply: how many changes
+// are not applied yet, and Apply, off while there are none. paint(n) sets both.
+// Its place is the last child of a `.config-apply-page`, whose bottom it keeps.
+function configApplyBar(onApply) {
+    const msg = el("div", { class: "config-foot-msg", role: "status" });
+    const go = el("button", { type: "button", class: "btn", onclick: onApply }, ["Apply"]);
+    const paint = (n) => {
+        msg.textContent = n ? `${n} change${n === 1 ? "" : "s"} not applied` : "";
+        go.disabled = !n;
+    };
+    paint(0);
+    return { node: el("div", { class: "config-foot" }, [msg, go]), paint };
+}
+
+// The window's content: the section list with the extensions' badges under it
+// (appendExtensionBadges), and one pane per section, General, Agents, Agent
+// Settings, Skills, Workflow, Sharing & MCP and Ports in that order, whether
+// the project is stopped, running or opened: a part that needs the tab list
+// says so while it is missing (openFirstText). Workflow's tab shows only on a
+// researcher or lab project, once the agents read says so. It opens on
+// General; which section was picked is not remembered.
+// Every pane is built at open (the hidden ones are display:none), so no
+// section builder may measure. Every section builder below fills its pane, or
+// its group of one (configGroup).
 function makeProjectConfigBox(project) {
     const tabs = el("div", { class: "config-tabs", role: "tablist" });
+    const side = el("div", { class: "config-side" }, [tabs]);
     const panes = el("div", { class: "config-panes" });
     const sections = [];
     const select = (name) => {
@@ -24018,11 +24048,8 @@ function makeProjectConfigBox(project) {
         panes.appendChild(p);
         return p;
     };
-    const layout = el("div", { class: "config-layout" }, [tabs, panes]);
+    const layout = el("div", { class: "config-layout" }, [side, panes]);
     const tabOf = (name) => sections.find((s) => s.name === name).tab;
-
-    const section = el("div", { class: "config-section" });
-    const tabsBox = pane("Tabs", "tabs");
 
     // The project's tab list, null while it is missing (stopped, or not opened
     // in this page yet).
@@ -24031,64 +24058,73 @@ function makeProjectConfigBox(project) {
     // In the rail's "Stopped" fold. (A tolerant read: some callers build this
     // window with no fold list at all.)
     const stopped = !enabled && (state.stoppedProjects || []).includes(project.name);
-    if (!enabled) {
-        section.appendChild(el("div", { class: "config-empty" },
-                               [openFirstText(stopped, "choose its tabs")]));
-    }
 
-    const hidden = new Set(project.hidden_services || []);
-    const rows = [];
-    // Floor: when only one tab is left visible, disable that checkbox so it
-    // can't be unchecked. The others stay enabled so the user can re-show
-    // tabs. A disabled checkbox can't fire change, so the floor is enforced
-    // by construction rather than by reverting after the fact.
-    const refreshFloor = () => {
-        const checked = rows.filter((r) => r.cb.checked).length;
-        for (const r of rows) {
-            r.cb.disabled = checked <= 1 && r.cb.checked;
-            r.label.classList.toggle("floor", r.cb.disabled);
-        }
-    };
-
-    for (const id of Object.keys(enabled || {})) {
-        const svc = enabled[id];
-        const cb = el("input", { type: "checkbox" });
-        cb.checked = !hidden.has(id);
-        const label = el("label", { class: "config-check" }, [
-            cb, el("span", {}, [svc.label || id]),
-        ]);
-        cb.onchange = async () => {
-            await setServiceHidden(project, id, !cb.checked);
-            refreshFloor();
-        };
-        rows.push({ cb, label });
-        section.appendChild(label);
-    }
-    refreshFloor();
-
-    tabsBox.appendChild(section);
-    if (enabled) {
-        tabsBox.appendChild(el("div", { class: "config-hint" }, [
-            "Hidden tabs stay enabled in the project's container — this only controls what shows here.",
-        ]));
-    }
-    // The other panes share the Agents pane's read of the project's agents (one
-    // read per window), so the Extensions pane is filled after it.
-    const extensionsBox = pane("Extensions", "extensions");
+    const general = pane("General", "general");
+    // The other sections and the badges share the Agents pane's read of the
+    // project's agents (one read per window).
     const agentsRead = appendAgentsBox(pane("Agents", "agents"), project, enabled);
+    pane("Agent Settings", "agent-settings").appendChild(
+        el("div", { class: "config-empty" }, ["These settings are under Agents."]));
     appendSkillsSection(pane("Skills", "skills"), project);
     appendResearchSwitchSection(pane("Workflow", "workflow"), tabOf("workflow"), project,
                                 agentsRead);
-    appendEditorExtensionSection(extensionsBox, project, enabled, stopped, agentsRead);
-    appendSharingSection(pane("Sharing", "sharing"), project, enabled, stopped, agentsRead);
-    appendMcpSection(pane("MCP", "mcp"), project);
-    const portsBox = pane("Ports", "ports");
-    appendExportedPortsSection(portsBox, project, enabled, stopped, agentsRead);
-    appendDetectedAppsSection(portsBox, project);
-    if (!activitySkipped(project.name)) appendAlertsSection(pane("Alerts", "alerts"), project);
-    appendProjectSection(pane("Project", "project"), project, stopped, agentsRead);
-    select("tabs");
+    const sharing = pane("Sharing & MCP", "sharing-mcp");
+    appendSharingSection(configGroup(sharing, "Sharing"), project, enabled, stopped, agentsRead);
+    appendMcpSection(configGroup(sharing, "MCP"), project);
+    const portsPane = pane("Ports", "ports");
+    appendExportedPortsSection(configGroup(portsPane, "Ports"), project, enabled, stopped, agentsRead);
+    appendDetectedAppsSection(configGroup(portsPane, "Detected apps"), project);
+
+    const paintTabs = appendTabsSection(configGroup(general, "Tabs"), project, stopped);
+    paintTabs(enabled);
+    if (!activitySkipped(project.name)) appendAlertsSection(configGroup(general, "Alerts"), project);
+    appendProjectSection(configGroup(general, "Project"), project, stopped, agentsRead);
+    appendExtensionBadges(side, project, enabled, stopped, agentsRead, paintTabs);
+    select("general");
     return layout;
+}
+
+// ⚙ → General → Tabs: which of the project's tabs show here. Returns the
+// painter, which takes the tab list (null: not loaded) and draws it again.
+function appendTabsSection(box, project, stopped) {
+    const content = el("div");
+    box.appendChild(content);
+    return (enabled) => {
+        if (!enabled) {
+            content.replaceChildren(el("div", { class: "config-empty" },
+                                       [openFirstText(stopped, "choose its tabs")]));
+            return;
+        }
+        const hidden = new Set(project.hidden_services || []);
+        const rows = [];
+        // Floor: when only one tab is left visible, disable that checkbox so it
+        // can't be unchecked. The others stay enabled so the user can re-show
+        // tabs. A disabled checkbox can't fire change, so the floor is enforced
+        // by construction rather than by reverting after the fact.
+        const refreshFloor = () => {
+            const checked = rows.filter((r) => r.cb.checked).length;
+            for (const r of rows) {
+                r.cb.disabled = checked <= 1 && r.cb.checked;
+                r.label.classList.toggle("floor", r.cb.disabled);
+            }
+        };
+        for (const id of Object.keys(enabled)) {
+            const cb = el("input", { type: "checkbox" });
+            cb.checked = !hidden.has(id);
+            const label = el("label", { class: "config-check" }, [
+                cb, el("span", {}, [enabled[id].label || id]),
+            ]);
+            cb.onchange = async () => {
+                await setServiceHidden(project, id, !cb.checked);
+                refreshFloor();
+            };
+            rows.push({ cb, label });
+        }
+        refreshFloor();
+        content.replaceChildren(
+            el("div", { class: "config-tablist" }, rows.map((r) => r.label)),
+            el("div", { class: "config-hint" }, ["Untick a tab to hide it; what runs in it goes on."]));
+    };
 }
 
 // ---- the researcher workflow's switches (researcher projects) ----
@@ -24134,8 +24170,6 @@ const RESEARCH_PLANNER_GOOD_FOR = {
         "session's worth of work. It costs you several tabs, and connecting results " +
         "across packages is yours, from the top page.",
 };
-const RESEARCH_RUNNING_SESSIONS_LINE = "Running sessions keep their own subagents and checks " +
-    "until switched with /rs-mode (pi: /skill:rs-mode).";
 // A lab project's (manifest or record `tracking`): its switches are a table of
 // their own (the host's reply carries the project's, research_switch_table;
 // the create window takes it from here, a MIRROR of
@@ -24184,8 +24218,6 @@ const RESEARCH_LAB_PLANNER_GOOD_FOR = {
         "Good when a question has become an agenda with independent parts, or more than " +
         "one session's worth of work. It costs you several tabs.",
 };
-const RESEARCH_LAB_RUNNING_SESSIONS_LINE = "Running sessions keep their own subagents " +
-    "and checks until switched with /rs-mode (pi: /skill:rs-mode), which runs rs-track switch.";
 // The referee's line in a lab project: it checks a finding when the session
 // raises it, while checks are on (the researcher's checks one before it is
 // accepted).
@@ -24197,6 +24229,46 @@ const LAB_REFEREE_NEXT = "The next finding raised uses a change.";
 const LAB_EDITOR_WHAT = "Writes the pages you read from each session's report.";
 const LAB_EDITOR_NEXT = "The next report recorded uses a change.";
 const LAB_EDITOR_SPEC = ["editor", "Editor", LAB_EDITOR_WHAT];
+
+// The ⚙ Workflow section's texts, for a kind of project (researcher, or lab):
+// what each subagents × checks setting does, and what the planner's does.
+const RESEARCH_WINDOW_GOOD_FOR = {
+    researcher: {
+        "off|off": "You steer each step. Nothing is checked: you are the check.",
+        "off|staged": "Each finding the agent stages is re-run and refereed, about $0.04 each.",
+        "off|all": "Every result is checked, so each step is slower.",
+        "on|off": "Analysts work in parallel. Nothing is checked, so results are leads.",
+        "on|staged": "Analysts work in parallel; what the agent promotes is re-run and refereed, " +
+                     "about $0.04 each.",
+        "on|all": "Analysts work in parallel and every result is checked, about $0.04 each.",
+    },
+    lab: {
+        "off|on": "The session works alone; each finding it raises is re-run and refereed.",
+        "off|off": "The session works alone. Nothing is checked: you are the check.",
+        "on|on": "Analysts work in parallel; each raised finding is re-run and refereed.",
+        "on|off": "Analysts work in parallel. Nothing is checked, so raised findings are leads.",
+    },
+};
+const RESEARCH_WINDOW_PLANNER = {
+    researcher: { off: "One session." },
+    lab: { off: "One session holds the project at a time." },
+    on: "A planning session splits the work into packages, each worked on in its own tab.",
+};
+// How a running session is switched, and how sessions start with the planner
+// on, for the agents the project carries.
+function researchWindowRunningLine(agents) {
+    const on = ["claude", "pi"].filter((a) => agents.includes(a));
+    if (!on.length) return "Running sessions keep theirs.";
+    return "Running sessions keep theirs; switch one with " +
+        on.map((a) => (a === "claude" ? "/rs-mode" : "/skill:rs-mode")).join(" (pi: ") +
+        (on.length > 1 ? ")." : ".");
+}
+function researchWindowStartLine(agents) {
+    const on = ["claude", "pi"].filter((a) => agents.includes(a));
+    if (!on.length) return "";
+    return "Start in the project's terminal: " +
+        on.map((a) => `${a}-plan, then ${a}-work <package>`).join("; or ") + ".";
+}
 
 // The box's rows for a switch table (the host's shape): the specs of the
 // switches it has, in the box's order, each with the values it has.
@@ -24242,6 +24314,9 @@ const RESEARCH_FLOW = {
     youW: 44, sessionW: 104, analystW: 58, resultsW: 58, checkW: 96,
     packages: 3, analystsOne: 3, analystsEach: 2,
 };
+// The ⚙ window draws it larger: its 10-unit text then reads at the size of the
+// notes beside it (12px).
+const RESEARCH_FLOW_WINDOW_SCALE = 1.25;
 
 // The workflow the switches make, as an SVG string (set through innerHTML by
 // the caller: an el()-built <svg> is an inert HTML element). Composed from
@@ -24252,8 +24327,8 @@ const RESEARCH_FLOW = {
 // (dashed: only some results) or on every result; a lab project's checks
 // (on) run on the raised findings (dashed too). Each part carries
 // data-part (you, session, planning, work, analyst, results, check); the
-// colours are the theme's (style.css .rs-flow).
-function researchFlowSvg(sw) {
+// colours are the theme's (style.css .rs-flow). `scale` enlarges the drawing.
+function researchFlowSvg(sw, scale = 1) {
     const G = RESEARCH_FLOW;
     const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;");
     const planner = sw.planner === "on";
@@ -24327,8 +24402,8 @@ function researchFlowSvg(sw) {
         const last = sessions[sessions.length - 1];
         edge(planning.cx, planning.bottom, last.cx, last.top, true);
     }
-    return `<svg class="rs-flow" viewBox="0 0 ${width} ${height}" width="${width}" ` +
-        `height="${height}" role="img" aria-label="The workflow these settings make" ` +
+    return `<svg class="rs-flow" viewBox="0 0 ${width} ${height}" width="${Math.round(width * scale)}" ` +
+        `height="${Math.round(height * scale)}" role="img" aria-label="The workflow these settings make" ` +
         `xmlns="http://www.w3.org/2000/svg">${edges.join("")}${nodes.join("")}</svg>`;
 }
 
@@ -24397,28 +24472,25 @@ function companionFigureSvg() {
 }
 
 // The planner lock's reason from a packages read (rscore.project_packages):
-// "" when the planner may be turned off, else why not. A holder is only
-// recorded: whether its session still runs is not visible from the host.
+// "" when the planner may be turned off, else why not.
 function researchPlannerLock(r, lab) {
     const pk = Array.isArray(r && r.packages) ? r.packages : [];
     const open = pk.filter((p) => p && p.state === "open");
     const more = r && r.more
-        ? ` The project has more than ${r.read_max} packages; only ${r.read_max} were read here.`
+        ? ` Only ${r.read_max} of the project's packages were read.`
         : "";
     if (open.length) {
-        const each = open.map((p) => p.name + (p.held ? ", being worked on in a session"
-                                                      : ", no session holds it"));
-        return `Can't turn off: ${open.length} package${open.length === 1 ? " is" : "s are"} ` +
-               `open (${each.join("; ")}). Close or finish them first.` + more;
+        const one = open.length === 1;
+        return `Can't turn off while ${one ? "a package is" : "packages are"} open: ` +
+               `${open.map((p) => p.name).join(", ")}. Close or finish ${one ? "it" : "them"} first.` + more;
     }
     const problems = Array.isArray(r && r.problems) ? r.problems : [];
     // A lab project's one problem says why its packages could not be read
     // and what to do (start it; stop and start it).
     if (problems.length && lab) return "Can't turn off: " + problems.join("; ") + "." + more;
     if (problems.length) {
-        return "Can't turn off: RS cannot tell whether every work package is done or closed (" +
-               problems.join("; ") + "). Tell the project's agent, or fix it in the project's " +
-               "terminal.";
+        return "Can't turn off: " + problems.join("; ") + ". Tell the project's agent, or fix it in " +
+               "the project's terminal.";
     }
     return more ? more.trim() + " Saving checks them all." : "";
 }
@@ -24426,8 +24498,9 @@ function researchPlannerLock(r, lab) {
 // The box. opts: initial (the switches now; a create passes the defaults),
 // table (the project's switch table, the host's shape; absent: the
 // researcher's three), lab (a lab project: its texts), agents (the agents the
-// project carries: the planner's start line names theirs), sessionsLine (⚙:
-// true adds the line about running sessions), onChange (after every pick).
+// project carries: the planner's start line names theirs), inWindow (⚙: the
+// window's shorter texts, its larger drawing and the line about running
+// sessions), onChange (after every pick).
 // Returns {node, specs (the rows' specs), value() → {switch: value} for the
 // table's switches, setAgents(list), lockPlannerOff(reason: "" unlocks)}.
 // "Off" of a planner that is on is disabled while a reason is set; a planner
@@ -24436,6 +24509,7 @@ function researchSwitchBox(opts) {
     const specs = researchSwitchSpecs(opts.table);
     const keys = specs.map(([key]) => key);
     const lab = opts.lab === true;
+    const kind = lab ? "lab" : "researcher";
     const defaults = researchSwitchDefaults(lab);
     const now = {};
     Object.keys(defaults).filter((k) => keys.includes(k))
@@ -24477,20 +24551,27 @@ function researchSwitchBox(opts) {
         }));
         lockHint.textContent = lock;
         lockHint.style.display = lock ? "" : "none";
-        drawing.innerHTML = researchFlowSvg(now);
-        goodFor.textContent = (lab ? RESEARCH_LAB_GOOD_FOR
-                                   : RESEARCH_GOOD_FOR)[now.subagents + "|" + now.checks] || "";
-        plannerFor.textContent = (lab ? RESEARCH_LAB_PLANNER_GOOD_FOR
-                                      : RESEARCH_PLANNER_GOOD_FOR)[now.planner] || "";
-        startLine.textContent = now.planner === "on" ? researchStartLine(agents) : "";
+        const setting = now.subagents + "|" + now.checks;
+        if (opts.inWindow) {
+            drawing.innerHTML = researchFlowSvg(now, RESEARCH_FLOW_WINDOW_SCALE);
+            goodFor.textContent = RESEARCH_WINDOW_GOOD_FOR[kind][setting] || "";
+            plannerFor.textContent = now.planner === "on" ? RESEARCH_WINDOW_PLANNER.on
+                : RESEARCH_WINDOW_PLANNER[kind].off;
+            startLine.textContent = now.planner === "on" ? researchWindowStartLine(agents) : "";
+        } else {
+            drawing.innerHTML = researchFlowSvg(now);
+            goodFor.textContent = (lab ? RESEARCH_LAB_GOOD_FOR : RESEARCH_GOOD_FOR)[setting] || "";
+            plannerFor.textContent = (lab ? RESEARCH_LAB_PLANNER_GOOD_FOR
+                                          : RESEARCH_PLANNER_GOOD_FOR)[now.planner] || "";
+            startLine.textContent = now.planner === "on" ? researchStartLine(agents) : "";
+        }
         startLine.style.display = startLine.textContent ? "" : "none";
     };
     const node = el("div", { class: "research-switch-box" }, [
         el("div", { class: "research-switches" }, [
             ...rows.map((r) => r.node),
-            opts.sessionsLine ? el("div", { class: "hint research-running" },
-                              [lab ? RESEARCH_LAB_RUNNING_SESSIONS_LINE
-                                   : RESEARCH_RUNNING_SESSIONS_LINE]) : null,
+            opts.inWindow ? el("div", { class: "hint research-running" },
+                              [researchWindowRunningLine(agents)]) : null,
         ]),
         el("div", { class: "research-flow-col" }, [drawing, goodFor, plannerFor, startLine]),
     ]);
@@ -24505,7 +24586,7 @@ function researchSwitchBox(opts) {
 }
 
 // The ⚙ Workflow section of a researcher project: the box on the
-// recorded switches, an Apply that sends only the switches that changed. With
+// recorded switches, an Apply bar that sends only the switches that changed. With
 // the planner on, the project's packages are read once as the window opens
 // (no polling): an open package, or one RS cannot read, locks the planner's
 // "Off" with the reason; the save re-checks on the server, so a package opened
@@ -24530,15 +24611,13 @@ function appendResearchSwitchSection(box, tab, project, read) {
         const lab = d.tracking === true;
         const initial = { ...researchSwitchDefaults(lab), ...(d.research_switches || {}) };
         const agents = Array.isArray(d.agents_local) ? d.agents_local : [];
-        const sw = researchSwitchBox({ initial, agents, sessionsLine: true,
-                                       table: d.research_switch_table, lab });
-        const apply = el("button", { class: "btn btn-secondary" }, ["Apply"]);
-        const applyMsg = el("div", { class: "config-empty" });
-        apply.onclick = () => {
-            applyMsg.textContent = researchSwitchApply(project.name, initial, sw.value(),
-                                                       !!d.running, sw.specs, lab) || "";
-        };
-        content.replaceChildren(sw.node, el("div", { class: "config-box-row" }, [apply]), applyMsg);
+        const changes = () => researchSwitchChanges(initial, sw.value(), sw.specs);
+        const bar = configApplyBar(() => researchSwitchApply(project.name, changes(), !!d.running));
+        const sw = researchSwitchBox({ initial, agents, inWindow: true,
+                                       table: d.research_switch_table, lab,
+                                       onChange: () => bar.paint(changes().lines.length) });
+        content.className = "config-apply-page";
+        content.replaceChildren(sw.node, bar.node);
         if (initial.planner !== "on") return;
         let reason = "";
         try {
@@ -24556,20 +24635,24 @@ function appendResearchSwitchSection(box, tab, project, read) {
     })();
 }
 
-// The Workflow section's Apply: the switches that changed, alone in their
-// update (the server changes them on their own, never with other settings),
-// through the op dialog; nothing restarts. Returns a line for the section
-// when there is nothing to send.
-function researchSwitchApply(name, initial, now, running, specs, lab) {
+// The switches that differ from the recorded ones: the update's fields, and a
+// line for each.
+function researchSwitchChanges(initial, now, specs) {
     const payload = {};
     const lines = [];
-    (specs || RESEARCH_SWITCH_SPECS).forEach(([key, label, values]) => {
+    specs.forEach(([key, label, values]) => {
         if (now[key] === initial[key]) return;
         payload[RESEARCH_SWITCH_FIELDS[key]] = now[key];
         const word = (values.find((v) => v[0] === now[key]) || [])[1] || now[key];
         lines.push(`${label}: ${word}.`);
     });
-    if (!lines.length) return "Nothing to change.";
+    return { payload, lines };
+}
+
+// The Workflow section's Apply: the switches that changed, alone in their
+// update (the server changes them on their own, never with other settings),
+// through the op dialog; nothing restarts.
+function researchSwitchApply(name, { payload, lines }, running) {
     mgmtConfirmThenTail(boxOpView(), {
         title: `Change the workflow of ${name}`,
         tailTitle: `Changing the workflow of ${name}`,
@@ -24578,14 +24661,8 @@ function researchSwitchApply(name, initial, now, running, specs, lab) {
         confirmLabel: "Apply",
         body: [
             el("ul", {}, lines.map((t) => el("li", {}, [t]))),
-            el("div", { class: "hint" }, [
-                running
-                    ? "RS writes the agent's instructions again; nothing is restarted. New " +
-                      "sessions start with this setting. " +
-                      (lab ? RESEARCH_LAB_RUNNING_SESSIONS_LINE : RESEARCH_RUNNING_SESSIONS_LINE)
-                    : "The project is stopped: the change is saved and written into the " +
-                      "agent's instructions at its next start; nothing is started.",
-            ]),
+            el("p", {}, [running ? "New sessions use it."
+                                 : "The project takes it at its next start."]),
         ],
         request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
             method: "POST", headers: { "Content-Type": "application/json" },
@@ -24593,7 +24670,6 @@ function researchSwitchApply(name, initial, now, running, specs, lab) {
         }),
         onDone: (ok) => { if (ok) closeProjectConfigBox(name); },
     });
-    return "";
 }
 
 // The ⚙ Agents box (I33 slice 3): what the create dialog's Agents box chose,
@@ -24629,7 +24705,7 @@ function readProjectAgents(name) {
 function appendAgentsBox(box, project, enabled) {
     // `box` is the window's Agents pane (makeProjectConfigBox). Returns its
     // read of the project's agents, {res, b} (b null: the fetch itself failed),
-    // which the Extensions pane's status-bar rows reuse.
+    // which the window's other sections and its badges reuse.
     const content = el("div", {}, [el("div", { class: "config-empty" }, ["Loading…"])]);
     box.appendChild(content);
     // The Box agents section's place (filled from the same read below).
@@ -25967,12 +26043,11 @@ function activitySkipped(name) {
     return !!(badge && badge.textContent === "open-knowledge");
 }
 
-// The ⚙ window's Alerts pane (#560): arm this project. While armed, a session
+// ⚙ → General → Alerts (#560): arm this project. While armed, a session
 // here (the project's agent or a box) handing back to you raises a notice in
 // the corner of this page, marks the browser tab's title while you are on
 // another tab, and shows a browser notification if this browser allows it.
 function appendAlertsSection(box, project) {
-    const section = el("div", { class: "config-section" });
     const tick = el("input", { type: "checkbox" });
     // Settings → General → "Alert me for every project" on: the tick shows on
     // and cannot change; the project's own choice stays saved underneath.
@@ -25988,26 +26063,19 @@ function appendAlertsSection(box, project) {
         // the tick may have changed while the browser's prompt was open
         await setProjectArmed(project.name, tick.checked);
     };
-    section.appendChild(el("label", { class: "mgmt-check" + (all ? " alerts-all" : "") }, [
+    box.appendChild(el("label", { class: "mgmt-check" + (all ? " alerts-all" : "") }, [
         tick, el("span", {}, ["Alert me when a session here hands back"]),
     ]));
     if (all) {
-        section.appendChild(el("div", { class: "config-hint alerts-all-note" }, [
+        box.appendChild(el("div", { class: "config-hint alerts-all-note" }, [
             "Settings → General has alerts on for every project.",
         ]));
     }
-    box.appendChild(section);
     box.appendChild(el("div", { class: "config-hint" }, [
-        "A session of this project or one of its boxes finishing its turn and "
-        + "waiting for you raises a notice in this page's corner and marks the "
-        + "browser tab's title while you are on another tab. Where the browser "
-        + "offers page notifications and you allow them (phones often do not), "
-        + "you also get one there. Alerts reach this open page only; nothing is "
-        + "sent when no page is open.",
-    ]));
+        "Only while this page is open in a browser."]));
 }
 
-// The "Project" section (⚙ → Project): what the sidebar row's Start and Stop
+// The "Project" group (⚙ → General): what the sidebar row's Start and Stop
 // leave out — Update, Destroy, and Remove from sidebar, each a button with one
 // line saying what it does. `stopped` = the project sits in the rail's
 // "Stopped" fold: Update works there too, and leaves the project running.
@@ -26028,79 +26096,50 @@ function appendAlertsSection(box, project) {
 // removal is remembered in this browser (sidebar_hidden), so it works the same
 // on a stopped project: its fold row goes and does not come back.
 function appendProjectSection(box, project, stopped, agentsRead) {
-    // `box` is the window's Project pane, the last section (makeProjectConfigBox);
     // `agentsRead` is the window's one read of the project's agents, {res, b}.
     const name = project.name;
     const runsHere = stopped || !!project._jit;
-    const section = el("div", { class: "config-section" });
-    const action = (btn, what) => section.appendChild(el("div", { class: "config-action" }, [
-        btn, el("div", { class: "config-action-text" }, [what]),
-    ]));
-    if (runsHere && agentsRead) section.appendChild(projectEgressRow(name, agentsRead));
-    // Save for offline, running or stopped: a lab project (its record says
-    // `tracking: true`, the server's own rule, read from the window's one read of
-    // the project's agents) saves its Research page; a researcher or a companion
-    // (the workflow the rail's badge read for it) saves its pages. Its place is
-    // kept here and filled once the read lands.
+    const action = (btn, what) => {
+        const line = el("div", { class: "config-action-text" }, [what]);
+        return { row: el("div", { class: "config-action" }, [btn, line]), line };
+    };
     if (runsHere && agentsRead) {
+        box.appendChild(projectEgressRow(name, agentsRead));
+        // Save for offline, running or stopped: a lab project (its record says
+        // `tracking: true`, the server's own rule, read from the window's one read of
+        // the project's agents) saves its Research page; a researcher or a companion
+        // (the workflow the rail's badge read for it) saves its pages. Its place is
+        // kept here and filled once the read lands. What a save says takes the
+        // line's place.
         const slot = el("div");   // empty (no room taken) until it is filled
-        section.appendChild(slot);
+        box.appendChild(slot);
         agentsRead.then(({ res, b }) => {
             const lab = !!(b && res && res.ok && b.ok && b.result && b.result.tracking === true);
             const pages = !lab && OFFLINE_PAGE_WORKFLOWS.has(railWorkflowLabels.get(name));
             if (!lab && !pages) return;
             const save = el("button", { class: "btn-small" }, ["Save for offline"]);
-            const line = el("div", { class: "config-action-text" }, [lab
-                ? "Downloads one file holding the project's Research page as it is now — "
-                  + "its graph, wiki, reports with their figures, timeline and table — that "
-                  + "opens in any browser with no network and without RS. Read-only; the "
-                  + "sessions' chats are not included. Anyone holding the file can read it."
-                : "Downloads one file holding the project's pages as they are now — the "
-                  + "front page, the results, the claims waiting for you, the logbook and "
-                  + "the analyses' pages, with their pictures — that opens in any browser "
-                  + "with no network and without RS. Read-only; other files the pages link "
-                  + "to (data, notebooks, scripts) are named with their size, not included. "
-                  + "Anyone holding the file can read it."]);
-            const said = el("div", { class: "config-action-text", hidden: true });
+            const { row, line } = action(save, `Downloads the ${lab ? "Research page" : "project's pages"} `
+                + "as one file. Anyone holding the file can read it.");
             // Only a stopped lab project's record needs its reader first.
-            save.onclick = () => saveProjectOffline(name, stopped && lab, save, said, lab ? "lab" : "pages");
-            slot.className = "config-action";
-            slot.replaceChildren(save, line, said);
+            save.onclick = () => saveProjectOffline(name, stopped && lab, save, line, lab ? "lab" : "pages");
+            slot.appendChild(row);
         });
     }
-    // Update, on every project; its confirmation takes the project's kind from
-    // the same read, and a failed read still offers it. Its place is kept here
-    // and filled once the read lands.
     if (runsHere) {
-        const slot = el("div");   // empty (no room taken) until it is filled
-        section.appendChild(slot);
-        const fill = (kind) => {
-            const update = el("button", { class: "btn-small" }, ["Update"]);
-            update.onclick = () => mgmtUpdate(name, kind);
-            slot.className = "config-action";
-            slot.replaceChildren(update, el("div", { class: "config-action-text" }, [
-                "Brings RS's changes into the project. " + PROJECT_UPDATE_BRINGS + (stopped
-                    ? " The project runs afterwards."
-                    : " Running work is interrupted; the project runs afterwards.")]));
-        };
-        if (!agentsRead) fill(null);
-        else agentsRead.then(({ res, b }) => fill(
-            b && res && res.ok && b.ok && b.result ? b.result.kind : null));
-    }
-    if (runsHere) {
+        const update = el("button", { class: "btn-small" }, ["Update"]);
+        update.onclick = () => mgmtUpdate(name, stopped);
+        box.appendChild(action(update, "Brings RS's changes into the project. " + (stopped
+            ? "The project runs afterwards." : "Running work is interrupted.")).row);
         const destroy = el("button", { class: "btn-small btn-danger" }, ["Destroy"]);
         destroy.onclick = () => mgmtDestroyDialog(boxOpView(), name, true);
-        action(destroy, "Deletes the project for good: its container, workspace, "
-            + "volume and network.");
+        box.appendChild(action(destroy, "Deletes the project and its files for good.").row);
     }
     const remove = el("button", { class: "btn-small btn-danger" }, ["Remove from sidebar"]);
     remove.onclick = () => removeProjectFromSidebar(project);
-    action(remove, "Removes the bookmark from this browser only — nothing on the "
-        + "sandbox is created, changed or destroyed.");
-    box.appendChild(section);
+    box.appendChild(action(remove, "Takes it off this browser's list only.").row);
 }
 
-// ⚙ → Project → Save for offline: build the project's offline copy on the
+// ⚙ → General → Save for offline: build the project's offline copy on the
 // server (GET /broker/offline/<project>) and save it with the server's file
 // name. A stopped lab project's record is read by its reader, asked for first
 // as Services → Research asks for it (POST /broker/research/reader): its
@@ -26116,7 +26155,7 @@ const OFFLINE_PAGE_WORKFLOWS = new Set(["researcher", "companion"]);
 const OFFLINE_SIGNED_OUT = "Not saved: your Management sign-in has ended — sign in again under Host, then press again.";
 const OFFLINE_UNREACHABLE = "Not saved: the web UI could not be reached. Try again in a moment.";
 async function saveProjectOffline(name, needsReader, btn, said, kind) {
-    const say = (text) => { said.textContent = text; said.hidden = !text; };
+    const say = (text) => { said.textContent = text; };
     btn.disabled = true;
     say("Building the copy…");
     try {
@@ -26193,15 +26232,15 @@ async function offlineLibraryPut(project, kind, blob) {
     }
 }
 
-// The Project tab's Egress row: the mode RS's router holds for the project
+// ⚙ → General's Egress: the mode RS's router holds for the project
 // ("…" until the read lands, "unknown" when it failed or the router has no
-// record), the New Project window's Security box, and Change while the choice
+// record), the New Project window's egress badges, and Change while the choice
 // differs from the known mode (either choice while it is unknown). The box
 // starts on open, the first badge, until the read selects the known mode.
 // With the Allowlist badge shown, the row also reads the Allowlist
 // (GET /broker/allowlist) and shows it, read-only, under the badges while
 // Allowlist is picked; the switch sends the mode alone. For a project whose
-// egress is the allowlist, "Blocked recently" (blockedPanel) follows; an
+// egress is the allowlist, "Blocked recently" (blockedPanel) shows beside it; an
 // Allow there reads the Allowlist again.
 function projectEgressRow(name, agentsRead) {
     let current = null;
@@ -26212,21 +26251,23 @@ function projectEgressRow(name, agentsRead) {
         security.slot.style.display = security.value() === "allowlist" ? "" : "none";
         btn.disabled = !loaded || (current !== null && security.value() === current);
     };
-    const security = securityBox(SECURITY_MODES[0][0], paint);
+    const security = securityBox(SECURITY_MODES[0][0], paint, SECURITY_SHORT);
+    const listEl = el("div");
     paint();
     btn.onclick = () => mgmtEgressSwitch(name, security.value());
     const loadAllowlist = () => {
         if (!ALLOWLIST_BADGE_SHOWN) return Promise.resolve();
-        security.slot.replaceChildren(el("div", { class: "allowlist-none" }, ["Loading…"]));
+        listEl.replaceChildren(el("div", { class: "allowlist-none" }, ["Loading…"]));
         return readAllowlist("/broker/allowlist").then((read) => {
             const why = allowlistReadError(read);
-            security.slot.replaceChildren(why ? el("div", { class: "allowlist-err" }, [why])
-                                              : allowlistView(read.b.result));
+            listEl.replaceChildren(why ? el("div", { class: "allowlist-err" }, [why])
+                                       : allowlistView(read.b.result));
         });
     };
     loadAllowlist();
     const blocked = blockedPanel(name, loadAllowlist);
     blocked.node.style.display = "none";
+    security.slot.append(listEl, blocked.node);
     agentsRead.then(({ res, b }) => {
         const mode = (!b || !res || !res.ok || !b.ok || !b.result) ? null : b.result.egress;
         current = mode === "open" || mode === "locked" || mode === "allowlist" ? mode : null;
@@ -26242,9 +26283,9 @@ function projectEgressRow(name, agentsRead) {
             blocked.load();
         }
     });
-    return el("div", { class: "config-box-row" }, [
-        el("span", { class: "config-box-name" }, ["Egress"]), metaEl, security.node, btn,
-        blocked.node,
+    return el("div", { class: "config-egress" }, [
+        el("div", { class: "config-egress-h" }, [el("span", {}, ["Egress"]), metaEl, btn]),
+        security.node,
     ]);
 }
 
@@ -26262,6 +26303,7 @@ function removeProjectFromSidebar(project) {
     // so there is nothing for it to show once this dialog is answered.
     closeProjectConfigBox();
     const name = project.name;
+    const fold = (state.stoppedProjects || []).includes(name);
 
     const backdrop = el("div", { class: "modal-backdrop" });
     const cancel = el("button", { class: "btn btn-secondary" }, ["Cancel"]);
@@ -26281,7 +26323,7 @@ function removeProjectFromSidebar(project) {
         // Same prune as destroy: a project that later arrives under this name
         // (this one brought back by Attach included) starts with the default
         // tab arrangement and at the tail of the list, rather than inheriting
-        // a stranger's. The confirm says so.
+        // a stranger's.
         delete projectUiMap()[name];
         pruneProjectOrder(name);
         pruneArmedProject(name);
@@ -26298,201 +26340,219 @@ function removeProjectFromSidebar(project) {
     };
     const card = el("div", { class: "card" }, [
         el("h2", {}, ["Remove from sidebar"]),
-        el("p", {}, [
-            `Remove "${name}" from this browser's sidebar. Nothing on the sandbox `
-            + "is created, changed or destroyed — no project is stopped, and none "
-            + "is deleted.",
-        ]),
-        el("p", {}, [
-            "Its tab arrangement, its position in the list and its alert setting are "
-            + "forgotten too. A "
-            + "project on this sandbox stays out of this browser's sidebar, running "
-            + "or stopped, until you Attach it under Host → Projects. A box you run "
-            + "elsewhere, entered by hand under New Project, is known only to this "
-            + "browser: it comes back only by entering it again, with its host, port, "
-            + "user and password.",
-        ]),
+        el("p", {}, [fold
+            ? `${name} leaves this browser's sidebar. Bring it back with Attach under Host → Projects.`
+            : project._jit
+            ? `${name} leaves this browser's sidebar and keeps running. Bring it back with Attach `
+              + "under Host → Projects."
+            : `${name} leaves this browser's sidebar. To bring it back, enter its host, port, user `
+              + "and password again under New Project."]),
         el("div", { class: "btn-row" }, [cancel, go]),
     ]);
     backdrop.appendChild(card);
     document.body.appendChild(backdrop);
 }
 
-// The editor "Extensions" surface (STAGE_BOX_EXT_UX C) — host-container webui
-// surfaces, the unified "Add extension" sense (Editor now; Overleaf-style compose
-// surfaces later). Client-rendered from the services map: `code-server` present ⇒
-// on. The toggle goes through `update` enable/disable code-server, which RECREATES
-// the container — supported on BOTH substrates now (dind via _recreate_project_container,
-// docker via _recreate_docker_substrate). Universal (renders on every flavor).
-// `enabled` null (no tab list): the rows carry no state and no button, and a
-// sentence says what to do first.
-function appendEditorExtensionSection(box, project, enabled, stopped, agentsRead) {
-    // `box` is the window's Extensions pane; its tab is the heading.
-    const section = el("div", { class: "config-section" });
-    if (enabled) {
-        const editorOn = Object.prototype.hasOwnProperty.call(enabled, "code-server");
-        const row = el("div", { class: "config-box-row" }, [
-            el("span", { class: "config-box-name" }, ["Editor"]),
-            el("span", { class: "config-box-meta" }, [editorOn ? "on" : "off"]),
-        ]);
-        // A docker project re-creates its container for the switch (its agents'
-        // sign-ins and settings are carried across); dind deploys the editor live.
-        const isDocker = !(enabled.supervisor && enabled.supervisor.box_harness);
-        const btn = el("button", { class: "btn btn-secondary" },
-                      [editorOn ? "Disable" : "Enable"]);
-        btn.onclick = () => mgmtEditorToggle(project.name, editorOn, isDocker);
-        row.appendChild(btn);
-        section.appendChild(row);
-        // Reader toggle (STAGE_READER) — dind-only (a docker box has no reader), so it
-        // is omitted there rather than offering a control the broker refuses. The reader
-        // deploys/removes LIVE on dind (no recreate), like the dind editor.
-        if (!isDocker) {
-            const readerOn = Object.prototype.hasOwnProperty.call(enabled, "reader");
-            const rrow = el("div", { class: "config-box-row" }, [
-                el("span", { class: "config-box-name" }, ["Reader"]),
-                el("span", { class: "config-box-meta" }, [readerOn ? "on" : "off"]),
-            ]);
-            const rbtn = el("button", { class: "btn btn-secondary" },
-                           [readerOn ? "Disable" : "Enable"]);
-            rbtn.onclick = () => mgmtReaderToggle(project.name, readerOn);
-            rrow.appendChild(rbtn);
-            section.appendChild(rrow);
-        }
-    } else {
-        const nameRow = (name) => el("div", { class: "config-box-row" },
-                                     [el("span", { class: "config-box-name" }, [name])]);
-        const editorRow = nameRow("Editor");
-        section.appendChild(editorRow);
-        whenInnerDocker(agentsRead, () => editorRow.after(nameRow("Reader")));
-        section.appendChild(el("div", { class: "config-empty" },
-                               [openFirstText(stopped, "switch these on or off")]));
-    }
-    // RS's status bar (#524): a row for the project container and one per box
-    // that runs an agent, from the panel's agents read (the Agents box shows
-    // that read's error; nothing here then).
-    const barHolder = el("div", {});
-    section.appendChild(barHolder);
-    if (agentsRead) {
-        agentsRead.then(({ res, b }) => {
-            if (!b || !res || !res.ok || !b.ok || !b.result) return;
-            barHolder.replaceChildren(...statusBarRows(project.name, b.result));
-        });
-    }
-    box.appendChild(section);
-}
+// ---- the ⚙ window's extension badges ----
+// Under the section list (a second strip under it on a phone): the project's
+// Editor and Reader, and a status bar (#524) for the project container and one
+// per box that runs an agent, each a badge that shows on or off and switches at
+// a click. The editor and the reader come from the tab list, the status bars
+// from the window's read of the project's agents (the Agents section shows that
+// read's error). What cannot be switched now is greyed, with the reason under
+// the badges.
+
+// The badges of the ⚙ window open now: {project, node, finished(id, want, ok)}.
+// A switch can end in the background, when its window is closed and the
+// project's window is open again: the end is told to the badges on screen.
+let extensionBadges = null;
 
 const STATUS_BAR_AGENT_LABELS = { claude: "Claude", pi: "pi" };
 
-// The ⚙ Extensions status-bar rows from a project_agents result `d`.
-function statusBarRows(name, d) {
-    const rows = [];
-    if (d.status_bar) rows.push(statusBarRow(name, null, d.status_bar, !!d.running));
-    for (const bx of (Array.isArray(d.boxes) ? d.boxes : [])) {
-        if (bx && bx.status_bar) rows.push(statusBarRow(name, bx.name, bx.status_bar,
-                                                        !!d.running));
-    }
-    if (!d.running && d.boxes_state === "stopped") {
-        rows.push(el("div", { class: "config-hint" }, [
-            "The boxes' status bars show here while the project runs.",
-        ]));
-    }
-    return rows;
+// A status bar's other states, for the badge's small line: `owed`, a change
+// the container takes at its next start.
+function statusBarNote(sb, owed) {
+    const own = Array.isArray(sb.own) ? sb.own : [];
+    return [
+        sb.unknown === true ? "state unknown" : "",
+        own.length ? own.map((a) => STATUS_BAR_AGENT_LABELS[a] || a).join(", ")
+            + (own.length > 1 ? ": their own lines" : ": its own line") : "",
+        owed ? "at its next start" : "",
+    ].filter(Boolean).join(" · ");
 }
 
-// One row: on or off as the container's agents read now (a stopped container:
-// its saved choice), each agent with its own status line named, and the switch
-// while the project runs. A stopped box in a running project takes a change at
-// its next start. A box switch repaints its row in place; the project's
-// switch goes through a dialog that closes the window when it finishes.
-function statusBarRow(name, box, sb, projectRunning) {
-    let on = !!sb.on;
-    let unknown = sb.unknown === true;
-    let own = Array.isArray(sb.own) ? sb.own : [];
-    let pending = box ? sb.pending === true
-        : Array.isArray(sb.pending) && sb.pending.length > 0;
-    const metaEl = el("span", { class: "config-box-meta" });
-    const row = el("div", { class: "config-box-row" }, [
-        el("span", { class: "config-box-name" }, [box ? `Status bar — box ${box}` : "Status bar"]),
-        metaEl,
-    ]);
-    const wrap = el("div", {}, [row]);
-    const btn = el("button", { class: "btn btn-secondary" });
-    const paint = () => {
-        const meta = [unknown ? "state unknown" : on ? "on" : "off"];
-        if (own.length) {
-            meta.push("own status line (" +
-                      own.map((a) => STATUS_BAR_AGENT_LABELS[a] || a).join(", ") + ")");
-        }
-        if (pending) meta.push("applied at its next start");
-        metaEl.textContent = meta.join(" · ");
-        btn.textContent = on ? "Disable" : "Enable";
-    };
-    paint();
-    if (!projectRunning) {
-        wrap.appendChild(el("div", { class: "config-hint" },
-                            ["Start the project to change the status bar."]));
-        return wrap;
-    }
-    const status = el("div", { class: "config-box-status" });
-    row.appendChild(btn);
-    wrap.appendChild(status);
-    // After a switch: the new state as the server read it back (a live write
-    // returns each agent's state), else the asked state — owed at the box's
-    // next start when no live state came back (stopped, or still booting).
-    const settle = (want, view, owed) => {
-        if (view && typeof view === "object") {
-            on = !!view.on;
-            unknown = view.unknown === true;
-            own = Array.isArray(view.own) ? view.own : [];
-            pending = false;
-        } else {
-            on = want;
-            unknown = false;
-            pending = !!owed;
-        }
-        paint();
-    };
-    if (box) {
-        btn.onclick = async () => {
-            const want = !on;
-            btn.disabled = true;
-            status.replaceChildren(el("div", {}, ["Saving…"]));
-            try {
-                const r = await fetch(`/broker/project/${encodeURIComponent(name)}/box-settings`, {
-                    method: "POST", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ name: box, status_bar: want }),
-                });
-                let rb; try { rb = await r.json(); } catch (e) { rb = {}; }
-                if (!r.ok || !rb.ok || !rb.result) {
-                    status.replaceChildren(el("div", { class: "config-box-warn" },
-                        ["Couldn't change it: " + (mgmtErrText(rb) || r.status)]));
-                    return;
-                }
-                const out = rb.result;
-                settle(want, out.status_bar, !out.status_bar);
-                const lines = [el("div", {}, [out.status_bar
-                    ? `Status bar ${want ? "on" : "off"} — it shows from each agent's next session.`
-                    : "Saved — the box takes it when it next starts."])];
-                for (const w of (Array.isArray(out.warnings) ? out.warnings : [])) {
-                    lines.push(el("div", { class: "config-box-warn" }, ["⚠ " + w]));
-                }
-                status.replaceChildren(...lines);
-            } catch (e) {
-                status.replaceChildren(el("div", { class: "config-box-warn" },
-                                          ["Couldn't change it: the request failed."]));
-            } finally {
-                btn.disabled = false;
-            }
+// `side` is the window's left column; `paintTabs` draws General's tab list again
+// (appendTabsSection), which the editor and the reader change.
+function appendExtensionBadges(side, project, enabled, stopped, agentsRead, paintTabs) {
+    const name = project.name;
+    const row = el("div", { class: "config-ext-row" });
+    const why = el("div", { class: "config-ext-msg" });
+    const ask = el("div", { class: "config-ext-ask" });
+    const msg = el("div", { class: "config-ext-msg", role: "status" });
+    const node = el("div", { class: "config-exts" }, [
+        el("div", { class: "config-section-label" }, ["Extensions"]), row, why, ask, msg]);
+    side.appendChild(node);
+    const say = (...lines) => msg.replaceChildren(...lines.map((l) => el("div", {}, [l])));
+
+    // One badge: `on` (null: not known), `note` its small line, `why` the reason
+    // it cannot be switched, `busy` while its switch runs.
+    const badges = new Map();
+    const badge = (id, label, init) => {
+        const small = el("small");
+        const btn = el("button", { type: "button", class: "config-ext" }, [
+            el("span", { class: "config-ext-dot" }), el("span", {}, [label, small])]);
+        const b = { id, btn, on: null, note: "", why: "", busy: false, ...init };
+        b.paint = () => {
+            small.textContent = b.busy ? "switching…" : b.note;
+            btn.disabled = b.busy || !!b.why;
+            btn.title = b.why || (b.on ? "Switch off" : "Switch on");
+            if (b.on === null) btn.removeAttribute("aria-pressed");
+            else btn.setAttribute("aria-pressed", String(b.on));
         };
-    } else {
-        // Through a confirm dialog, like the Editor and Reader switches: the
-        // window closes when the change finishes (its rows never show the
-        // state from before it).
-        btn.onclick = () => mgmtStatusBarToggle(name, on);
-    }
-    return wrap;
-}
+        btn.onclick = () => { ask.replaceChildren(); b.click(); };
+        b.paint();
+        badges.set(id, b);
+        row.appendChild(btn);
+        return b;
+    };
+    const failed = (b, reason) => {
+        b.busy = false;
+        b.paint();
+        say("Couldn't switch it: " + reason);
+    };
+    // Post a switch; the answer's body, or null once a failure is said.
+    const post = async (b, path, payload) => {
+        b.busy = true;
+        b.paint();
+        say();
+        let res, body;
+        try {
+            res = await fetch(`/broker/project/${encodeURIComponent(name)}/${path}`, {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            try { body = await res.json(); } catch (e) { body = {}; }
+        } catch (e) { failed(b, "the request failed."); return null; }
+        if (res.ok && body.ok) return body;
+        failed(b, res.status === 401 ? "sign in again under Host." : mgmtErrText(body));
+        return null;
+    };
+    // The editor, the reader and the project's status bar: an update of the
+    // project, followed in its progress box, which can be sent to the background.
+    const update = async (b, what, payload) => {
+        if (document.querySelector(".modal-backdrop")) return;
+        const want = !b.on;
+        const body = await post(b, "update", payload(want));
+        if (!body) return;
+        if (!body.op_id) return failed(b, mgmtErrText(body));
+        const backdrop = el("div", { class: "modal-backdrop" });
+        const card = el("div", { class: "card" });
+        backdrop.appendChild(card);
+        document.body.appendChild(backdrop);
+        lifecycleTail(null, backdrop, card, body.op_id,
+            `Switching ${want ? "on" : "off"} the ${what} of ${name}`, "update", name,
+            async (ok) => {
+                if (ok) await refreshAfterBoxChange(name);
+                const now = extensionBadges;
+                if (now && now.project === name && now.node.isConnected) now.finished(b.id, want, ok);
+            });
+    };
+    const settleBar = (b, sb, owed) => {
+        b.on = !!sb.on;
+        b.note = statusBarNote(sb, owed);
+    };
+    const finished = async (id, want, ok) => {
+        const b = badges.get(id);
+        if (!b) return;
+        b.busy = false;
+        if (!ok) return b.paint();
+        if (id === "bar") {
+            // As the agents have it now: one can keep a status line of its own.
+            const { res, b: r } = await readProjectAgents(name);
+            const sb = r && res && res.ok && r.ok && r.result && r.result.status_bar;
+            settleBar(b, sb || { on: want }, !!sb && Array.isArray(sb.pending) && sb.pending.length > 0);
+        } else {
+            b.on = want;
+            const now = await fetchProjectServices(name);
+            paintTabs(Object.keys(now).length > 0 ? now : null);
+        }
+        b.paint();
+        say(`Switched ${want ? "on" : "off"}.` + (id === "bar" ? " It shows from the next session." : ""));
+    };
+    extensionBadges = { project: name, node, finished };
 
+    // A single-container project gets a new container for its editor: asked first.
+    // One with inner Docker takes the editor and the reader live.
+    const single = !!enabled && !(enabled.supervisor && enabled.supervisor.box_harness);
+    const service = (id, what, label) => {
+        const b = badge(id, label, enabled
+            ? { on: Object.prototype.hasOwnProperty.call(enabled, id) }
+            : { why: openFirstText(stopped, "switch this on or off") });
+        const go = () => update(b, what, (on) => (on ? { enable: [id] } : { disable: [id] }));
+        b.click = () => {
+            if (!single) return go();
+            const yes = el("button", { type: "button", class: "btn-small" },
+                           [b.on ? "Switch off" : "Switch on"]);
+            yes.onclick = () => { ask.replaceChildren(); go(); };
+            const no = el("button", { type: "button", class: "btn-small" }, ["Cancel"]);
+            no.onclick = () => ask.replaceChildren();
+            say();
+            ask.replaceChildren("The project gets a new container: running work is interrupted.",
+                                el("div", { class: "config-ext-btns" }, [yes, no]));
+        };
+        return b;
+    };
+    const reasons = [];
+    service("code-server", "editor", "Editor");
+    if (enabled && !single) service("reader", "reader", "Reader");
+    if (!enabled) reasons.push(openFirstText(stopped, stopped ? "switch these on or off"
+                                                              : "switch its editor on or off"));
+    const paintWhy = () => why.replaceChildren(...reasons.map((l) => el("div", {}, [l])));
+    paintWhy();
+
+    // A box's status bar saves at once: a running box answers its new state, a
+    // stopped one takes the change at its next start.
+    const switchBox = async (b, box, own) => {
+        const want = !b.on;
+        const body = await post(b, "box-settings", { name: box, status_bar: want });
+        if (!body) return;
+        const out = body.result || {};
+        settleBar(b, out.status_bar || { on: want, own }, !out.status_bar);
+        b.busy = false;
+        b.paint();
+        say(`Switched ${want ? "on" : "off"}. ` + (out.status_bar
+                ? "It shows from the next session." : "The box takes it at its next start."),
+            ...(Array.isArray(out.warnings) ? out.warnings : []).map((w) => "⚠ " + w));
+    };
+    agentsRead.then(({ res, b: read }) => {
+        if (!read || !res || !res.ok || !read.ok || !read.result) return;
+        const d = read.result;
+        if (!enabled && d.kind !== "docker") {
+            service("reader", "reader", "Reader");
+            if (!stopped) reasons[0] = openFirstText(false, "switch its editor and reader on or off");
+        }
+        const barWhy = d.running ? "" : "Start the project to switch this on or off.";
+        if (d.status_bar) {
+            const sb = d.status_bar;
+            const b = badge("bar", "Status bar", { why: barWhy });
+            b.click = () => update(b, "status bar", (on) => ({ status_bar: on }));
+            settleBar(b, sb, Array.isArray(sb.pending) && sb.pending.length > 0);
+            b.paint();
+        }
+        for (const bx of (Array.isArray(d.boxes) ? d.boxes : [])) {
+            if (!bx || !bx.status_bar) continue;
+            const b = badge("bar:" + bx.name, "Status bar: " + bx.name, { why: barWhy });
+            b.click = () => switchBox(b, bx.name, bx.status_bar.own);
+            settleBar(b, bx.status_bar, bx.status_bar.pending === true);
+            b.paint();
+        }
+        if (!d.running && !stopped) reasons.push("Start the project to switch its status bars on or off.");
+        if (!d.running && d.boxes_state === "stopped") {
+            reasons.push("Its boxes' status bars show here while it runs.");
+        }
+        paintWhy();
+    });
+}
 
 // The exported-ports surface (STAGE_EXPORTED_PORTS): register a port the PI is
 // serving inside the project's container (rs-project-<proj>:<port>) so it shows as an http
@@ -26584,8 +26644,10 @@ function buildPassthroughClaimForm(opts) {
                 const r = body.result;
                 const used = (r.claimed || [])
                     .reduce((n, c) => n + (c.count || 1), 0);
-                hint.textContent =
-                    `Block ${r.lo}-${r.hi} · ${used} claimed · ` +
+                hint.textContent = opts.projectName
+                    ? "Not behind RS's login: the app's own login is the only lock. " +
+                      `Block ${r.lo}-${r.hi}, ${r.hi - r.lo + 1 - used} free.`
+                    : `Block ${r.lo}-${r.hi} · ${used} claimed · ` +
                     `${r.hi - r.lo + 1 - used} free. Pass-through traffic is ` +
                     "NOT behind the webui login — the app's own login is the " +
                     "only lock. Count > 1 claims a consecutive span (host and " +
@@ -26597,16 +26659,20 @@ function buildPassthroughClaimForm(opts) {
             hint.textContent = "Couldn't load the pass-through block.";
         }
     })();
+    // In the ⚙ window a wrong field is said under the form.
+    const complain = (text) => {
+        if (!opts.projectName) { alert(text); return; }
+        errEl.textContent = text;
+        errEl.style.display = "";
+    };
     claimBtn.onclick = async () => {
         errEl.style.display = "none";
         const project = opts.projectName || (projSel && projSel.value) || "";
         if (!project) { alert("Pick a project."); return; }
         const host = parseInt(hostI.value, 10);
-        if (!Number.isInteger(host)) {
-            alert("Enter the host port to claim."); return;
-        }
+        if (!Number.isInteger(host)) { complain("Enter the host port to claim."); return; }
         const label = labelI.value.trim();
-        if (!label) { alert("Enter a label for the tab."); return; }
+        if (!label) { complain("Enter a label for the tab."); return; }
         const cnt = countI.value.trim() ? parseInt(countI.value, 10) : 1;
         const app = appI.value.trim() ? parseInt(appI.value, 10) : host;
         const payload = { port: app, label, box: "", passthrough: true };
@@ -26800,13 +26866,14 @@ async function fillPassthroughList(view, table, warnEl) {
     }
 }
 
-// ⚙ Sharing: everything that shares folders with the project, in one bordered
-// box on every project (stopped ones and ones whose tabs never loaded too) —
-// the project's own folders, then, on a dind project with boxes, Box folders.
-// `enabled` null (no tab list): on any project with inner Docker, Box folders
-// is a sentence saying what to do first.
-// `box` is the window's Sharing pane (makeProjectConfigBox).
-function appendSharingSection(box, project, enabled, stopped, agentsRead) {
+// ⚙ → Sharing & MCP, its Sharing group: everything that shares folders with the
+// project, on every project (stopped ones and ones whose tabs never loaded too) —
+// the project's own folders, and beside them, on a dind project with boxes, Box
+// folders. `enabled` null (no tab list): on any project with inner Docker, Box
+// folders is a sentence saying what to do first.
+function appendSharingSection(group, project, enabled, stopped, agentsRead) {
+    const box = el("div", { class: "config-two" });
+    group.appendChild(box);
     appendProjectFoldersSection(box, project);
     if (enabled) appendBoxFoldersSection(box, project, enabled);
     else {
@@ -26828,8 +26895,7 @@ function mgmtProjectFolders(name, folders) {
         verb: "update",
         project: name,
         confirmLabel: "Update now",
-        body: [el("p", {}, ["Changing this project's folders updates the project: " +
-            NEW_CONTAINER_COST + ". Update now?"])],
+        body: [el("p", {}, ["The project gets a new container: running work is interrupted."])],
         request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ folders }),
@@ -26875,18 +26941,16 @@ function appendProjectFoldersSection(box, project) {
             foldersI.value = (r.folders || []).join(", ");
             const fixed = Array.isArray(r.fixed) ? r.fixed : [];
             fixedEl.replaceChildren(...(fixed.length ? [
-                "Also mounted, set when the project was created (it cannot be " +
-                "changed here): " + fixed.map((n) => "/workspace/mnt/" + n).join(", "),
+                "Also mounted, fixed at create: " +
+                fixed.map((n) => "/workspace/mnt/" + n).join(", "),
             ] : []));
             const lines = [];
             if (r.problem) {
                 lines.push(el("div", { class: "config-box-warn" }, [
-                    "⚠ The project keeps its current folders. The saved ones " +
-                    "cannot be applied: " + r.problem]));
+                    "⚠ The saved folders cannot be applied: " + r.problem]));
             } else if (r.pending) {
                 lines.push(el("div", { class: "config-box-warn" }, [
-                    "⚠ These saved folders are not mounted yet: they apply at the " +
-                    "project's next Update."]));
+                    "⚠ Not mounted yet: the saved folders apply at the next Update."]));
             }
             pendingEl.replaceChildren(...lines);
         };
@@ -26908,12 +26972,12 @@ function appendProjectFoldersSection(box, project) {
             mgmtProjectFolders(project.name, folders);
         };
         draw(first);
-        const info = infoIcon(dataFoldersInfo(first.data_dir));
+        const info = infoIcon(`RS's datasets folder is ${first.data_dir}.\n` +
+            `To use a folder from elsewhere, run in it on the host:\n${DATA_FOLDER_MOUNT}`);
         label.append(" ", info.icon);
         content.replaceChildren(
             info.detail,
-            foldersI,
-            el("div", { class: "config-box-row config-save-row" }, [saveBtn]),
+            el("div", { class: "config-fold-field" }, [foldersI, saveBtn]),
             el("div", { class: "config-hint" }, [PROJECT_FOLDERS_SHORT]),
             fixedEl,
             pendingEl,
@@ -26963,7 +27027,7 @@ function appendBoxFoldersSection(box, project, enabled) {
                 ["No box here takes folders."]));
             return;
         }
-        const sel = el("select", { class: "config-port-box" },
+        const sel = el("select", { "aria-label": "Box" },
                        boxes.map((x) => el("option", { value: x.name }, [x.name])));
         const foldersI = el("input", { type: "text", autocomplete: "off",
                                        class: "config-folders-input",
@@ -26997,7 +27061,7 @@ function appendBoxFoldersSection(box, project, enabled) {
                 cur.folders = Array.isArray(out.folders) ? out.folders : folders;
                 draw();
                 const lines = [el("div", {}, [out.changed
-                    ? "Saved — the box restarted fresh." : "Nothing changed."])];
+                    ? "Saved. The box restarted." : "Nothing changed."])];
                 for (const w of (Array.isArray(out.warnings) ? out.warnings : [])) {
                     lines.push(el("div", { class: "config-box-warn" }, ["⚠ " + w]));
                 }
@@ -27012,25 +27076,22 @@ function appendBoxFoldersSection(box, project, enabled) {
         draw();
         // The full explanation rides the title's ⓘ (added once the list read
         // succeeded, so it carries this project's folders).
-        const info = infoIcon(BOX_FOLDERS_HINT + " Saving restarts the box fresh: " +
-            "its agent must log in again and its setup (for example OpenKnowledge's " +
-            "install) runs again. Files in the box's own folder are untouched.\n\n" +
-            folderChoicesLine(choices, choicesError));
+        const info = infoIcon("Everything in the folder can be read in the box, logins and " +
+            "tokens included.\n" + folderChoicesLine(choices, choicesError));
         label.append(" ", info.icon);
         content.replaceChildren(
             info.detail,
+            el("div", { class: "config-fold-field box" }, [sel, foldersI, saveBtn]),
+            el("div", { class: "config-hint" }, ["Paths in the project, comma-separated. " +
+                "Read-only at /mnt/<path>. Saving restarts the box."]),
             shareLine,
-            el("div", { class: "config-box-row" }, [sel, saveBtn]),
-            foldersI,
-            el("div", { class: "config-hint" }, [BOX_FOLDERS_SHORT]),
             status,
         );
     })();
 }
 
 function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) {
-    // `box` is the window's Ports pane; its tab is the heading (Detected apps
-    // follows in the same box, under its own sub-heading). `enabled` null (no
+    // `box` is the Ports group of the window's Ports pane. `enabled` null (no
     // tab list): the form has no box selector, and a line says how to get it.
     const section = el("div", { class: "config-section" });
     const listWrap = el("div", { class: "config-ports-list" });
@@ -27041,6 +27102,8 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
     const warnEl = el("div", { class: "config-hint config-box-warn" });
     section.appendChild(warnEl);
     const showWarnings = (result) => showPortWarnings(warnEl, result);
+    const errEl = el("div", { class: "pt-claim-err" });
+    const complain = (text) => { errEl.textContent = text; };
 
     const portI = el("input", { type: "number", min: "1", max: "65535",
                                 class: "config-port-num", placeholder: "port" });
@@ -27100,7 +27163,7 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
             const isWeb = e.web === true;
             const rmKey = isPt ? e.host_port : e.port;
             const rm = el("button", { class: "close-tab-btn",
-                                      title: `Remove ${isPt ? "claim" : "port"} ${rmKey}` }, ["✕"]);
+                                      title: `Remove ${e.label}` }, ["✕"]);
             rm.onclick = () => removePort(rmKey, isPt);
             // A box entry (F3 Slice 2b) shows its box + in-box app port; a
             // pass-through claim shows its host span + target; a
@@ -27111,32 +27174,30 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
                            : `${e.host_port}`)
                 : "";
             const text = isPt
-                ? `⇉ ${ptSpan} → ${e.port} — ${e.label}`
+                ? `⇉ ${ptSpan} → ${e.port}: ${e.label}`
                 : (e.box
-                    ? `${e.label} — box ${e.box}:${e.app_port}`
-                    : `${e.port} — ${e.label}`);
-            // The address goes AFTER the ✕ as its own block line, so the label
-            // and ✕ keep their one-line layout and a row without one is unchanged.
+                    ? `${e.label}, box ${e.box}:${e.app_port}`
+                    : `${e.port}: ${e.label}`);
             const addr = (isPt || isWeb) ? "" : ((svcs[`port-${e.port}`] || {}).origin_url || "");
-            rows.push(el("div", { class: "config-box-row" }, [
-                el("span", { class: "config-box-name" }, [text]),
-                ...(isWeb ? [] : [rm]),
-                ...(addr ? [el("span", {
+            rows.push(el("div", { class: "config-port-row" }, [
+                el("span", {}, [text, addr ? el("span", {
                     class: "config-port-addr",
-                    title: "This tab's address — give it to an app that asks for its public URL",
-                }, [addr.replace(/\/$/, "")])] : []),
+                    title: "The address to give an app that asks for its public URL",
+                }, [addr.replace(/\/$/, "")]) : null]),
+                isWeb ? null : rm,
             ]));
         }
         listWrap.replaceChildren(...rows);
     }
 
     async function addPort() {
+        complain("");
         const port = parseInt(portI.value, 10);
         const label = labelI.value.trim();
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
-            alert("Enter a port between 1 and 65535."); return;
+            complain("Enter a port between 1 and 65535."); return;
         }
-        if (!label) { alert("Enter a label for the tab."); return; }
+        if (!label) { complain("Enter a label for the tab."); return; }
         const box = boxSel ? boxSel.value : "";
         addBtn.disabled = true;
         try {
@@ -27148,7 +27209,7 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
                 });
             let body; try { body = await res.json(); } catch (e) { body = {}; }
             if (!res.ok || !body.ok) {
-                alert("Couldn't add port: " + (mgmtErrText(body) || res.status));
+                complain("Couldn't add port: " + (mgmtErrText(body) || res.status));
                 return;
             }
             showWarnings(body.result);
@@ -27163,6 +27224,7 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
     }
 
     async function removePort(port, passthrough) {
+        complain("");
         try {
             const res = await fetch(
                 `/broker/project/${encodeURIComponent(project.name)}/port-remove`, {
@@ -27172,7 +27234,7 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
                 });
             let body; try { body = await res.json(); } catch (e) { body = {}; }
             if (!res.ok || !body.ok) {
-                alert("Couldn't remove port: " + (mgmtErrText(body) || res.status));
+                complain("Couldn't remove port: " + (mgmtErrText(body) || res.status));
                 return;
             }
             showWarnings(body.result);
@@ -27194,8 +27256,12 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
     const modeSel = el("select", { class: "config-port-box" });
     modeSel.appendChild(el("option", { value: "page" }, ["Web page"]));
     modeSel.appendChild(el("option", { value: "pass" }, ["Pass-through"]));
-    const pageRow = el("div", { class: "config-box-row config-port-add" },
-                       [boxSel, portI, labelI, addBtn].filter(Boolean));
+    const pageRow = el("div", { class: "config-port-page" }, [
+        el("div", { class: "config-box-row config-port-add" },
+           [boxSel, portI, labelI, addBtn].filter(Boolean)),
+        errEl,
+        el("div", { class: "config-hint" }, ["Shows an app served on 127.0.0.1 as a tab here."]),
+    ]);
     const ptForm = buildPassthroughClaimForm({
         projectName: project.name,
         onClaimed: async () => {
@@ -27209,18 +27275,12 @@ function appendExportedPortsSection(box, project, enabled, stopped, agentsRead) 
         pageRow.style.display = pass ? "none" : "";
         ptForm.style.display = pass ? "" : "none";
     };
-    section.appendChild(el("div", { class: "config-box-row" }, [modeSel]));
-    section.appendChild(pageRow);
-    section.appendChild(ptForm);
+    // One line of fields after the mode, whichever form shows (style.css).
+    section.appendChild(el("div", { class: "config-port-form" }, [modeSel, pageRow, ptForm]));
     if (!enabled) {
-        whenInnerDocker(agentsRead, () => ptForm.after(el("div", { class: "config-hint" },
+        whenInnerDocker(agentsRead, () => section.appendChild(el("div", { class: "config-hint" },
             [openFirstText(stopped, "give a port to one of its boxes")])));
     }
-    section.appendChild(el("div", { class: "config-hint" }, [
-        boxSel
-            ? "Web-page tabs relay one HTTP port (serve on 127.0.0.1 in the project's container or the selected box) and appear as soon as the port is registered; pass-through claims add a launcher tab that opens the app in a new browser tab."
-            : "Web-page tabs relay one HTTP port (serve on 127.0.0.1 inside the container) and appear as soon as the port is registered; pass-through claims add a launcher tab that opens the app in a new browser tab.",
-    ]));
     box.appendChild(section);
     loadPorts();
 }
@@ -27234,7 +27294,6 @@ const DETECTION_PAUSED_TEXT = "Detection is paused until you unlock again or ope
 
 function appendDetectedAppsSection(box, project) {
     const section = el("div", { class: "config-section" });
-    section.appendChild(el("div", { class: "config-section-label" }, ["Detected apps"]));
     const body = el("div", {});
     section.appendChild(body);
     box.appendChild(section);
@@ -27287,10 +27346,10 @@ function appendDetectedAppsSection(box, project) {
         const opened = b.opened || [];
         if (opened.length) {
             rows.push(el("div", { class: "config-hint" }, [
-                "Opened apps — each keeps a tab address until removed:"]));
+                "Opened apps:"]));
             for (const o of opened) {
                 const rm = el("button", { class: "close-tab-btn",
-                                          title: `Remove ${o.port}` }, ["✕"]);
+                                          title: `Remove ${o.label}` }, ["✕"]);
                 rm.onclick = async () => {
                     rm.disabled = true;
                     try {
@@ -27303,8 +27362,8 @@ function appendDetectedAppsSection(box, project) {
                         if (state.activeProject === project.name) refreshActiveServices();
                     }
                 };
-                rows.push(el("div", { class: "config-box-row" }, [
-                    el("span", { class: "config-box-name" }, [`${o.port} — ${o.label}`]),
+                rows.push(el("div", { class: "config-port-row" }, [
+                    el("span", {}, [`${o.port}: ${o.label}`]),
                     rm,
                 ]));
             }
@@ -27312,64 +27371,6 @@ function appendDetectedAppsSection(box, project) {
         body.replaceChildren(...rows);
     }
     load();
-}
-
-function mgmtEditorToggle(name, on, isDocker) {
-    const word = on ? "Disable" : "Enable";
-    // dind deploys/removes the editor live (no recreate); docker must recreate the
-    // runc container (its editor is a bind-mount, addable only at create).
-    const body = [el("p", {}, [isDocker
-        ? `${word} the code-server editor on "${name}". This recreates the ` +
-          "project's container (fresh container); running work in it is interrupted. " +
-          "The new container also brings RS's newest software for it. " +
-          "The agents keep their sign-ins and settings, and what was installed " +
-          "outside /workspace is kept."
-        : `${word} the code-server editor on "${name}". This deploys it live ` +
-          "(no recreate) — it takes effect on the next page load."])];
-    mgmtConfirmThenTail(boxOpView(), {
-        title: `${word} the editor on ${name}`,
-        tailTitle: `${on ? "Disabling" : "Enabling"} the editor on ${name}`,
-        verb: "update",
-        project: name,
-        confirmLabel: word,
-        body: body,
-        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(on ? { disable: ["code-server"] } : { enable: ["code-server"] }),
-        }),
-        // The ⚙ window under this dialog still shows the old state (and the
-        // old button): close it before the refresh.
-        onDone: async (ok) => {
-            if (!ok) return;
-            closeProjectConfigBox(name);
-            await refreshAfterBoxChange(name);
-        },
-    });
-}
-
-// Reader toggle (STAGE_READER) — dind-only, so no docker-recreate branch: the
-// reader always deploys/removes LIVE via the update reader-flip live-toggle path.
-function mgmtReaderToggle(name, on) {
-    const word = on ? "Disable" : "Enable";
-    mgmtConfirmThenTail(boxOpView(), {
-        title: `${word} the reader on ${name}`,
-        tailTitle: `${on ? "Disabling" : "Enabling"} the reader on ${name}`,
-        verb: "update",
-        project: name,
-        confirmLabel: word,
-        body: [el("p", {}, [`${word} the mobile artifact reader on "${name}". ` +
-            "This deploys it live (no recreate) — it takes effect on the next page load."])],
-        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(on ? { disable: ["reader"] } : { enable: ["reader"] }),
-        }),
-        // As the editor toggle: the ⚙ window under it closes on success.
-        onDone: async (ok) => {
-            if (!ok) return;
-            closeProjectConfigBox(name);
-            await refreshAfterBoxChange(name);
-        },
-    });
 }
 
 // The project container's block on Claude's links to the Anthropic account:
@@ -27397,7 +27398,8 @@ function mgmtAccountLinksToggle(name, blocked, running) {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ block_account_links: !blocked }),
         }),
-        // As the status bar's switch: the ⚙ window under it closes on success.
+        // The ⚙ window under this dialog still shows the old state: close it
+        // before the refresh.
         onDone: async (ok) => {
             if (!ok) return;
             closeProjectConfigBox(name);
@@ -27477,33 +27479,7 @@ function mgmtAgentLimitToggle(name, field, on, running) {
     });
 }
 
-// The project container's status-bar switch (#524): live, no recreate; the
-// agents pick it up in their next session.
-function mgmtStatusBarToggle(name, on) {
-    const word = on ? "Disable" : "Enable";
-    mgmtConfirmThenTail(boxOpView(), {
-        title: `${word} the status bar on ${name}`,
-        tailTitle: `${on ? "Disabling" : "Enabling"} the status bar on ${name}`,
-        verb: "update",
-        project: name,
-        confirmLabel: word,
-        body: [el("p", {}, [`${word} RS's status bar for the agents in "${name}"'s own ` +
-            "container. Nothing restarts; each agent shows the change from its next session. " +
-            "An agent with its own status line keeps it."])],
-        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ status_bar: !on }),
-        }),
-        // As the editor and reader toggles: the ⚙ window under it closes on success.
-        onDone: async (ok) => {
-            if (!ok) return;
-            closeProjectConfigBox(name);
-            await refreshAfterBoxChange(name);
-        },
-    });
-}
-
-// The project's egress switch (the ⚙ Project tab): live on RS's router, running
+// The project's egress switch (⚙ → General): live on RS's router, running
 // or stopped, nothing restarts; locking or the allowlist cuts the connections
 // open now. The request carries the mode alone: the allowlist is the
 // installation's one Allowlist.
@@ -27511,7 +27487,7 @@ function mgmtEgressSwitch(name, mode) {
     const lock = mode === "locked";
     const allow = mode === "allowlist";
     mgmtConfirmThenTail(boxOpView(), {
-        title: allow ? `Limit the egress of ${name} to the Allowlist`
+        title: allow ? `Limit to the Allowlist: ${name}`
             : lock ? `Lock the egress of ${name}` : `Open the egress of ${name}`,
         tailTitle: allow ? `Limiting the egress of ${name} to the Allowlist`
             : `${lock ? "Locking" : "Opening"} the egress of ${name}`,
@@ -27519,17 +27495,9 @@ function mgmtEgressSwitch(name, mode) {
         project: name,
         confirmLabel: allow ? "Apply" : lock ? "Lock" : "Open",
         body: [el("p", {}, [allow
-            ? `"${name}" will reach only the hosts of the Allowlist (Host → Defaults). ` +
-              "It takes effect now and nothing restarts. Connections open now are " +
-              "cut: web traffic to a listed host reconnects by itself, anything else stops."
-            : lock
-            ? `"${name}" will reach only web traffic (ports 80 and 443), name lookups and ` +
-              "the MCP servers granted to it. It takes effect now and nothing restarts. " +
-              "Connections open now are cut: web traffic and granted MCP servers reconnect " +
-              "by themselves, anything else (a VPN, SSH on port 22, a database on another " +
-              "port) stops."
-            : `"${name}" will reach everything except private and local network addresses. ` +
-              "It takes effect now and nothing restarts; its boxes follow."])],
+            ? "Connections open now are cut. Only hosts on the Allowlist get through."
+            : lock ? "Connections open now are cut. Only web traffic gets through."
+            : "The project can reach the whole internet."])],
         request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ egress: mode }),

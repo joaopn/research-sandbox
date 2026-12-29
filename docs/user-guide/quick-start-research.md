@@ -89,8 +89,8 @@ More: [The buttons](lab.md#the-buttons), and what happens [when the referee obje
 
 ## 6. End
 
-- **Keep a copy.** Click ⚙ on the project's row in the sidebar, then **Project**, then **Save for offline**. Your browser downloads the whole Research page as one file that opens without a network.
+- **Keep a copy.** Click ⚙ on the project's row in the sidebar, then **Save for offline**. Your browser downloads the whole Research page as one file that opens without a network.
 - **Stop.** Click the stop button on the project's row, then **Stop**. The project moves to the **Stopped** fold of the sidebar with everything in it, and starts again from there.
-- **Destroy**, when you no longer need it. Click ⚙ → **Project** → **Destroy**, type the project's name and your master password. This deletes the project and its record for good; the copy you saved stays.
+- **Destroy**, when you no longer need it. Click ⚙ → **General** → **Destroy**, type the project's name and your master password. This deletes the project and its record for good; the copy you saved stays.
 
 More: [Saving for offline reading](lab.md#saving-for-offline-reading), [Running and Stopped](lab.md#running-and-stopped).
