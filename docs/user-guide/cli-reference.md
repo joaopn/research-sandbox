@@ -77,6 +77,9 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --doer-agent / --checker-agent <agent>   The agent that runs the doer / the checker of a dev project with both agents:
                            claude or pi (default: the session's own). `project update` takes them too, and
                            `project update --reset doer_agent` goes back to the default
+--analyst-agent <agent>    The same choice for the analysts of a researcher or lab project with both agents
+--surveyor-agent claude    Give pi's sessions a surveyor too, in a researcher or lab project with both agents: it runs on
+                           Claude Code, since pi has none (default: Claude Code's sessions only)
 --referee-agent <agent>    The same choice for the referee of a researcher or lab project with both agents
 --editor-agent <agent>     The same choice for the editor of a lab project with both agents
 --test-policy <policy>     Test policy a dev project starts on: light (default) or full

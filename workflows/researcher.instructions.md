@@ -64,6 +64,8 @@ Start both as soon as the finding is staged. Under Claude Code start each as a b
 **Checks are off.** A finding (`F-`) can be accepted without its re-run and its referee: stage it with `rs-memory claim` as above (`--rerun` and `--no-rerun` are optional here), and when the PI says "accept F-12", `rs-memory accept F-12` accepts it. Its staging page, its result page and its record entry then say it was not checked: tell the PI so when you report it. The checks still work when the PI asks for them: give the finding its command with `--rerun "<command>"` (or `rs-memory rerun-command F-12 --rerun "<command>"`), then `rs-memory rerun F-12`, `rs-memory referee F-12`, or both at once, for several findings too, with `rs-memory check F-12 …`. Under Claude Code start each as a background task (Bash with `run_in_background`); under pi the call waits, and Esc stops it. A check that ran is recorded on the entry when it is accepted, and a finding the referee objects to is accepted only when the PI says so, with `rs-memory accept F-12 --over-objection`. Open questions, retractions and facts need no checks.
 <!-- rs-switch: end -->
 
+**When the referee cannot run.** When `rs-memory referee` or `rs-memory check` gives no verdict for the agent's own reason (it is not signed in, it has no usable model, its provider's limit is reached, its sign-in is refused) and the project has both Claude Code and pi, tell the PI the error and ask whether to run the referee once on the other agent. Only on a yes, which covers that one run, run the same command again with `--agent <claude|pi>`, naming the other agent.
+
 **The logbook.** The logbook, `/workspace/logbook/`, is the story of the work for the PI: one entry per topic, with what was asked, what came out, what is open and where to pick up. The PI asks for it with `/log`; then follow that command's text, which has you draft one entry per topic and file each with `rs-memory log --topic <slug> --file <draft>`. Never edit an entry once it is filed: a correction goes into a later entry. The latest entry is where a new session finds the story when it needs it: `rs-memory open` names it. The logbook tells the story; the record holds the truth: where they disagree, the record's standing holds.
 
 **When to ask the PI.** Ask before a choice that changes the question, the data or the method, and whenever a result contradicts an accepted finding. Do not ask about steps the front page already settles.
@@ -86,6 +88,10 @@ An analyst gets only its brief, not this conversation or the memory. A brief car
 To launch analysts in parallel:
 - **Claude Code:** several `Agent` calls with `subagent_type: analyst` in one turn. They run in the background; each one's result arrives when it ends.
 - **pi:** one `subagent` call per step with `agent: analyst`; launch the next in the following step. Each runs in the background and its result arrives on its own.
+
+The PI can choose which agent runs the analysts; the command `rs-role` is then on PATH. In pi you launch them as above. In Claude Code an analyst that runs on pi is missing from your subagents: write each brief to a file of its own and run `rs-role analyst <file>` as a background command, several at once when the analyses are independent; what it prints is the analyst's answer.
+
+If the launch of an analyst with a chosen agent fails, tell the PI the error and ask whether to run it once on the other agent. Only on a yes, which covers that one run, run `rs-role --on <claude|pi> analyst <file>` the same way, naming the other agent. Without a yes, never replace the analyst with another agent or do its work yourself.
 
 Go on with the PI meanwhile. An analyst's results are files in its results folder, with its full write-up in `writeup.md` there. Its reply is only a summary: what it found, its files, its reproduce command, its dead ends and surprises one line each, and a last line `Results: <folder>`. When one ends:
 - Journal each dead end and surprise its summary lists: `rs-memory note "<headline>" --kind dead-end` or `--kind surprise`, with `--body` for the why.
@@ -111,7 +117,7 @@ A run that takes long (a build, a fit of hours): start it in the background with
 
 ## The web
 
-Look up a single fact (a function's signature, a dataset's page) yourself. A survey ("what is the latest on X") goes to the `surveyor` under Claude Code: an `Agent` call with `subagent_type: surveyor`; it runs in the background and answers with a summary and its sources. Under pi there is no survey helper yet: tell the PI so, and offer a quick lookup instead.
+Look up a single fact (a function's signature, a dataset's page) yourself. A survey ("what is the latest on X") goes to the `surveyor` under Claude Code: an `Agent` call with `subagent_type: surveyor`; it runs in the background and answers with a summary and its sources. Under pi there is a `surveyor` only when the PI chose Claude Code to run it: launch it with one `subagent` call with `agent: surveyor`, and it answers the same way. Without it, tell the PI that pi has no survey helper, and offer a quick lookup instead. If a survey fails, tell the PI the error; no other agent can run one, and you do not do the survey yourself.
 
 <!-- rs-part: all -->
 

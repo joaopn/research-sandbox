@@ -126,6 +126,10 @@ To launch analysts in parallel:
 - **Claude Code:** several `Agent` calls with `subagent_type: analyst` in one turn. They run in the background; each one's result arrives when it ends.
 - **pi:** one `subagent` call per step with `agent: analyst`; launch the next in the following step. Each runs in the background and its result arrives on its own.
 
+The PI can choose which agent runs the analysts; the command `rs-role` is then on PATH. In pi you launch them as above. In Claude Code an analyst that runs on pi is missing from your subagents: write each brief to a file of its own and run `rs-role analyst <file>` as a background command, several at once when the analyses are independent; what it prints is the analyst's answer.
+
+If the launch of an analyst with a chosen agent fails, tell the PI the error and ask whether to run it once on the other agent. Only on a yes, which covers that one run, run `rs-role --on <claude|pi> analyst <file>` the same way, naming the other agent. Without a yes, never replace the analyst with another agent or do its work yourself.
+
 Go on with the PI meanwhile. An analyst records its findings and notes itself, into what this session holds; its last message says what it recorded, with the handles. When one ends:
 - Read what it recorded: `rs-track show <handle>`, or `rs-track search --level minor --question <handle>` for every minor finding under a question.
 - Raise what matters (`rs-track raise <handle>`); amend or withdraw what does not hold.
@@ -135,7 +139,7 @@ Go on with the PI meanwhile. An analyst records its findings and notes itself, i
 - **Claude Code:** `SendMessage` to the analyst's agent id, which its `Agent` call returned.
 - **pi:** the `subagent` tool with action `resume` on the analyst's run id, which its `subagent` call returned, and the question.
 
-Ask it to answer fully, to record what it knows (a note, or an amended finding), and to say so when it does not know; its answer arrives when it ends, as its first result did. Only the session that launched an analyst can wake it, also after this session was closed and opened again. For an analyst another session launched, answer from the record and the analysis's files, or launch a new analyst to look again.
+Ask it to answer fully, to record what it knows (a note, or an amended finding), and to say so when it does not know; its answer arrives when it ends, as its first result did. Only the session that launched an analyst can wake it, also after this session was closed and opened again. For an analyst another session launched, or one that ran on the other agent than this session, answer from the record and the analysis's files, or launch a new analyst to look again.
 
 **An analyst's finding confirmed unsupported.** When a second reading confirms that a finding an analyst recorded is unsupported, the analyst repairs it: wake it, as above, and ask it to show the result in a file of its analysis and amend the finding to point at that file, or to say that the result does not exist; when it showed it, raise the finding again yourself. Where the result does not exist, hand the analysis that would show it to a new analyst, which records a new finding, and withdraw or lower the old one. Where neither can be done, leave it objected and say so in your report.
 <!-- rs-switch: end -->
@@ -152,7 +156,7 @@ For each analysis:
 
 ## The web
 
-Look up a single fact (a function's signature, a dataset's page) yourself. A survey ("what is the latest on X") goes to the `surveyor` under Claude Code: an `Agent` call with `subagent_type: surveyor`; it runs in the background and answers with a summary and its sources. Under pi there is no survey helper yet: tell the PI so, and offer a quick lookup instead. Record a source a finding rests on with `rs-track add source`.
+Look up a single fact (a function's signature, a dataset's page) yourself. A survey ("what is the latest on X") goes to the `surveyor` under Claude Code: an `Agent` call with `subagent_type: surveyor`; it runs in the background and answers with a summary and its sources. Under pi there is a `surveyor` only when the PI chose Claude Code to run it: launch it with one `subagent` call with `agent: surveyor`, and it answers the same way. Without it, tell the PI that pi has no survey helper, and offer a quick lookup instead. If a survey fails, tell the PI the error; no other agent can run one, and you do not do the survey yourself. Record a source a finding rests on with `rs-track add source`.
 
 <!-- rs-part: all -->
 

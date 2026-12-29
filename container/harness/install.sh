@@ -84,7 +84,7 @@
 #     agents/doer.md, agents/checker.md, skills/harness/{…same…},
 #     skills/rs-test/{…same…}, skills/rs-style/{…same…}, the collection's
 #     skills/<id>/ as for Claude (its record: rs-skills); agents/analyst.md
-#     only when RS_HARNESS_SUBAGENTS is 1 (pi has no surveyor yet), with the
+#     only when RS_HARNESS_SUBAGENTS is 1 (pi has no surveyor of its own yet), with the
 #     search service's line under RS_HARNESS_BLOCK_WEB 1 as for Claude;
 #     agents/source-checker.md and skills/paper-check/{SKILL.md,bibpass.py}
 #     only when RS_HARNESS_PAPER_CHECK is 1, noted (rs-skills) and removed as
@@ -111,8 +111,8 @@
 #       ~/.local/share/pi-agent/rs/web-block — an empty file: while it is there,
 #       the extension gives pi no web search. Without the block it is removed,
 #       by name
-#   A doer or checker with a chosen agent (RS_HARNESS_DOER_AGENT /
-#     RS_HARNESS_CHECKER_AGENT) runs on that agent whichever one the session
+#   A doer, checker, analyst or surveyor with a chosen agent
+#     (RS_HARNESS_<ROLE>_AGENT) runs on that agent whichever one the session
 #     runs on: that agent's role file is as above, and
 #     ~/.local/bin/rs-role (rs-role.py, with the choices in it) launches the
 #     role there. Chosen claude: pi's agents/<role>.md is an external command,
@@ -124,8 +124,10 @@
 #     --agents), ~/.local/share/pi-agent/rs/role-agents/<role>.md. In a
 #     container with both agents, a paragraph on the launch and on what to do
 #     when it fails follows each mode's text that uses the role (rs-harness.md
-#     and the switch skill's modes/<mode>.md). With no choice, an earlier
-#     rs-role and kept definition are removed, by name.
+#     and the switch skill's modes/<mode>.md); for the analyst and the surveyor
+#     the researcher's and the lab's instructions say it. The surveyor's only
+#     choice is claude, which gives a pi session one. With no choice, an earlier
+#     rs-role, kept definition and surveyor of pi's are removed, by name.
 #   either (any agent): ~/.claude/rules/rs-harness.md — the standing mode, and
 #     ~/.claude/rules/rs-tests.md — the standing test policy, written for a
 #     policy other than light whatever the mode, ~/.claude/rules/rs-style.md —
@@ -193,6 +195,11 @@
 #                                     the session runs on: claude or pi, one of
 #                                     RS_HARNESS_AGENTS (empty: the session's)
 #   RS_HARNESS_CHECKER_AGENT          the same for the checker
+#   RS_HARNESS_ANALYST_AGENT          the same for the analyst (read with
+#                                     RS_HARNESS_SUBAGENTS only)
+#   RS_HARNESS_SURVEYOR_AGENT         the same for the surveyor: claude only, and
+#                                     not read under RS_HARNESS_BLOCK_WEB 1,
+#                                     where there is no surveyor
 #   RS_HARNESS_SUBAGENTS              1: also write the analyst and surveyor
 #                                     helper roles (the project's record asks
 #                                     for them), and the research rs-mode
@@ -339,9 +346,8 @@ PI_LAB_FLOOR=0.11.0
 # takes only a positive whole number of milliseconds up to 2147483647 (about
 # 24.8 days; 0 and "none" are refused) and otherwise ends a background child
 # after 30 minutes. RS has no reason to cut an analysis short, so the deadline
-# is pi's own bound, not a number of RS's. A doer or checker with a chosen
-# agent is a background child of pi too, on either agent, and takes the same
-# deadline.
+# is pi's own bound, not a number of RS's. A role with a chosen agent is a
+# background child of pi too, on either agent, and takes the same deadline.
 PI_ANALYST_TIMEOUT_MS=2147483647
 # pi's default tools (its settings' `defaultTools` default). Naming an MCP
 # server in a child's `tools:` makes that list strict, so the analyst's list
@@ -562,6 +568,16 @@ role_agent() {
 }
 DOER_AGENT=$(role_agent RS_HARNESS_DOER_AGENT "${RS_HARNESS_DOER_AGENT:-}")
 CHECKER_AGENT=$(role_agent RS_HARNESS_CHECKER_AGENT "${RS_HARNESS_CHECKER_AGENT:-}")
+ANALYST_AGENT=
+SURVEYOR_AGENT=
+if [ "$SUBAGENTS" = 1 ]; then
+    ANALYST_AGENT=$(role_agent RS_HARNESS_ANALYST_AGENT "${RS_HARNESS_ANALYST_AGENT:-}")
+    [ "$BLOCK_WEB" = 1 ] || SURVEYOR_AGENT=$(role_agent RS_HARNESS_SURVEYOR_AGENT "${RS_HARNESS_SURVEYOR_AGENT:-}")
+    if [ "$SURVEYOR_AGENT" = pi ]; then
+        warn "ignoring RS_HARNESS_SURVEYOR_AGENT: pi has no surveyor"
+        SURVEYOR_AGENT=
+    fi
+fi
 RS_ROLE_CMD="$HOME/.local/bin/rs-role"
 # Where rs-role finds an agent's own definition of a role that runs on the other
 # one (MIRROR of rs-role.py's CLAUDE_KEPT_ROLES and PI_KEPT_ROLES).
@@ -1092,15 +1108,17 @@ pi_external() {
         | put "$PI_DIR/agents/$1.md" || FAILED=1
 }
 
-# claude_kept ROLE DESC MODEL TOOLS — Claude Code's own definition of a role
-# that runs on pi, in the form its --agents takes: what its agent file would
-# say (no MODEL or TOOLS: none named).
+# claude_kept ROLE DESC TEXT MODEL EFFORT TOOLS DENY — Claude Code's own
+# definition of a role that runs on pi, in the form its --agents takes: what
+# its agent file would say (an empty one of the last four: not named).
 claude_kept() {
-    CK_NEW=$(jq -n --arg role "$1" --arg desc "$2" --arg model "$3" --arg tools "$4" \
-        --arg lean "$(lean_lines "$1")" --arg text "$(cat "$SRC/agents/$1.md")" \
+    CK_NEW=$(jq -n --arg role "$1" --arg desc "$2" --arg text "$3" --arg model "$4" \
+        --arg effort "$5" --arg tools "$6" --arg deny "$7" --arg lean "$(lean_lines "$1")" \
         '{($role): ({description: $desc, prompt: $text}
             + if $model == "" then {} else {model: $model} end
+            + if $effort == "" then {} else {effort: $effort} end
             + if $tools == "" then {} else {tools: ($tools | split(", "))} end
+            + if $deny == "" then {} else {disallowedTools: ($deny | split(", "))} end
             + if $lean == "" then {} else
                 {omitClaudeMd: true, skills: [$lean | scan("  - (.*)")[0]]} end)}') \
         && printf '%s\n' "$CK_NEW" | put "$CLAUDE_KEPT_ROLES/$1.json" || FAILED=1
@@ -1153,7 +1171,7 @@ if [ "$HAS_CLAUDE" = 1 ]; then
     fi
     if [ "$DOER_AGENT" = pi ]; then
         remove "$HOME/.claude/agents/doer.md"
-        claude_kept doer "$DOER_DESC" "$DOER_MODEL" ''
+        claude_kept doer "$DOER_DESC" "$(cat "$SRC/agents/doer.md")" "$DOER_MODEL" '' '' ''
     else
         remove "$CLAUDE_KEPT_ROLES/doer.json"
         {
@@ -1166,7 +1184,7 @@ if [ "$HAS_CLAUDE" = 1 ]; then
     fi
     if [ "$CHECKER_AGENT" = pi ]; then
         remove "$HOME/.claude/agents/checker.md"
-        claude_kept checker "$CHECKER_DESC" "$CHECKER_MODEL" "$CHECKER_TOOLS"
+        claude_kept checker "$CHECKER_DESC" "$(cat "$SRC/agents/checker.md")" "$CHECKER_MODEL" '' "$CHECKER_TOOLS" ''
     else
         remove "$CLAUDE_KEPT_ROLES/checker.json"
         {
@@ -1186,15 +1204,21 @@ if [ "$HAS_CLAUDE" = 1 ]; then
         # too.
         ANALYST_DENY=Agent
         [ "$BLOCK_WEB" != 1 ] || ANALYST_DENY="Agent, WebSearch, WebFetch"
-        {
-            printf '%s\n' '---' 'name: analyst' "description: $ANALYST_DESC"
-            [ -z "$ANALYST_MODEL" ] || printf '%s\n' "model: \"$ANALYST_MODEL\""
-            [ -z "$ANALYST_EFFORT" ] || printf '%s\n' "effort: \"$ANALYST_EFFORT\""
-            printf '%s\n' "disallowedTools: $ANALYST_DENY"
-            lean_lines analyst
-            printf '%s\n' '---' ''
-            analyst_text
-        } | put "$HOME/.claude/agents/analyst.md" || FAILED=1
+        if [ "$ANALYST_AGENT" = pi ]; then
+            remove "$HOME/.claude/agents/analyst.md"
+            claude_kept analyst "$ANALYST_DESC" "$(analyst_text)" "$ANALYST_MODEL" "$ANALYST_EFFORT" '' "$ANALYST_DENY"
+        else
+            remove "$CLAUDE_KEPT_ROLES/analyst.json"
+            {
+                printf '%s\n' '---' 'name: analyst' "description: $ANALYST_DESC"
+                [ -z "$ANALYST_MODEL" ] || printf '%s\n' "model: \"$ANALYST_MODEL\""
+                [ -z "$ANALYST_EFFORT" ] || printf '%s\n' "effort: \"$ANALYST_EFFORT\""
+                printf '%s\n' "disallowedTools: $ANALYST_DENY"
+                lean_lines analyst
+                printf '%s\n' '---' ''
+                analyst_text
+            } | put "$HOME/.claude/agents/analyst.md" || FAILED=1
+        fi
         if [ "$BLOCK_WEB" = 1 ]; then
             # No surveyor under the web block: an earlier one is removed,
             # that one file, by name.
@@ -1242,7 +1266,10 @@ if [ "$HAS_CLAUDE" = 1 ]; then
     # The roles written above are the ones the handmade block lets pass.
     HANDMADE_ROLES=
     for role in $CLAUDE_ROLES; do
-        case "$role:$DOER_AGENT:$CHECKER_AGENT" in doer:pi:*|checker:*:pi) ;; *) HANDMADE_ROLES="$HANDMADE_ROLES $role" ;; esac
+        case "$role:$DOER_AGENT:$CHECKER_AGENT:$ANALYST_AGENT" in
+            doer:pi:*|checker:*:pi:*|analyst:*:pi) ;;
+            *) HANDMADE_ROLES="$HANDMADE_ROLES $role" ;;
+        esac
     done
     [ "$PC_HERE" != 1 ] || HANDMADE_ROLES="$HANDMADE_ROLES source-checker"
     handmade_block || FAILED=1
@@ -1303,6 +1330,13 @@ if [ "$HAS_PI" = 1 ]; then
         # The analyst runs in the background by default, with pi's longest
         # deadline; it names the project's MCP servers, with pi's default
         # tools beside them (no server: pi's default tools, as a doer).
+        if [ "$ANALYST_AGENT" = claude ]; then
+            pi_external analyst "$ANALYST_DESC"
+            PI_ROLE=$PI_KEPT_ROLES/analyst.md
+        else
+            PI_ROLE=$PI_DIR/agents/analyst.md
+            remove "$PI_KEPT_ROLES/analyst.md"
+        fi
         {
             printf '%s\n' '---' 'name: analyst' "description: $ANALYST_DESC" 'inheritProjectContext: true' \
                 'acceptanceRole: writer' 'async: true' "timeoutMs: $PI_ANALYST_TIMEOUT_MS"
@@ -1311,7 +1345,13 @@ if [ "$HAS_PI" = 1 ]; then
             [ -z "$PI_ANALYST_THINKING" ] || printf '%s\n' "thinking: \"$PI_ANALYST_THINKING\""
             printf '%s\n' '---' ''
             analyst_text
-        } | put "$PI_DIR/agents/analyst.md" || FAILED=1
+        } | put "$PI_ROLE" || FAILED=1
+        # A surveyor of the user's own, from before the choice, is theirs.
+        if [ "$SURVEYOR_AGENT" = claude ]; then
+            pi_external surveyor "$SURVEYOR_DESC"
+        elif grep -qxF "  command: \"$RS_ROLE_CMD\"" "$PI_DIR/agents/surveyor.md" 2>/dev/null; then
+            remove "$PI_DIR/agents/surveyor.md"
+        fi
     fi
     paper_check_state "$PI_DIR/skills" "$PI_DIR/rs-skills" "$PI_DIR/agents/source-checker.md"
     if [ "$PC_HERE" = 1 ]; then
@@ -1356,6 +1396,7 @@ if [ "$HAS_PI" = 1 ]; then
             for role in $PI_ROLES; do
                 printf '%s\n' "$PI_DIR/agents/$role.md"
             done
+            [ -z "$SURVEYOR_AGENT" ] || printf '%s\n' "$PI_DIR/agents/surveyor.md"
             [ "$PC_HERE" != 1 ] || printf '%s\n' "$PI_DIR/agents/source-checker.md"
         } | put "$PI_RS_DIR/handmade-block" || FAILED=1
     else
@@ -1390,12 +1431,23 @@ if [ "$HAS_PI" = 1 ]; then
 fi
 
 if [ "$HAS_CLAUDE" = 1 ] || [ "$HAS_PI" = 1 ]; then
-    if [ -n "$DOER_AGENT$CHECKER_AGENT" ]; then
+    if [ -n "$DOER_AGENT$CHECKER_AGENT$ANALYST_AGENT$SURVEYOR_AGENT" ]; then
+        RR_AGENTS="\"doer\": \"$DOER_AGENT\", \"checker\": \"$CHECKER_AGENT\""
+        RR_MODELS="\"doer\": \"$DOER_MODEL\", \"checker\": \"$CHECKER_MODEL\""
+        # The helpers this project has.
+        if [ "$SUBAGENTS" = 1 ]; then
+            RR_AGENTS="$RR_AGENTS, \"analyst\": \"$ANALYST_AGENT\""
+            RR_MODELS="$RR_MODELS, \"analyst\": \"$ANALYST_MODEL\""
+            if [ "$BLOCK_WEB" != 1 ]; then
+                RR_AGENTS="$RR_AGENTS, \"surveyor\": \"$SURVEYOR_AGENT\""
+                RR_MODELS="$RR_MODELS, \"surveyor\": \"$SURVEYOR_MODEL\""
+            fi
+        fi
         {
             printf '%s\n' '#!/usr/bin/env -S python3 -I' \
                 '# rs-role — written by RS (its harness installer); rewritten at every RS start and settings change.' \
-                "ROLE_AGENTS = {\"doer\": \"$DOER_AGENT\", \"checker\": \"$CHECKER_AGENT\"}" \
-                "ROLE_CLAUDE_MODELS = {\"doer\": \"$DOER_MODEL\", \"checker\": \"$CHECKER_MODEL\"}"
+                "ROLE_AGENTS = {$RR_AGENTS}" \
+                "ROLE_CLAUDE_MODELS = {$RR_MODELS}"
             cat "$SRC/rs-role.py"
         } | put "$RS_ROLE_CMD" 755 || FAILED=1
     else

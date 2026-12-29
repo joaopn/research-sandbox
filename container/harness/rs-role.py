@@ -1,13 +1,14 @@
-# The body of rs-role: run RS's doer or checker on the agent chosen for it, as
+# The body of rs-role: run one of RS's helper roles on the agent chosen for it, as
 # a real subagent of that agent, and print its final report. RS's harness
 # installer writes it to ~/.local/bin/rs-role, only when a role has a chosen
 # agent, as a shebang, the two lines setting
-#   ROLE_AGENTS         {"doer": "claude", "pi" or "", "checker": ...}
+#   ROLE_AGENTS         {"doer": "claude", "pi" or "", "checker": ...}: the
+#                       roles this project has (also analyst and surveyor)
 #   ROLE_CLAUDE_MODELS  the Claude model each role names ("" = none: the
 #                       subagents' model in Claude's settings)
 # and then this text.
 #
-#   rs-role [--on <claude|pi>] <doer|checker> <brief file>
+#   rs-role [--on <claude|pi>] <role> <brief file>
 #
 # ("-" as the file: the brief on stdin.) --on runs the role once on the named
 # agent, whatever the project's choice is; the session does that only when the
@@ -42,6 +43,14 @@ PI_KEPT_ROLES = "~/.local/share/pi-agent/rs/role-agents"        # <role>.md
 # of its own: where Claude's settings carry no subagents' model either, the role
 # runs on the session's, so the session keeps Claude Code's default.
 CLAUDE_LAUNCHER_MODEL = "haiku"
+# That session's environment. Without a screen Claude Code ends a background
+# subagent some minutes after the session's own last answer; 0 is its word for no
+# such limit. And in a researcher project the memory's hooks take any session of
+# Claude Code for one that talks with the user: they would consolidate the
+# journal, or take a work package, at its start, and journal a session's end
+# after it. Under rs-memory's mark for its own runs they do nothing, and
+# rs-memory still answers the role's reads.
+CLAUDE_SESSION_ENV = {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0", "RS_MEMORY_CONSOLIDATING": "1"}
 # How long a stopped agent may take to end by itself before it is killed. When
 # pi runs this command it kills it 2 seconds after asking it to stop, and the
 # agent must be gone by then, so this stays under that.
@@ -212,10 +221,17 @@ def run_pi(exe, role, brief, folder, kept):
     if re.search(r" --(bg|fork)\s*$", message):
         # /run takes these words at the very end for its own flags.
         message = message.rstrip() + "\n\n(End of the brief.)"
+    # In the background, as a session of pi's launches a role: pi ends a /run in
+    # the foreground after 30 minutes, whatever deadline the role's file sets.
+    message += " --bg"
     # Any value but "1" in PI_SUBAGENT_CHILD changes one thing: RS's activity
     # recorder does not count this session in the sidebar.
     # --no-tools is this session's only (the role has its own): a notice about
-    # the run can wake its model, which must not act on the role's work.
+    # the run can wake its model, which must not act on the role's work. pi
+    # launches a role that names MCP servers, as the analyst does, only from a
+    # session that offers their tools, so there it keeps those and no other.
+    names_mcp = role == "analyst"
+    tools = ["--tools", "mcp__*"] if names_mcp else ["--no-tools"]
     # A session folder of its own among pi's: the role's log is kept and its use
     # counted like any other's, and the user's next `pi -c` does not continue
     # this session.
@@ -226,13 +242,14 @@ def run_pi(exe, role, brief, folder, kept):
         # pi's agent file of the role is then this command, which has the role's
         # name as an alias only; an agent of that very name goes first.
         env["PI_SUBAGENT_EXTRA_AGENT_DIRS"] = os.path.expanduser(PI_KEPT_ROLES)
-    proc = start([exe, "--mode", "rpc", "--no-tools", "--session-dir", sessions], folder, subprocess.PIPE, env)
+    proc = start([exe, "--mode", "rpc", *tools, "--session-dir", sessions], folder, subprocess.PIPE, env)
 
     def send(command):
         proc.stdin.write(json.dumps(command).encode() + b"\n")
         proc.stdin.flush()
 
-    launches = 0        # /run's messages: one when it starts, one with the result
+    launches = 0        # /run's messages: one when it starts, one with the run's id
+    status = ""         # the file in which pi keeps the run's state and result
     notice = ""
     send({"id": "models", "type": "get_available_models"})
     for e in events(proc):
@@ -240,6 +257,12 @@ def run_pi(exe, role, brief, folder, kept):
         if e.get("type") == "response" and e.get("id") == "models":
             if not (e.get("data") or {}).get("models"):
                 raise not_signed_in("pi", role)
+            if names_mcp:
+                # pi's list of its MCP servers comes once each has connected or failed.
+                send({"id": "mcp", "type": "prompt", "message": "/mcp"})
+            else:
+                send({"id": "run", "type": "prompt", "message": message})
+        elif e.get("type") == "response" and e.get("id") == "mcp":
             send({"id": "run", "type": "prompt", "message": message})
         elif e.get("type") == "response" and e.get("id") == "run":
             if not e.get("success") or not launches:
@@ -252,20 +275,24 @@ def run_pi(exe, role, brief, folder, kept):
         elif m.get("customType") == "subagent-slash-result":
             launches += 1
             if launches == 2:
-                return pi_report(role, m["details"]["result"], proc)
+                result = m["details"]["result"]
+                if not result["details"].get("asyncDir"):
+                    raise run_failed("pi", role, result["content"][0]["text"])
+                status = os.path.join(result["details"]["asyncDir"], "status.json")
+        elif m.get("customType") == "subagent-notify" and status:
+            return pi_report(role, status, proc)
     raise run_failed("pi", role, f"pi ended before the report. {last_error(folder)}")
 
 
-def pi_report(role, result, proc):
-    runs = result["details"]["results"]
-    run = runs[0] if runs else {}
-    if result.get("isError") or run.get("exitCode") != 0:
-        # A run pi refused to start has no result, only its step in the trace.
-        steps = (result["details"].get("workflow") or {}).get("trace") or [{}]
-        raise run_failed("pi", role, run.get("error") or steps[-1].get("error")
-                         or result["content"][0]["text"])
+def pi_report(role, status, proc):
+    with open(status, encoding="utf-8") as fh:
+        run = json.load(fh)
+    flow = run["workflow"]
+    if run["state"] != "complete":
+        # The role's own error is its last step in the trace.
+        raise run_failed("pi", role, (flow.get("trace") or [{}])[-1].get("error") or run.get("error"))
     end(proc)
-    return run.get("finalOutput")
+    return flow["value"]["results"][0].get("finalOutput")
 
 
 # -- Claude Code ------------------------------------------------------------
@@ -287,19 +314,20 @@ def run_claude(exe, role, brief, folder, kept):
                   f'Launch the `{role}` agent once with the Agent tool (description "{role}", prompt '
                   '"brief"); set no model. A hook puts the real brief in. When it returns, answer '
                   'with the single word done. Do nothing else.'],
-                 folder, subprocess.DEVNULL, agent_env())
-    child = call = None         # the role's id, and the launch's
+                 folder, subprocess.DEVNULL, {**agent_env(), **CLAUDE_SESSION_ENV})
+    child = None                # the role's id
     said = ""
     for e in events(proc):
         kind = e.get("subtype") if e.get("type") == "system" else e.get("type")
         if e.get("error") == "authentication_failed":
             raise not_signed_in("claude", role)
         if kind == "task_started" and e.get("subagent_type") and not child:
-            child, call = e["task_id"], e["tool_use_id"]
-        elif kind == "task_notification" and e.get("task_id") == child and e.get("status") != "completed":
-            raise run_failed("claude", role, e.get("summary") or e.get("status"))
-        elif kind == "user" and child and any(
-                isinstance(c, dict) and c.get("tool_use_id") == call for c in e["message"]["content"]):
+            child = e["task_id"]
+        elif kind == "task_notification" and child and e.get("task_id") == child:
+            # The role's end. The launch's own answer can come at once instead:
+            # a definition can say that the role always runs in the background.
+            if e.get("status") != "completed":
+                raise run_failed("claude", role, e.get("summary") or e.get("status"))
             end(proc)
             return claude_report(folder, child)
         elif kind == "result":
@@ -369,6 +397,9 @@ def run_role(role, source, on):
     if not agent:
         raise Failed(f"no agent is chosen for the {role} in this project: launch it as a subagent of "
                      "your own session")
+    if (role, agent) == ("surveyor", "pi"):
+        # pi would find rs-role's own file for the role, and run it on Claude Code.
+        raise Failed("pi has no surveyor: it runs on Claude Code only")
     brief = read_brief(source)
     exe = shutil.which(agent, path=os.path.expanduser("~/.local/bin") + os.pathsep
                        + os.environ.get("PATH", ""))
@@ -406,7 +437,7 @@ def main(argv):
         on = argv[2]
         del argv[1:3]
     if len(argv) != 3 or argv[1] not in ROLE_AGENTS:
-        print("usage: rs-role [--on <claude|pi>] <doer|checker> <brief file>   (- for a brief on stdin)",
+        print(f"usage: rs-role [--on <claude|pi>] <{'|'.join(ROLE_AGENTS)}> <brief file>   (- for a brief on stdin)",
               file=sys.stderr)
         return 2
     try:

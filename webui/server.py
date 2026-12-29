@@ -2827,6 +2827,7 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       "style",
                       # the agent each helper role runs on
                       "doer_agent", "checker_agent",
+                      "analyst_agent", "surveyor_agent",
                       "referee_agent", "editor_agent",
                       # the ⚙ Extensions status-bar switch (#524)
                       "status_bar",

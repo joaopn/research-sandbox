@@ -1530,6 +1530,8 @@ class CreateRequest:
     # own). Only in a project of the role's kind that carries both agents.
     doer_agent: str = ""
     checker_agent: str = ""
+    analyst_agent: str = ""
+    surveyor_agent: str = ""
     referee_agent: str = ""
     editor_agent: str = ""
     test_policy: str = ""
@@ -2183,6 +2185,9 @@ class HelperRole:
 HELPER_ROLES = {
     "doer_agent": HelperRole("Doer", "dev", ("claude", "pi"), "RS_HARNESS_DOER_AGENT"),
     "checker_agent": HelperRole("Checker", "dev", ("claude", "pi"), "RS_HARNESS_CHECKER_AGENT"),
+    "analyst_agent": HelperRole("Analyst", "subagents", ("claude", "pi"), "RS_HARNESS_ANALYST_AGENT"),
+    # pi has no surveyor: the choice is what gives a pi session one.
+    "surveyor_agent": HelperRole("Surveyor", "subagents", ("claude",), "RS_HARNESS_SURVEYOR_AGENT"),
     "referee_agent": HelperRole("Referee", "subagents", ("claude", "pi")),
     "editor_agent": HelperRole("Editor", "tracking", ("claude", "pi")),
 }
@@ -3805,6 +3810,8 @@ class UpdateRequest:
     pi_checker_thinking: str = ""
     doer_agent: str = ""
     checker_agent: str = ""
+    analyst_agent: str = ""
+    surveyor_agent: str = ""
     referee_agent: str = ""
     editor_agent: str = ""
     test_policy: str = ""
@@ -6282,6 +6289,8 @@ class DevProjectProvisionRequest:
     pi_checker_thinking: str = ""
     doer_agent: str = ""
     checker_agent: str = ""
+    analyst_agent: str = ""
+    surveyor_agent: str = ""
     referee_agent: str = ""
     editor_agent: str = ""
     test_policy: str = ""
