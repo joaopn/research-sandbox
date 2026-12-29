@@ -41211,8 +41211,9 @@ def _stage_webui_cert(cert_pem: bytes, key_pem: bytes,
         (td_path / "cert.pem").write_bytes(cert_pem)
         (td_path / "key.pem").write_bytes(key_pem)
         (td_path / ".custom").write_text(f"{provider}\n")
-        # chown to UID 1000 — the in-container webui user. Without this
-        # the written files are root-owned, and any regen attempt (e.g.
+        # chown to the operator's uid, which the webui runs as: a running one
+        # loads a renewed key with no re-creation to chown the volume. Without
+        # this the written files are root-owned, and any regen attempt (e.g.
         # server.py falling back to self-signed when the marker is absent)
         # hits Permission denied on the cert.pem write and the container
         # restart-loops. chmod 644/600 then matches what the auto-generated
@@ -41227,7 +41228,7 @@ def _stage_webui_cert(cert_pem: bytes, key_pem: bytes,
                 "-v", f"{volume}:/tls",
                 "-v", f"{td_path}:/src:ro",
                 WEBUI_IMAGE, "-I", "-c", _WEBUI_TLS_STAGE_PY,
-                "/tls", "/src", str(WEBUI_IMAGE_UID), str(WEBUI_IMAGE_UID),
+                "/tls", "/src", str(os.getuid()), str(os.getgid()),
             ], capture_output=True, errors="replace")
             if r.returncode != 0:
                 last = next((ln.strip() for ln in reversed((r.stderr or "").splitlines())
@@ -41629,16 +41630,54 @@ def webui_compose_env(bind: str, port: str, listen_subnet: str) -> dict[str, str
     return env
 
 
+# How long webui_load_certificate waits for the webui to answer. One that is
+# starting answers within seconds, but Docker waits up to a minute between two
+# restarts of one that crashes, on a certificate it could not load for example.
+# Half of this gives up on a webui about to come back with the new certificate;
+# ten times holds the command for a quarter of an hour on one that never will.
+WEBUI_ANSWER_WAIT_S = 90
+# The answer comes within seconds; a finer cadence only starts more probes.
+WEBUI_ANSWER_POLL_S = 1
+
+# Runs inside rs-webui: sends SIGHUP to the server (refresh_tls in
+# webui/server.py) and prints the certificate a new connection then gets. Not
+# `docker kill -s HUP`: Docker takes that for a stop by hand, and would not start
+# the container again after a crash. The port is server.py's LISTEN_PORT.
+_WEBUI_LOAD_CERT_PY = (
+    "import os, signal, ssl; os.kill(1, signal.SIGHUP); "
+    "print(ssl.get_server_certificate(('127.0.0.1', 7777)))")
+
+
+def webui_load_certificate(cert_pem: bytes) -> bool:
+    """Have the running webui load the certificate just staged, `cert_pem`,
+    without a re-creation: open terminals and tabs stay. True when a new
+    connection gets it."""
+    import time
+    deadline = time.monotonic() + WEBUI_ANSWER_WAIT_S
+    while True:
+        r = run(["docker", "exec", WEBUI_CONTAINER, "python", "-I", "-c",
+                 _WEBUI_LOAD_CERT_PY], capture_output=True)
+        served = "".join(r.stdout.split()) if r.returncode == 0 else ""
+        # Without the line breaks, which the two may put elsewhere; `cert_pem`
+        # also holds the issuers' certificates. Another certificate is asked for
+        # again: the connection can be accepted before the signal is handled.
+        if served and served in "".join(cert_pem.decode().split()):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(WEBUI_ANSWER_POLL_S)
+
+
 def _webui_recreate_in_place() -> None:
     """Tear down + bring up the webui container so it re-reads the TLS
     volume on next start. No image rebuild; passes the same compose
     environment `research webui start` does (webui_compose_env: bind, port,
     the router network's subnet the webui binds inside (B156), the port
     ranges, the operator's uid/gid and the broker run dir), and gives the
-    TLS/state volumes to the operator's uid before `up` (the cert staging
-    writes them as 1000). Every refusal comes before anything is touched,
-    the bind first: a wildcard or non-address WEBUI_BIND would bring the
-    webui back on every address (B162)."""
+    TLS/state volumes to the operator's uid before `up`. Every refusal
+    comes before anything is touched, the bind first: a wildcard or
+    non-address WEBUI_BIND would bring the webui back on every address
+    (B162)."""
     bind = read_env_value("WEBUI_BIND") or "127.0.0.1"
     try:
         webui_bind_address(bind)

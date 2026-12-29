@@ -49,7 +49,7 @@ A start that fails, on a busy web interface port for example, leaves the contain
 
 The webui is published on one host address and port, by default `127.0.0.1:7777` (`WEBUI_BIND`, `WEBUI_PORT` in `.env`). To use it from another machine, the operator binds one specific host address, such as a LAN or tailnet address. RS refuses a bind on every address (`0.0.0.0`), because every project could then reach the webui at its network gateway.
 
-All traffic is HTTPS. By default the webui generates a self-signed certificate covering `localhost` and the bind address, and regenerates it when the bind changes. A certificate issued by Tailscale can replace it and is never overwritten.
+All traffic is HTTPS. By default the webui generates a self-signed certificate covering `localhost` and the bind address, and regenerates it when the bind changes or when it has less than 30 days left, which a running webui checks once a day. A certificate issued by Tailscale can replace it; only a newer one from Tailscale replaces that. A running webui loads a new certificate in place: new connections get it, and open terminals and tabs stay open.
 
 The webui also publishes two port ranges on the same address. The **origin range** (default 10100–10199) gives each web surface inside a project its own port; the **pass-through range** (default 10200–10299) carries raw TCP. Behind a firewall, both ranges must be open. Before 0.11 the origin range ended at 10164, so a firewall opened for it needs the rest.
 

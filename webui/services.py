@@ -65,6 +65,12 @@ def listen_address(subnet: str) -> str:
 # browser exception the operator accepted — needlessly often.
 CERT_RENEW_BEFORE = timedelta(days=30)
 
+# How often a running webui looks at its certificate again. A daily check has 30
+# chances inside CERT_RENEW_BEFORE, and one every ten days would still have
+# three; twice a day would only repeat the log line about a certificate that is
+# due more often.
+CERT_CHECK_INTERVAL = timedelta(days=1)
+
 
 def cert_expiry_state(not_after: datetime | None, now: datetime) -> str:
     """Classify a certificate's notAfter against `now`: "unknown" (unreadable),

@@ -7214,9 +7214,9 @@ def ensure_tls(cert_path: Path, key_path: Path, bind: str) -> ssl.SSLContext:
     # the FQDN, which is the URL the user actually navigates to.
     # A custom cert is never replaced here, even when it has expired: falling
     # back to self-signed would swap a trusted-but-expired cert for an
-    # untrusted one and destroy the operator's marker. Renewal is the host's
-    # job (`research start` / `research webui start` renew a Tailscale cert);
-    # this log says when it is overdue.
+    # untrusted one and destroy the operator's marker. Renewal is the machine's
+    # job, where Tailscale runs (`research.py start` and `research.py webui
+    # cert-tailscale` hand over a newer cert); this log says when it is overdue.
     present = cert_path.exists() and key_path.exists()
     expiry = services.cert_expiry_state(
         cert_not_after(cert_path) if present else None, datetime.now(timezone.utc))
@@ -7232,7 +7232,8 @@ def ensure_tls(cert_path: Path, key_path: Path, bind: str) -> ssl.SSLContext:
         elif expiry in ("expired", "renew-due"):
             after = cert_not_after(cert_path)
             when = after.strftime("%Y-%m-%d %H:%M UTC") if after else "unknown"
-            remedy = ("run `research webui cert-tailscale` on the host"
+            remedy = ("run `python3 research.py webui cert-tailscale` in RS's "
+                      "checkout on the machine"
                       if provider.startswith("tailscale:")
                       else "replace the certificate in the webui's TLS volume")
             if expiry == "expired":
@@ -7252,6 +7253,34 @@ def ensure_tls(cert_path: Path, key_path: Path, bind: str) -> ssl.SSLContext:
     return ctx
 
 
+def refresh_tls(ctx: ssl.SSLContext, served: bytes, cert_path: Path,
+                key_path: Path, bind: str) -> bytes:
+    """Load the certificate files into the live `ctx` when they are not the
+    `served` certificate any more, after ensure_tls has regenerated a
+    self-signed one that is due. New connections get the new certificate, open
+    ones stay. Returns the certificate served from now on: the old one when the
+    new files cannot be used."""
+    try:
+        if (cert_path.parent / ".custom").exists():
+            # Missing files are an error here, never ensure_tls's fallback to
+            # self-signed: the supplied certificate is still being served. The
+            # read also names the file, which load_cert_chain's error does not.
+            cert_path.read_bytes()
+            key_path.read_bytes()
+        # Loads the files into a context of its own first: a load that fails
+        # half-way leaves its context without a usable key.
+        ensure_tls(cert_path, key_path, bind)
+        pem = cert_path.read_bytes()
+        if pem != served:
+            ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+            log.info("the new TLS certificate is in use")
+        return pem
+    except (OSError, ValueError) as e:      # ssl.SSLError is an OSError
+        log.error(f"the new TLS certificate could not be loaded, the previous "
+                  f"one stays in use: {e}")
+        return served
+
+
 def main() -> None:
     try:
         listen_host = services.listen_address(os.environ.get("WEBUI_LISTEN_SUBNET", ""))
@@ -7264,7 +7293,6 @@ def main() -> None:
         raise SystemExit(1)
     cert_path = TLS_DIR / "cert.pem"
     key_path = TLS_DIR / "key.pem"
-    ssl_ctx = ensure_tls(cert_path, key_path, HOST_BIND)
 
     # client_max_size=0 disables aiohttp's default 1 MiB request-body cap.
     # The default would silently reject realistic uploads (saving an .ipynb,
@@ -7550,6 +7578,25 @@ def main() -> None:
         raise SystemExit(1)
 
     async def _serve() -> None:
+        loop = asyncio.get_running_loop()
+
+        def refresh() -> None:
+            nonlocal served
+            served = refresh_tls(ssl_ctx, served, cert_path, key_path, HOST_BIND)
+
+        async def refresh_daily() -> None:
+            while True:
+                await asyncio.sleep(services.CERT_CHECK_INTERVAL.total_seconds())
+                refresh()
+
+        # RS sends SIGHUP after it staged a renewed certificate. The handler is
+        # set before the files are first read, so a renewal during the start is
+        # not missed: files staged before that are the ones read here.
+        loop.add_signal_handler(signal.SIGHUP, refresh)
+        ssl_ctx = ensure_tls(cert_path, key_path, HOST_BIND)
+        served = cert_path.read_bytes()
+        daily = asyncio.create_task(refresh_daily())
+
         # Explicit runners (web.run_app can't serve two Applications): the
         # root app on 7777 plus one TCPSite per origin port, all sharing the
         # one ssl_ctx. access_log is threaded explicitly — run_app passed it
@@ -7590,12 +7637,12 @@ def main() -> None:
         # (web.run_app handled SIGINT for free; SIGTERM — docker's stop
         # signal — needs the explicit handler.)
         stop = asyncio.Event()
-        loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
         try:
             await stop.wait()
         finally:
+            daily.cancel()
             for s in pt_servers:
                 s.close()
             await origin_runner.cleanup()

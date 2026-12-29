@@ -2070,10 +2070,23 @@ def cmd_broker_stage_certificate(args: argparse.Namespace) -> None:
     registration (markdown preview, notebook output rendering, Data
     Wrangler webview, …) requires a publicly-trusted cert; Tailscale
     serves this for free on tailnet names with zero per-device CA
-    install. With --renewal, the certificate already staged changes nothing."""
+    install. With --renewal, the certificate already staged changes nothing, and
+    the running web UI loads a newer one without being re-created."""
     given = json.load(sys.stdin)
     fqdn, cert_pem = given["name"], given["cert"].encode()
-    if args.renewal and rscore.webui_certificate_is_staged(cert_pem):
+    provider = f"tailscale:{fqdn}"
+    if args.renewal:
+        if rscore.webui_certificate_is_staged(cert_pem):
+            return
+        _stage_webui_cert(cert_pem, given["key"].encode(), provider=provider)
+        if (container_running(WEBUI_CONTAINER)
+                and not rscore.webui_load_certificate(cert_pem)):
+            # Forget its hash, or the next renewal would take it for staged
+            # and never hand it over again.
+            rscore._record_webui_tls_provider(provider, b"")
+            die(f"the web UI did not take the renewed certificate for {fqdn}; "
+                f"`docker logs {WEBUI_CONTAINER}` says why")
+        print(f"renewed the webui's Tailscale certificate for {fqdn}")
         return
     # The in-place recreate below rebuilds the webui from the settings, so a
     # wildcard (or non-address) bind is refused before anything is staged (B162).
@@ -2082,17 +2095,12 @@ def cmd_broker_stage_certificate(args: argparse.Namespace) -> None:
         rscore.webui_bind_address(bind)
     except ValidationError as e:
         die(str(e))
-    _stage_webui_cert(cert_pem, given["key"].encode(), provider=f"tailscale:{fqdn}")
-    if args.renewal:
-        print(f"renewed the webui's Tailscale certificate for {fqdn}")
-    else:
-        print(f"staged Tailscale cert for {fqdn} into rs-webui-tls")
+    _stage_webui_cert(cert_pem, given["key"].encode(), provider=provider)
+    print(f"staged Tailscale cert for {fqdn} into rs-webui-tls")
 
     if container_running(WEBUI_CONTAINER):
         print("recreating webui to pick up new cert...")
         _webui_recreate_in_place()
-    if args.renewal:
-        return
 
     port = read_env_value("WEBUI_PORT") or "7777"
     print()

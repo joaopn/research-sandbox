@@ -146,7 +146,7 @@ webui  status | import | cert-tailscale
 
 The browser UI and the broker come up with `research start`. The address and port are `WEBUI_BIND` and `WEBUI_PORT` in `.env`. With `WEBUI=off` there, `start` leaves the browser UI out, and removes one that is running; `webui start` still brings it up, until the next `start`. With that setting, a certificate from Tailscale is not renewed.
 
-`cert-tailscale` stages a Tailscale certificate for the browser UI and also turns on its automatic renewal: from then on `research start` asks Tailscale for a newer certificate and installs it. An install whose Tailscale certificate was staged before this release runs `cert-tailscale` once to turn renewal on.
+`cert-tailscale` stages a Tailscale certificate for the browser UI. From then on `research start`, and `cert-tailscale` itself when it is run again, ask Tailscale for a newer certificate and install it; open terminals and tabs stay open. If RS runs for months without a start, run `cert-tailscale` now and then, for example monthly from the machine's own scheduler: it changes nothing when no newer certificate is due.
 
 ### Accounts (Services → Accounts)
 

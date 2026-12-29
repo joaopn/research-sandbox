@@ -319,7 +319,10 @@ def cert_tailscale() -> int:
             break
         except ValueError:
             continue
-    return stage_certificate(name, certificate)
+    # Set up for this name before: a renewal, which leaves the web UI running. The
+    # question's warnings only ask for the command that is running.
+    staged = hidden("__staged-certificate", stderr=subprocess.DEVNULL).stdout.strip()
+    return stage_certificate(name, certificate, *(["--renewal"] if staged == name else []))
 
 
 # --- the command line -----------------------------------------------------------
