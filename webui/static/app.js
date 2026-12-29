@@ -18847,21 +18847,23 @@ function harnessEmptyHint(roles, agentModel) {
         : ` With no model here, it runs on the Doer's model when one is set, else on ${agentModel}.`;
 }
 
-// The agent each role runs on, under the working mode: it belongs to the role,
-// not to one agent's tab. A dev project's only (a box carries one agent). The
-// caller passes setRoles the roles to show (the mode's; none unless the project
-// carries both agents), so a choice that is not shown is never sent.
-const HARNESS_ROLE_NAMES = { doer: "Doer", checker: "Checker" };
+// What a role can run on, as [value, label] pairs: the session's agent, or one
+// of the agents that have the role (its entry in AGENT_ROLES).
 const HARNESS_ROLE_AGENTS = { "": "same as the session", claude: "Claude Code", pi: "pi" };
-function harnessRoleAgents() {
-    const cells = Object.keys(HARNESS_ROLE_NAMES).map((role) => {
-        const field = role + "_agent";
-        const sel = el("select", { "aria-label": HARNESS_ROLE_NAMES[role] + " runs on" },
-                       Object.keys(HARNESS_ROLE_AGENTS).map((a) =>
-                           el("option", { value: a }, [HARNESS_ROLE_AGENTS[a]])));
+const runsOnChoices = (r) => Object.entries(HARNESS_ROLE_AGENTS).filter(([a]) => !a || r[a]);
+
+// The agent each role runs on, in the New Project window: it belongs to the
+// role, not to one agent's tab. `helpers`: the project type's roles that have
+// the choice (AGENT_ROLES). The caller passes setRoles the ids to show (none
+// unless the project carries both agents), so a choice that is not shown is
+// never sent.
+function harnessRoleAgents(helpers) {
+    const cells = helpers.map((r) => {
+        const sel = el("select", { "aria-label": r.title + " runs on" },
+                       runsOnChoices(r).map(([a, label]) => el("option", { value: a }, [label])));
         const node = el("div", { class: "model-cell" }, [
-            el("span", { class: "model-cap" }, [HARNESS_ROLE_NAMES[role]]), sel]);
-        return { role, field, sel, node };
+            el("span", { class: "model-cap" }, [r.title]), sel]);
+        return { role: r.id, field: r.runs, sel, node };
     });
     let roles = [];
     const shown = () => cells.filter((c) => roles.includes(c.role));
@@ -19539,7 +19541,11 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // only matter where the loop launches them).
     const harnessClaude = isDev ? harnessClaudeRows(cat) : null;
     const harnessPi = isDev ? harnessPiRows() : null;
-    const roleAgents = isDev ? harnessRoleAgents() : null;
+    // The agent each helper runs on: a dev project's in the hero, for the roles
+    // of its working mode; a researcher or lab project's in Agent settings.
+    const helpers = agentRolesOf({ research: isSubagents, lab: isLab, dev: isDev })
+        .filter((r) => r.runs);
+    const roleAgents = helpers.length ? harnessRoleAgents(helpers) : null;
     const syncHarnessRows = (mode) => {
         const roles = harnessModeRoles(mode);
         const on = roles.length > 0;
@@ -19551,7 +19557,10 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             harnessPi.setRoles(roles);
             harnessPi.node.style.display = on ? "" : "none";
         }
-        if (roleAgents) roleAgents.setRoles(agentOn("claude") && agentOn("pi") ? roles : []);
+        if (roleAgents) {
+            roleAgents.setRoles(!(agentOn("claude") && agentOn("pi")) ? []
+                : isDev ? roles : helpers.map((r) => r.id));
+        }
     };
     const harnessSwitch = isDev ? harnessModeSwitch(syncHarnessRows) : null;
     // The test policy sits directly under the working mode, on the same
@@ -19755,7 +19764,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         agentsHint.style.display = agentsHint.textContent ? "" : "none";
         statusBarCard.style.display = on.length ? "" : "none";
         if (switchBox) switchBox.setAgents(AGENTS_BOX_ORDER.filter((n) => agentOn(n)));
-        if (harnessSwitch) syncHarnessRows(harnessSwitch.value());
+        syncHarnessRows(harnessSwitch ? harnessSwitch.value() : "none");
         syncMcps();
     };
     agentChecks.forEach((c) => {
@@ -19795,6 +19804,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                            agentChecks.map((c) => c.card));
     const agentsSection = collapsibleBox("Agent settings", [
         ...(takesLimits ? [limitsGroup] : []),
+        ...(roleAgents && !isDev ? [roleAgents.node] : []),
         agentTabsRow,
         agentPanelsWrap,
     ], "agents-section");
@@ -19844,7 +19854,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (agentOn("claude") && harnessClaude) Object.assign(out, harnessClaude.value());
             if (agentOn("pi") && harnessPi) Object.assign(out, harnessPi.value());
         }
-        // The agent each shown role runs on (DEV_PROJECT_WEBUI_FIELDS).
+        // The agent each shown role runs on (CREATE_WEBUI_FIELDS; the Doer's
+        // and the Checker's in DEV_PROJECT_WEBUI_FIELDS).
         if (roleAgents) Object.assign(out, roleAgents.value());
         // The test policy: sent only when it is not Light (DEV_PROJECT_WEBUI_FIELDS).
         testPolicyCreateField(out, policySwitch);
@@ -24618,9 +24629,9 @@ let agentsBoxSeq = 0;
 // to. `claude` / `pi`: the update's fields for its model and its effort or
 // thinking there, and what an empty model means; an agent the role has no
 // entry for has no such role. `optional`: the empty model can always be picked
-// and is sent as a reset. `free`: the model is typed. `runs`: the update's field
-// for the agent the role runs on, with its saved value in the read's `harness`;
-// a role without it runs on the session's agent.
+// and is sent as a reset. `free`: the model is typed. `runs`: the field, in a
+// create and an update, for the agent the role runs on, with its saved value in
+// the read's `harness`.
 const AGENT_ROLES = [
     { id: "agent", title: "Agent", what: "The agent you talk to.",
       claude: { model: "user_model", half: "user_effort", empty: "Claude Code's own default",
@@ -24633,18 +24644,19 @@ const AGENT_ROLES = [
     { id: "work", title: "Work session", type: "research", what: "Works in one package.",
       claude: { model: "work_model", half: "work_effort", empty: "same as the Agent" },
       pi: { model: "pi_work_model", half: "pi_work_thinking", empty: "same as the Agent" } },
-    { id: "analyst", title: "Analyst", type: "research", helper: true,
+    { id: "analyst", title: "Analyst", type: "research", helper: true, runs: "analyst_agent",
       what: "Carries out one analysis.",
       claude: { model: "analyst_model", half: "analyst_effort", empty: "same as the Agent" },
       pi: { model: "pi_analyst_model", half: "pi_analyst_thinking", empty: "same as the Agent" } },
-    { id: "surveyor", title: "Surveyor", type: "research", helper: true,
+    { id: "surveyor", title: "Surveyor", type: "research", helper: true, runs: "surveyor_agent",
       what: "Answers one question from the web.",
       claude: { model: "surveyor_model", half: "surveyor_effort", empty: "same as the Agent" } },
-    { id: "referee", title: "Referee", type: "research", helper: true,
+    { id: "referee", title: "Referee", type: "research", helper: true, runs: "referee_agent",
       what: "Checks a finding before you accept it.", labWhat: "Checks a finding when it is raised.",
       claude: { model: "referee_model", half: "referee_effort", empty: "not set" },
       pi: { model: "pi_referee_model", half: "pi_referee_thinking", empty: "same as the Agent" } },
-    { id: "editor", title: "Editor", type: "lab", helper: true, what: "Writes the pages you read.",
+    { id: "editor", title: "Editor", type: "lab", helper: true, runs: "editor_agent",
+      what: "Writes the pages you read.",
       claude: { model: "editor_model", half: "editor_effort", empty: "Claude Code's own default" },
       pi: { model: "pi_editor_model", half: "pi_editor_thinking", empty: "same as the Agent" } },
     { id: "doer", title: "Doer", type: "dev", helper: true, runs: "doer_agent",
@@ -24656,6 +24668,8 @@ const AGENT_ROLES = [
       claude: { model: "checker_model", empty: "same as the Doer", optional: true },
       pi: { model: "pi_checker_model", half: "pi_checker_thinking", empty: "same as the Doer" } },
 ];
+// The roles of a kind of project: `research` with research helpers, `lab`, `dev`.
+const agentRolesOf = (kind) => AGENT_ROLES.filter((r) => !r.type || kind[r.type]);
 
 // What the ⚙ window says of RS's own modes, policies and styles, shorter than
 // their catalogs' descriptions; one that is not here shows its own.
@@ -24995,8 +25009,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
     });
 
     // ---- the table ----
-    const roles = AGENT_ROLES.filter((r) => !r.type || (r.type === "research" ? research
-        : r.type === "lab" ? lab : !!d.dev));
+    const roles = agentRolesOf({ research, lab, dev: !!d.dev });
     const savedPair = (r, a) => {
         const half = a === "claude" ? "effort" : "thinking";
         if (r.type === "dev") return { model: harness[r[a].model], half: harness[r[a].half] };
@@ -25034,12 +25047,9 @@ function agentsPage(name, d, cat, staged, unsaved) {
         let runs = null;
         if (r.runs) {
             runs = configSelect(`${r.title} runs on`, () => sync());
-            const can = [["", HARNESS_ROLE_AGENTS[""]],
-                         ...AGENTS_BOX_ORDER.filter((a) => r[a]).map((a) => [a, AGENTS_BOX_LABELS[a]])];
-            fillSelect(runs, can, harness[r.runs] || "");
+            fillSelect(runs, runsOnChoices(r), harness[r.runs] || "");
         }
-        const runsCell = cell("Runs on", [runs || words(r.helper ? HARNESS_ROLE_AGENTS[""]
-                                                                 : "the one you start")], !r.helper);
+        const runsCell = cell("Runs on", [runs || words("the one you start")], !runs);
         const node = el("div", { class: "config-role-row" }, [
             el("div", { class: "config-role" }, [
                 el("b", {}, [r.title]),
@@ -25110,15 +25120,18 @@ function agentsPage(name, d, cat, staged, unsaved) {
             const bad = visible.map((x) => (x.pairs[a] ? x.pairs[a].problem() : "")).find(Boolean);
             if (bad) return bad;
         }
-        // pi's referee and editor have no model of their own to fall back on.
-        const piChanged = added.includes("pi")
-            || Object.keys(payload).concat(payload.reset || []).some((k) => k.startsWith("pi_"));
+        // pi's referee and editor have no model of their own to fall back on;
+        // one that runs on Claude Code needs none.
+        const changed = Object.keys(payload).concat(payload.reset || []);
+        const piChanged = added.includes("pi") || changed.some((k) => k.startsWith("pi_"));
         const model = (id) => {
             const x = visible.find((v) => v.r.id === id);
             return x && x.pairs.pi ? x.pairs.pi.value().model : null;
         };
-        const needs = on.has("pi") && piChanged && !model("agent")
-            && visible.find((x) => ["referee", "editor"].includes(x.r.id) && !model(x.r.id));
+        const needs = on.has("pi") && !model("agent")
+            && visible.find((x) => ["referee", "editor"].includes(x.r.id)
+                && (piChanged || changed.includes(x.r.runs))
+                && !(both() && x.runs.value === "claude") && !model(x.r.id));
         return needs ? `Set a pi model for the Agent or the ${needs.r.title}.` : "";
     };
 
@@ -25177,7 +25190,9 @@ function agentsPage(name, d, cat, staged, unsaved) {
         const held = on.has(a) && both()
             ? rows.filter((x) => x.runs && x.runs.value === a && shown(x)).map((x) => x.r.title) : [];
         if (held.length) {
-            chipWarn.textContent = `The ${held.join(" and the ")} ${held.length > 1 ? "run" : "runs"} on ` +
+            const names = held.length > 1
+                ? held.slice(0, -1).join(", the ") + " and the " + held[held.length - 1] : held[0];
+            chipWarn.textContent = `The ${names} ${held.length > 1 ? "run" : "runs"} on ` +
                 `${AGENTS_BOX_LABELS[a]}: change that first.`;
             return;
         }

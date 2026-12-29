@@ -2025,7 +2025,9 @@ def _validated_subagent_pairs(kw: dict, *, subagents: bool, agents: "Sequence[st
         if v is not None and not isinstance(v, str):
             raise ValidationError(f"{f} must be a string")
         out[f] = (v or "").strip()
-    if subagents and "pi" in agents and not (pi_model or out["pi_referee_model"]):
+    # A referee that always runs on Claude Code never uses pi's model.
+    if subagents and "pi" in agents and kw.get("referee_agent") != "claude" \
+            and not (pi_model or out["pi_referee_model"]):
         raise ValidationError(f"pi's referee needs a model in a {'lab' if tracking else 'researcher'} "
                               "project: set the Referee row (or the Agent row) on pi's tab")
     if not any(out.values()):
@@ -2086,7 +2088,8 @@ def _validated_editor_pairs(kw: dict, *, tracking: bool, agents: "Sequence[str]"
         if v is not None and not isinstance(v, str):
             raise ValidationError(f"{f} must be a string")
         out[f] = (v or "").strip()
-    if tracking and "pi" in agents and not (pi_model or out["pi_editor_model"]):
+    if tracking and "pi" in agents and kw.get("editor_agent") != "claude" \
+            and not (pi_model or out["pi_editor_model"]):
         raise ValidationError("pi's editor needs a model in a lab project: set the Editor row "
                               "(or the Agent row) on pi's tab")
     if not any(out.values()):

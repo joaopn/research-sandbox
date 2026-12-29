@@ -35,6 +35,8 @@ A role on the other agent starts fresh each time: the session cannot send it a f
 
 Pi or Claude Code cannot be removed from the project while a role runs on it; set that role back to "same as the session" first. Boxes have no such choice, because a box carries one agent.
 
+A researcher or lab project that carries both agents has the same choice for its helpers: the Analyst, the Surveyor, the Referee and, in a lab project, the Editor. It is under **Agent settings** in the New Project window, and in the helper's row in the project's ⚙ → Agents. The Surveyor can be set to Claude Code only: pi has none of its own, and this choice gives a pi session one (a project that blocks the agent's own web search has no surveyor).
+
 **Which model a subagent runs on.** A model you pick inside a session (`/model`) changes that session only. The subagents it launches, RS's own, the agent's built-in ones and yours, run on the first of these that is set:
 
 1. the model named in the launch, or in the subagent's own file (`inherit` there means the session's);
