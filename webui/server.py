@@ -33,6 +33,7 @@ import asyncssh
 import markdown
 from aiohttp import web, ClientSession, ClientTimeout, TraceConfig, UnixConnector, WSMsgType
 from multidict import CIMultiDict
+from yarl import URL
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -6338,7 +6339,18 @@ def _filter_headers(headers, drop: frozenset[str]) -> "CIMultiDict[str]":
     return out
 
 
-async def _proxy_ws(request: web.Request, upstream_url: str,
+def _upstream_url(request: web.Request, scheme: str, host: str,
+                  port: int | None = None) -> URL:
+    """The address an origin request goes to: `host` and `port` from the
+    caller, the path and query exactly as the browser sent them. A quoted `#`,
+    `?` or `%` keeps its quoting, and `encoded=True` keeps the HTTP client from
+    rewriting the rest."""
+    return URL.build(scheme=scheme, host=host, port=port,
+                     path=request.rel_url.raw_path,
+                     query_string=request.rel_url.raw_query_string, encoded=True)
+
+
+async def _proxy_ws(request: web.Request, upstream_url: URL,
                     forward: dict[str, str] | None = None) -> web.StreamResponse:
     """WS pass-through. Opens upstream first so a failure returns a clean
     502 to the browser instead of a bare close frame after handshake.
@@ -6443,7 +6455,7 @@ def _aldine_frame_ancestors(project: str, headers, frame_origin: str):
     return out
 
 
-async def _proxy_http(request: web.Request, upstream_url: str,
+async def _proxy_http(request: web.Request, upstream_url: URL,
                       forward: dict[str, str] | None = None, *,
                       project: str = "",
                       frame_origin: str = "",
@@ -6614,12 +6626,11 @@ async def _proxy_research(request: web.Request, project: str,
     proxy's 502. Every other path is the page's files, from the shared
     viewer. Whether the project runs is never read from its files: the failed
     connection is the signal. The viewer and the reader get no cookie."""
-    query = f"?{request.query_string}" if request.query_string else ""
     is_ws = request.headers.get("Upgrade", "").lower() == "websocket"
     port = int(services.SERVICES[RESEARCH_SERVICE_ID]["default_port"])
     if is_ws or not (tail.startswith(RESEARCH_DATA_PREFIX) or tail == RESEARCH_CALL_PATH):
         scheme = "ws" if is_ws else "http"
-        viewer_url = f"{scheme}://{RESEARCH_VIEWER_HOST}:{port}/{tail}{query}"
+        viewer_url = _upstream_url(request, scheme, RESEARCH_VIEWER_HOST, port)
         if is_ws:
             return await _proxy_ws(request, viewer_url)
         return await _proxy_http(request, viewer_url, drop=RESEARCH_DROP_HEADERS)
@@ -6631,13 +6642,15 @@ async def _proxy_research(request: web.Request, project: str,
                                 "the project's service and its record's reader")
         try:
             return await _proxy_http(
-                request, f"http://localhost/{tail}{query}", drop=RESEARCH_DROP_HEADERS,
+                request, _upstream_url(request, "http", "localhost"),
+                drop=RESEARCH_DROP_HEADERS,
                 connector=UnixConnector(path=f"/proc/self/fd/{fd}"))
         finally:
             os.close(fd)
 
     return await _proxy_http(
-        request, f"http://{PROJECT_CONTAINER_PREFIX}{project}:{port}/{tail}{query}",
+        request,
+        _upstream_url(request, "http", f"{PROJECT_CONTAINER_PREFIX}{project}", port),
         connect_timeout=TCP_PROBE_TIMEOUT_SECONDS, unreachable=to_reader)
 
 
@@ -7023,11 +7036,8 @@ async def origin_proxy_handler(request: web.Request) -> web.StreamResponse:
                 status=404, text=f"unknown http service {service_id!r}")
         upstream_host = f"{PROJECT_CONTAINER_PREFIX}{project}"
 
-    tail = request.match_info.get("tail", "")
-    scheme = "ws" if is_ws else "http"
-    upstream_url = f"{scheme}://{upstream_host}:{upstream_port}/{tail}"
-    if request.query_string:
-        upstream_url += "?" + request.query_string
+    upstream_url = _upstream_url(request, "ws" if is_ws else "http",
+                                 upstream_host, upstream_port)
 
     # An exported-port tab is the operator's own app, so it sees the address
     # the browser actually used, the way a standard reverse proxy presents it:
