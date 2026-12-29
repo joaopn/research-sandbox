@@ -3106,6 +3106,15 @@ def referee_model(agent: str) -> "list[str]":
     return ["--model", m.strip()] + (["--thinking", t.strip()] if t.strip() else [])
 
 
+def referee_agent(given: "str | None") -> str:
+    """The agent the referee runs on: the one given with --agent, else the one
+    chosen for it in the project's record (anything but claude or pi there is
+    no choice), else the session's."""
+    harness = project_record().get("harness")
+    chosen = harness.get("referee_agent") if isinstance(harness, dict) else None
+    return given or (chosen if chosen in ("claude", "pi") else detect_agent())
+
+
 def referee_argv(agent: str, prompt: str, model_flags: "list[str]") -> "list[str]":
     """The lean headless run: no RS text, no memory rules, no front page, no
     session kept, read-only tools; the model passed explicitly."""
@@ -3168,7 +3177,7 @@ def referee_instruction() -> str:
 def cmd_referee(a) -> None:
     refuse_under_guard("start a referee run")
     require_checks("referee")
-    agent = a.agent or detect_agent()
+    agent = referee_agent(a.agent)
     model_flags = referee_model(agent)
     instruction = referee_instruction()
     with Lock():
@@ -3236,7 +3245,7 @@ def cmd_check(a) -> None:
     refuse_under_guard("start checks")
     require_checks("check")
     ids = list(dict.fromkeys(a.ids))
-    agent = a.agent or detect_agent()
+    agent = referee_agent(a.agent)
     model_flags = referee_model(agent)
     instruction = referee_instruction()
     runs: "list[tuple[str, str, int, Path]]" = []

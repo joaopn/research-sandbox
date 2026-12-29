@@ -478,7 +478,8 @@ class Store:
                 (wid, mode, kind, name, parent_id, scope_id, runtime, runtime_id, self._stamp(), self.latest_event()))
             return self.worker(wid), True
 
-    def update_worker(self, worker_id, *, state=None, last_message=None, brief=None, ended=None, kind=None, data=None):
+    def update_worker(self, worker_id, *, state=None, last_message=None, brief=None, ended=None, kind=None,
+                      runtime=None, data=None):
         """Change a worker's row. Only what is given changes.
 
         `ended`: True sets `ended_at` to now, False clears it. `kind` must be a kind of worker in the vocabulary.
@@ -489,7 +490,8 @@ class Store:
             if row is None:
                 raise Refused('There is no worker %r in the record.' % worker_id)
             sets, params = [], []
-            for column, value in (('state', state), ('last_message', last_message), ('brief', brief), ('kind', kind)):
+            for column, value in (('state', state), ('last_message', last_message), ('brief', brief), ('kind', kind),
+                                  ('runtime', runtime)):
                 if value is not None:
                     sets.append('%s = ?' % column)
                     params.append(value)

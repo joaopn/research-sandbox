@@ -208,6 +208,13 @@ VERDICT_RE = re.compile(r'\AVERDICT: (supported|overreaches|unsupported)\Z')
 NARROWER_MARK = 'Narrower claim:'
 
 
+# The agents a reading run can run on, and the keys of the project's record (in its `harness`) that hold the one the
+# user chose for the referee and for the editor. A key that is absent, or holds anything else, is no choice.
+AGENTS = ('claude', 'pi')
+REFEREE_AGENT = 'referee_agent'
+EDITOR_AGENT = 'editor_agent'
+
+
 def referee_argv(runtime, prompt, model_flags, system=REFEREE_SYSTEM):
     """The command line of a reading run under `runtime` (the referee's, and the editor's with its own `system`)."""
     if runtime == 'claude':
@@ -226,6 +233,15 @@ def _record_data(record, whose):
         raise NoResult("the project's record %s cannot be read (%s), so %s model is not known"
                        % (record, e.strerror if isinstance(e, OSError) else e, whose)) from None
     return data if isinstance(data, dict) else {}
+
+
+def run_agent(job, key, whose):
+    """The agent a reading run of `job` runs on: the one chosen under `key` in the project's record, read at every run,
+    else the job's `runtime` (its session's, or None). NoResult, naming `whose` model, when the record cannot be
+    read."""
+    harness = _record_data(job['record'], whose).get('harness')
+    chosen = harness.get(key) if isinstance(harness, dict) else None
+    return chosen if chosen in AGENTS else job['runtime']
 
 
 def referee_model(record, runtime):
@@ -313,17 +329,18 @@ def first_finding(findings):
 
 
 def _reading_argv(job, task, system):
-    """The command line of a reading run that is given the task file `task` of its GIVEN_DIR and the system prompt
-    `system`, under the job's runtime with the referee's model, or NoResult: no runtime to run it under, no model
-    recorded."""
-    if job['runtime'] not in ('claude', 'pi'):
+    """How a reading run that is given the task file `task` of its GIVEN_DIR and the system prompt `system` is started
+    (as `Check.start`), on the agent chosen for the referee, else the job's runtime, with the referee's model there; or
+    NoResult: no agent to run it on, no model recorded."""
+    agent = run_agent(job, REFEREE_AGENT, "the referee's")
+    if agent not in AGENTS:
         raise NoResult("no session's runtime to run it under (the user recorded the finding and raised it)")
     prompt = REFEREE_PROMPT % (Path(job['folder']) / GIVEN_DIR / task)
-    return referee_argv(job['runtime'], prompt, referee_model(job['record'], job['runtime']), system=system), False
+    return referee_argv(agent, prompt, referee_model(job['record'], agent), system=system), False, agent
 
 
 def start_referee(job):
-    """The referee's command line for the job, or NoResult: no runtime to run it under, no model recorded."""
+    """The referee's start for the job (`_reading_argv`), or NoResult."""
     return _reading_argv(job, TASK_FILE, REFEREE_SYSTEM)
 
 
@@ -343,7 +360,7 @@ def read_answer(runtime, folder, status, who):
 
 def read_referee(job, status):
     """(verdict, the referee's answer as it gave it) from the run's folder, or NoResult."""
-    answer = read_answer(job['runtime'], job['folder'], status, "the referee's run")
+    answer = read_answer(job['agent'], job['folder'], status, "the referee's run")
     result = parse_verdict(answer)
     if 'error' in result:
         raise NoResult(result['error'])
@@ -364,7 +381,7 @@ def referee_reason(outcome, body, status, second=''):
 
 def start_rerun(job):
     """The re-run's command line: the command given with the finding, through `bash -c` behind the prelude."""
-    return ['bash', '-c', SETUP_SHELL_PRELUDE + '\n' + job['rerun']], True
+    return ['bash', '-c', SETUP_SHELL_PRELUDE + '\n' + job['rerun']], True, None
 
 
 def read_rerun(job, status):
@@ -386,7 +403,7 @@ def rerun_reason(outcome, body, status, second=''):
 # ------------------------------------------------------------------ the second reading
 #
 # Every objection of the referee to a major finding gets a second reading: another run that only reads, started as the
-# referee's is (its command line, its model, the runtime of the session that raised the finding), with another task
+# referee's is (its command line, its model, the agent chosen for the referee, else the session's), with another task
 # (SECOND_TASK): it checks the referee's findings where they point, looks for what the referee missed, and for an
 # overreaches verdict checks the narrower claim. Its GIVEN_DIR holds what the referee was given (FINDING_FILE, the
 # figures', the attached and the sources' files) and the referee's whole answer (OBJECTION_FILE). It is not an entry of
@@ -458,15 +475,14 @@ def parse_review(answer, verdict):
 
 
 def start_second(job):
-    """The second reader's command line for the job: the referee's, given its own task and system prompt; or
-    NoResult."""
+    """The second reader's start for the job: the referee's, given its own task and system prompt; or NoResult."""
     return _reading_argv(job, SECOND_TASK, SECOND_SYSTEM)
 
 
 def read_second(job, status):
     """(review, the second reader's answer as it gave it) from the run's folder, or NoResult. The job's `verdict` is
     the referee's verdict it read."""
-    answer = read_answer(job['runtime'], job['folder'], status, "the second reader's run")
+    answer = read_answer(job['agent'], job['folder'], status, "the second reader's run")
     result = parse_review(answer, job['verdict'])
     if 'error' in result:
         raise NoResult(result['error'])
@@ -593,7 +609,7 @@ def editor_model(record, runtime):
 
 def editor_argv(runtime, prompt, record):
     """The editor's command line under `runtime`, or NoResult: no session's runtime, no model for pi."""
-    if runtime not in ('claude', 'pi'):
+    if runtime not in AGENTS:
         raise NoResult("no session's runtime to run it under")
     return referee_argv(runtime, prompt, editor_model(record, runtime), system=EDITOR_SYSTEM)
 
@@ -720,7 +736,8 @@ def page_problems(text, piece_of, page, must, must_words, questions=(), question
 class Check:
     """One check: `kind` (its row's kind), `runner` and `runner_name` (its run's worker kind and name), `task` (the
     file of this folder it is given, or None), `start(job)` -> (argv, whether standard error goes with standard
-    output) or NoResult, `read(job, status)` -> (outcome, text) or NoResult, `objections` (the outcomes that object)
+    output, the agent it runs on or None for a run without one) or NoResult, `read(job, status)`, the job's `agent`
+    being that one, -> (outcome, text) or NoResult, `objections` (the outcomes that object)
     and `reason(outcome, text, status, second)` (the mark's line for an objection; `second`: what a second reading of
     it is or concluded, or '')."""
 

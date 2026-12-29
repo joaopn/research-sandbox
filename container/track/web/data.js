@@ -25,7 +25,7 @@
                          imported (data.imported) with no chat (no data.source_id, which a session imported from its
                          chat has), so nothing says what it was asked
      kind(id)            its kind ("work session", or a helper's type), as the record words it
-     runtimeName(id)     the runtime that ran it, as people name it ("Claude Code", "pi")
+     runtimeName(id)     the runtime that ran it, as people name it ("Claude Code", "pi"); '' for a run of no agent
      byHandle(handle)    the row of the piece of work a handle names (w12: the piece whose `recorded` event is number
                          12, as the service prints it and rs-track reads it), or null when no piece of the record has it
      rows(table), meta(), point(), now(), researcher(), loaded(), version()

@@ -1643,9 +1643,9 @@ def carry_out(ctx, decision, n):
     while the objection is still the finding's (`objection_gone`; otherwise nothing is done). Keep: the finding is
     recorded as kept over that referee's check (a version of its `kept_over`), and its mark is worked out again. Take
     a claim: the statement is replaced with it as a confirmed claim is (`Checker.replace_statement`), the checks
-    recorded again by and launched by the worker row that launched the referee's run, under that run's runtime, and
-    started once the transaction is kept. Withdraw: as `withdraw` does. Leave: nothing more. Returns one sentence
-    that says what was carried out."""
+    recorded again by and launched by the worker row that launched the referee's run, with the `runtime` in that run's
+    data, and started once the transaction is kept. Withdraw: as `withdraw` does. Leave: nothing more. Returns one
+    sentence that says what was carried out."""
     s = ctx.store
     d = decision['data']
     f = s.piece(d[OBJECTION_FINDING])
@@ -1945,7 +1945,7 @@ def _runtime_words(row):
     if d.get('imported') is not None:
         span = _minute(row['started_at']) + (' to %s' % _minute(row['ended_at']) if row['ended_at'] else '')
         return '%s of %s UTC, imported from %s' % (row['kind'], span, d['imported'])
-    if row['runtime'] is None:
+    if row['runtime'] is None or row['mode'] == 'job':
         if row['mode'] == 'researcher':
             return 'the user'
         if row['kind'] == IMPORTER_KIND:
@@ -3578,8 +3578,9 @@ class Checker:
 
     def raised(self, ctx, finding_id):
         """Record the checks of a raise, inside its transaction (`record_checks`, by the caller, its runs launched by
-        the caller), under the runtime of the session that raises, else of the session that recorded the finding.
-        Returns what starts them once the transaction is kept."""
+        the caller), under the runtime of the session that raises, else of the session that recorded the finding: what
+        a reading run uses while no agent is chosen for the referee (checks.run_agent, at each run's start). Returns
+        what starts them once the transaction is kept."""
         s = self.store
         if ctx.session is not None:
             runtime = ctx.session['runtime']
@@ -3658,6 +3659,11 @@ class Checker:
     def _job(self, job):
         return dict(job, record=self.service.record, workspace=self.service.workspace)
 
+    def _left(self, run):
+        """The job of a run a previous service left, from its row, with the `agent` it was started on (in `runtime` of
+        the data alone, for a run an earlier version started)."""
+        return self._job(dict(run['data'], run=run['id'], agent=run['runtime'] or run['data'].get('runtime')))
+
     def _start(self, job):
         """Start one check. A failure of the service's own while it starts (not the check's: its command that cannot
         be started is "no result" as well, with its own reason) ends the run if it was started and makes the check
@@ -3713,7 +3719,7 @@ class Checker:
         except OSError as e:
             return self._record(job, checks.NoResult('its folder %s could not be written (%s)' % (folder, e.strerror)))
         try:
-            argv, merge = entry.start(job)
+            argv, merge, agent = entry.start(job)
         except checks.NoResult as e:
             return self._record(job, e)
         try:
@@ -3721,10 +3727,10 @@ class Checker:
         except OSError as e:
             return self._record(job, checks.NoResult('%s could not be started: %s' % (argv[0], e.strerror)))
         started.append(proc)
-        begun = process_start(proc.pid)
+        begun, job = process_start(proc.pid), dict(job, agent=agent)
 
         def keep():
-            self.store.update_worker(job['run'], data={'pid': proc.pid, 'pid_start': begun})
+            self.store.update_worker(job['run'], runtime=agent, data={'pid': proc.pid, 'pid_start': begun})
             return self.store.piece(job['check'])['state'] == checks.RUNNING
         kept = self._write(keep)
         if kept is None:
@@ -3892,8 +3898,7 @@ class Checker:
         other is "no result". A process that cannot be told to be the run's is never ended. Each finding's mark is
         worked out again with its check's outcome."""
         for run in self._write(lambda: self.store.runs(checks.RUN_KINDS, state=RUNNING)) or []:
-            d = run['data']
-            job = self._job(dict(d, run=run['id']))
+            d, job = run['data'], self._left(run)
             pid, start = d.get('pid'), d.get('pid_start')
             if isinstance(pid, int) and start is not None and checks.run_identity(pid, start, d['check']) == 'ours':
                 checks.end_run(pid, start, d['check'])
@@ -3921,7 +3926,8 @@ class Checker:
 # the same page): a report recorded while the package's editor runs gets a run row in the state `waiting`, started
 # when that one ends; a report recorded again while its own run still waits adds none (the waiting run reads the
 # report as it is when it starts). Reports recorded at an import get no editor. Its row's data says which report it
-# is for (`report`), its package (`scope`), its runtime, its folder, which run of it this is (`attempt`: 1, or 2
+# is for (`report`), its package (`scope`), the runtime of the session that reported (`runtime`: what it runs on while
+# no agent is chosen for the editor, checks.run_agent), its folder, which run of it this is (`attempt`: 1, or 2
 # when its first pages failed the check and it was asked again), and once it ended its `outcome`
 # (EDITOR_KEPT, EDITOR_KEPT_LACKING, or checks.NO_RESULT) with the `reason` of a run with no result, or what the kept
 # pages still lack (`problems`: {report, scope}). A run may also flag what it found missing, unclear or contradictory:
@@ -4547,7 +4553,8 @@ class Editor(Checker):
         """Start one run of the editor (its first or its second) with its output in `_out(job)`, keep its process on
         its row, and wait for it in a thread of its own."""
         try:
-            argv = checks.editor_argv(job['runtime'], prompt, job['record'])
+            agent = checks.run_agent(job, checks.EDITOR_AGENT, "the editor's")
+            argv = checks.editor_argv(agent, prompt, job['record'])
         except checks.NoResult as e:
             return self._record(job, e)
         try:
@@ -4555,9 +4562,10 @@ class Editor(Checker):
         except OSError as e:
             return self._record(job, checks.NoResult('%s could not be started: %s' % (argv[0], e.strerror)))
         started.append(proc)
-        begun = process_start(proc.pid)
+        begun, job = process_start(proc.pid), dict(job, agent=agent)
         kept = self._write(lambda: self.store.update_worker(
-            job['run'], data={'pid': proc.pid, 'pid_start': begun, 'attempt': job['attempt'], 'started': now()}))
+            job['run'], runtime=agent,
+            data={'pid': proc.pid, 'pid_start': begun, 'attempt': job['attempt'], 'started': now()}))
         if kept is None:
             return self._end_own(proc)       # the service is ending, and no pid was recorded: end it here
         threading.Thread(target=self._wait, args=(proc, job), daemon=True).start()
@@ -4570,7 +4578,7 @@ class Editor(Checker):
             status = checks.read_exit(self._out(job))
             if status is None:
                 raise checks.NoResult('it ended without an exit status: its process group was ended')
-            answer = checks.read_answer(job['runtime'], self._out(job), status, "the editor's run")
+            answer = checks.read_answer(job['agent'], self._out(job), status, "the editor's run")
             kind = self._write(lambda: _scope_kind(self.store.piece(job['scope'])))
             if kind is None:
                 return
@@ -4663,8 +4671,7 @@ class Editor(Checker):
         in its folder is read as usual; any other has no result. Then each package whose editor no longer runs starts
         its run that waits longest."""
         for run in self._write(lambda: self.store.runs((checks.EDITOR_KIND,), state=RUNNING)) or []:
-            d = run['data']
-            job = self._job(dict(d, run=run['id']))
+            d, job = run['data'], self._left(run)
             pid, start = d.get('pid'), d.get('pid_start')
             if isinstance(pid, int) and start is not None and checks.run_identity(pid, start, run['id']) == 'ours':
                 checks.end_run(pid, start, run['id'])

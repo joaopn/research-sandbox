@@ -56,7 +56,7 @@ When the researcher stages a finding, it gives the command that reproduces it, o
 
 | | Re-run | Referee |
 |---|---|---|
-| Runs | the finding's command, as a fresh process, writing into a folder of its own | an independent run of the agent with read tools only |
+| Runs | the finding's command, as a fresh process, writing into a folder of its own | an independent run of an agent with read tools only: the agent chosen for the referee, else the session's |
 | Reads | the data, like the first run | the claim, a copy of its evidence and the accepted record, never the researcher's reasoning |
 | Answers | per evidence file: same, differs, or not produced | supported, overreaches (with the narrower claim that would hold), or unsupported |
 | Kept | under the memory, never deleted | under the memory, never deleted |
