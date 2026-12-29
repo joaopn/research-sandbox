@@ -4237,9 +4237,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     @staticmethod
     def _change(act: Callable[..., dict], names: tuple[str, ...], body: Iterator[bytes]) -> dict:
         """The addresses that rename and delete. What to change is a JSON object of texts in
-        the body, `place` (an item's place in the tree) and for a rename the new `name`: the
-        web interface decodes an address and writes it anew, so that there a file `a%20b`
-        would come as `a b`, and `a#b` as `a`, which may be another file."""
+        the body, `place` (an item's place in the tree) and for a rename the new `name`, so
+        that no name has to be quoted into an address."""
         asked = json.loads(b"".join(body))
         texts = [asked.get(n) for n in names] if isinstance(asked, dict) else [None]
         if not all(isinstance(t, str) for t in texts):
