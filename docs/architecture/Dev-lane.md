@@ -153,7 +153,7 @@ Two projects on one repository share its history. A shared commit shows in the c
 
 ## Working modes
 
-A dev project's agent and each dev box agent start in a working mode, chosen at create and changed in the ⚙ panel. Inside a session, `/rs-mode <mode>` (pi: `/skill:rs-mode <mode>`) switches it for that session only; the mode's short code works too (`/rs-mode 2`, `/rs-mode 2b`). The project's own instructions win over any mode. When the two disagree on something in the work at hand, and the project records no ruling on that conflict, the session asks the user; until then it does what does not depend on the answer and holds the rest. Child agents do not carry this rule.
+A dev project's agent and each dev box agent start in a working mode, chosen at create and changed in the ⚙ window under Agents. Inside a session, `/rs-mode <mode>` (pi: `/skill:rs-mode <mode>`) switches it for that session only; the mode's short code works too (`/rs-mode 2`, `/rs-mode 2b`). The project's own instructions win over any mode. When the two disagree on something in the work at hand, and the project records no ruling on that conflict, the session asks the user; until then it does what does not depend on the answer and holds the rest. Child agents do not carry this rule.
 
 | Mode | Short code | How the agent works | RS subagents |
 |---|---|---|---|
@@ -191,7 +191,7 @@ A role on the session's own agent is launched as always. For a role on the other
 
 ## Test policy
 
-A second switch, beside the working mode, sets how much testing RS asks of a dev agent. It is chosen at create and changed in the ⚙ panel, per project and per dev box. Inside a session, `/rs-test <policy>` (pi: `/skill:rs-test <policy>`) switches it for that session only.
+A second switch, beside the working mode, sets how much testing RS asks of a dev agent. It is chosen at create and changed in the ⚙ window, per project under Agent Settings and per dev box under Agents → Box agents. Inside a session, `/rs-test <policy>` (pi: `/skill:rs-test <policy>`) switches it for that session only.
 
 | Policy | What the agent does | Meant for |
 |---|---|---|

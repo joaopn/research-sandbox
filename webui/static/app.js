@@ -12179,7 +12179,7 @@ function accountPicker(accounts, cfg, saved, claudeStart, piHint) {
     const claude = modelPicker({
         models: cfg.models || [], efforts: cfg.efforts || [],
         defaults: { run: onClaude ? saved : claudeStart },
-    }, "run", "", "", {});
+    }, "run", "", "");
     const piModel = el("input", { type: "text", class: "searchsvc-input searchsvc-input-wide",
                                   autocomplete: "off", spellcheck: "false", "aria-label": "model",
                                   placeholder: "provider/model, e.g. openrouter/z-ai/glm-5.3" });
@@ -15643,7 +15643,7 @@ async function appendDefaultModelRow(view, rowEl, ctype, caption) {
         return;
     }
     const overridden = (cat.overridden || []).includes(ctype);
-    const picker = modelPicker(cat, ctype, "", "", {});
+    const picker = modelPicker(cat, ctype, "", "");
     const errEl = el("span", { class: "mgmt-reviewer-err" }, []);
     const post = async (payload) => {
         errEl.textContent = "";
@@ -16138,8 +16138,9 @@ function mgmtOpFailMsg(result) {
 // webui-restarted-mid-op case where OP_RUNS was lost (status → "unknown").
 // The expected-stage checklist for one op box: every OP_CHECKLISTS row up front
 // (pending), each flipped to ✓ by markDone as its milestone lands.
+// `verb`: its key there, or a list of rows of its own.
 function opChecklist(verb) {
-    const checklist = OP_CHECKLISTS[verb] || [];
+    const checklist = Array.isArray(verb) ? verb : OP_CHECKLISTS[verb] || [];
     const listEl = el("div", { class: "op-checklist" });
     const items = {};   // stepKey → { row, icon }
     const addRow = (key, label) => {
@@ -17004,6 +17005,9 @@ function mgmtConfirmThenTail(view, cfg) {
             go.disabled = false; cancel.disabled = false; go.textContent = orig;
             errEl.textContent = "Failed: " + mgmtErrText(body); return;
         }
+        // cfg.tail (optional) follows the op in the box itself, in place of
+        // the tails below (an Apply that takes several updates).
+        if (cfg.tail) { await cfg.tail(backdrop, card, body.op_id); return; }
         // Detached-lane ops (cfg.tailMode "buildlog", value or function) have
         // no OP_RUNS entry — GET /broker/op/<id> stays "unknown" by design —
         // so they tail terminal-first via the build-log modal (build_alive
@@ -18068,12 +18072,10 @@ async function ensureModelCatalog() {
     } catch (e) { return null; }
 }
 
-const UNCHANGED = "— unchanged —";
-
 /**
  * A model+effort picker for one container type. Model and effort sit on ONE line
  * (`.model-row`), which is what makes the same control usable in both places it
- * has to live: wrapped in a `.field` on the create dialog / config box, and bare
+ * has to live: wrapped in a `.field` on the create dialog, and bare
  * beside the agent cards inside the box window's Settings → Agent group.
  *
  * @param {object} cat      the /broker/models payload
@@ -18082,23 +18084,18 @@ const UNCHANGED = "— unchanged —";
  *                          that is the stored type's name, which the researcher
  *                          never meets; its wire fields are user_model/user_effort)
  * @param {string} hint     one line explaining what this type is
- * @param {object} opts     { unchanged?: bool } — the config box offers "leave
- *                          unchanged" because on UPDATE an empty field means
- *                          exactly that (never "reset to the default")
  * @returns {{node: Node, row: Node, value: () => {model: string, effort: string}}}
  *          `node` = the `.field`-wrapped form (labelled); `row` = the bare
  *          one-line control, for callers that supply their own caption.
  */
-function modelPicker(cat, ctype, title, hint, opts) {
-    opts = opts || {};
+function modelPicker(cat, ctype, title, hint) {
     const dflt = (cat.defaults && cat.defaults[ctype]) || { model: "", effort: "" };
     const modelSel = el("select", {});
     const effortSel = el("select", {});
-    if (opts.unchanged) modelSel.appendChild(el("option", { value: "" }, [UNCHANGED]));
     (cat.models || []).forEach((m) => {
         modelSel.appendChild(el("option", { value: m.alias }, [m.label || m.alias]));
     });
-    modelSel.value = opts.unchanged ? "" : dflt.model;
+    modelSel.value = dflt.model;
 
     // The effort options depend on the chosen model: a tier with no effort levels
     // (haiku) must offer none, and must not be able to send one. This is the
@@ -18111,9 +18108,7 @@ function modelPicker(cat, ctype, title, hint, opts) {
         const levels = m ? (m.efforts || []) : (cat.efforts || []);
         const prev = effortSel.value;
         effortSel.innerHTML = "";
-        if (opts.unchanged || !alias) {
-            effortSel.appendChild(el("option", { value: "" }, [UNCHANGED]));
-        } else if (levels.length && !dflt.effort) {
+        if (levels.length && !dflt.effort) {
             // No effort is stored. Offered only then: where one is, an effort
             // left out of a request means the stored one, not Claude's own.
             effortSel.appendChild(el("option", { value: "" }, ["Claude's default"]));
@@ -18131,8 +18126,8 @@ function modelPicker(cat, ctype, title, hint, opts) {
         }
         effortSel.disabled = false;
         if (levels.includes(prev)) effortSel.value = prev;
-        else if (!opts.unchanged && levels.includes(dflt.effort)) effortSel.value = dflt.effort;
-        else if (opts.unchanged || !dflt.effort) effortSel.value = "";
+        else if (levels.includes(dflt.effort)) effortSel.value = dflt.effort;
+        else if (!dflt.effort) effortSel.value = "";
     };
     modelSel.onchange = syncEfforts;
     syncEfforts();
@@ -18612,29 +18607,22 @@ const HARNESS_PI_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh",
 
 // The switch: one card per catalog mode, None first and selected. onChange runs
 // after every change (and once at build) so the caller can show its rows.
-// `initial` (the ⚙ boxes: the recorded mode) is selected; a recorded mode the
-// catalog does not list gets its own card, never None, so an unrelated Apply
-// can never reset it. Without the catalog there are no cards: the hint says
-// why and what follows (a create surface starts in none; a ⚙ box keeps the
-// recorded mode), and value() keeps that mode, so nothing about it is sent.
-function harnessModeSwitch(onChange, initial) {
-    const creating = initial === undefined;
-    const keep = initial || "none";
+// Without the catalog there are no cards: the hint says why and what follows,
+// and value() stays "none", so nothing is sent. (The ⚙ window has a dropdown:
+// agentChoice.)
+function harnessModeSwitch(onChange) {
+    const keep = "none";
     const specs = (state.workingModes || []).map((m) => [m.id, m.label, m.description]);
     if (!specs.length) {
         const node = el("div", { class: "field harness-mode" }, [
             el("label", {}, ["Working mode"]),
             el("div", { class: "hint" }, [
                 (state.workingModesError || "RS's working modes could not be loaded.") +
-                (creating ? " New sessions start with no working mode."
-                          : " The working mode stays as it is."),
+                " New sessions start with no working mode.",
             ]),
         ]);
         if (onChange) onChange(keep);
         return { node, value: () => keep };
-    }
-    if (!specs.some((sp) => sp[0] === keep)) {
-        specs.push([keep, keep, "A working mode this RS does not list; it is kept until you pick another."]);
     }
     let mode = keep;
     const hint = el("div", { class: "hint" });
@@ -18696,30 +18684,22 @@ function testPolicySpec(id) {
 }
 
 // The switch: one card per catalog policy, Light first and selected. onChange
-// (optional) runs after every change and once at build. `initial` (the ⚙
-// boxes: the recorded policy) is selected; a recorded policy the catalog does
-// not list gets its own card, never Light, so an unrelated Apply can never
-// reset it. Without the catalog there are no cards: the hint says why and
-// what follows (a create surface starts on Light; a ⚙ box keeps the recorded
-// policy), and value() keeps that policy, so nothing about it is sent.
-function testPolicySwitch(onChange, initial) {
-    const creating = initial === undefined;
-    const keep = initial || TEST_POLICY_DEFAULT;
+// (optional) runs after every change and once at build. Without the catalog
+// there are no cards: the hint says why and what follows, and value() stays
+// Light, so nothing is sent. (The ⚙ window has a dropdown: agentChoice.)
+function testPolicySwitch(onChange) {
+    const keep = TEST_POLICY_DEFAULT;
     const specs = (state.testPolicies || []).map((p) => [p.id, p.label, p.description]);
     if (!specs.length) {
         const node = el("div", { class: "field harness-mode test-policy" }, [
             el("label", {}, ["Test policy"]),
             el("div", { class: "hint" }, [
                 (state.testPoliciesError || "RS's test policies could not be loaded.") +
-                (creating ? " New sessions start on the light test policy."
-                          : " The test policy stays as it is."),
+                " New sessions start on the light test policy.",
             ]),
         ]);
         if (onChange) onChange(keep);
         return { node, value: () => keep };
-    }
-    if (!specs.some((sp) => sp[0] === keep)) {
-        specs.push([keep, keep, "A test policy this RS does not list; it is kept until you pick another."]);
     }
     let policy = keep;
     const hint = el("div", { class: "hint" });
@@ -18798,23 +18778,18 @@ function styleSpec(name) {
 
 // The dropdown: RS's styles, then the user's under "Your styles", and under it
 // the selected style's description. onChange (optional) runs after every
-// change and once at build. `initial` (the ⚙ boxes: the recorded style) is
-// selected; a recorded style the library does not list gets its own option,
-// never None, so an unrelated save can never reset it. Without the library
-// there is no dropdown: the hint says why and what follows (a create surface
-// starts with no style; a ⚙ box keeps the recorded one), and value() keeps
-// that style, so nothing about it is sent.
-function styleSwitch(onChange, initial) {
-    const creating = initial === undefined;
-    const keep = initial || STYLE_DEFAULT;
+// change and once at build. Without the library there is no dropdown: the hint
+// says why and what follows, and value() stays None, so nothing is sent. (The
+// ⚙ window has its own: agentChoice.)
+function styleSwitch(onChange) {
+    const keep = STYLE_DEFAULT;
     const list = state.styles || [];
     if (!list.length) {
         const node = el("div", { class: "field style-switch" }, [
             el("label", {}, ["Writing style"]),
             el("div", { class: "hint" }, [
                 (state.stylesError || "The writing styles could not be loaded.") +
-                (creating ? " New sessions start with no writing style."
-                          : " The writing style stays as it is."),
+                " New sessions start with no writing style.",
             ]),
         ]);
         if (onChange) onChange(keep);
@@ -18830,10 +18805,6 @@ function styleSwitch(onChange, initial) {
                       list.filter((s) => s.shipped).map(option));
     const own = list.filter((s) => !s.shipped);
     if (own.length) select.appendChild(el("optgroup", { label: "Your styles" }, own.map(option)));
-    if (!descs.has(keep)) {
-        select.appendChild(option({ name: keep, description:
-            "A writing style this RS does not list; it is kept until you pick another." }));
-    }
     select.value = keep;
     const hint = el("div", { class: "hint" });
     const sync = () => {
@@ -18882,14 +18853,12 @@ function harnessEmptyHint(roles, agentModel) {
 // carries both agents), so a choice that is not shown is never sent.
 const HARNESS_ROLE_NAMES = { doer: "Doer", checker: "Checker" };
 const HARNESS_ROLE_AGENTS = { "": "same as the session", claude: "Claude Code", pi: "pi" };
-function harnessRoleAgents(initial) {
-    const init = initial || {};
+function harnessRoleAgents() {
     const cells = Object.keys(HARNESS_ROLE_NAMES).map((role) => {
         const field = role + "_agent";
         const sel = el("select", { "aria-label": HARNESS_ROLE_NAMES[role] + " runs on" },
                        Object.keys(HARNESS_ROLE_AGENTS).map((a) =>
                            el("option", { value: a }, [HARNESS_ROLE_AGENTS[a]])));
-        sel.value = init[field] || "";
         const node = el("div", { class: "model-cell" }, [
             el("span", { class: "model-cap" }, [HARNESS_ROLE_NAMES[role]]), sel]);
         return { role, field, sel, node };
@@ -18917,13 +18886,6 @@ function harnessRoleAgents(initial) {
             shown().forEach((c) => { if (c.sel.value) out[c.field] = c.sel.value; });
             return out;
         },
-        // Every field of the shown roles, "same as the session" included — the
-        // ⚙ Agents box compares them with the recorded values.
-        fields: () => {
-            const out = {};
-            shown().forEach((c) => { out[c.field] = c.sel.value; });
-            return out;
-        },
     };
 }
 
@@ -18931,26 +18893,14 @@ function harnessRoleAgents(initial) {
 // Agent's model for the Doer, the Doer's for the Checker.
 // No effort control: Claude Code runs every subagent at the effort the agent's
 // own row sets (the container-wide setting wins over a per-subagent one).
-function harnessClaudeRows(cat, initial) {
-    const init = initial || {};
-    const mk = (v, none) => {
-        const sel = el("select", {}, [
-            el("option", { value: "" }, [none]),
-            ...((cat && cat.models) || []).map((m) =>
-                el("option", { value: m.alias }, [m.label || m.alias])),
-        ]);
-        // A recorded value (the ⚙ Agents box) is selected; one the catalog
-        // does not list (an older tier) is kept as its own entry.
-        if (v) {
-            if (![...sel.options].some((o) => o.value === v)) {
-                sel.appendChild(el("option", { value: v }, [v]));
-            }
-            sel.value = v;
-        }
-        return sel;
-    };
-    const doerS = mk(init.doer_model, "same as the Agent");
-    const checkerS = mk(init.checker_model, "same as the Doer");
+function harnessClaudeRows(cat) {
+    const mk = (none) => el("select", {}, [
+        el("option", { value: "" }, [none]),
+        ...((cat && cat.models) || []).map((m) =>
+            el("option", { value: m.alias }, [m.label || m.alias])),
+    ]);
+    const doerS = mk("same as the Agent");
+    const checkerS = mk("same as the Doer");
     const row = (title, sel) => el("div", { class: "field" }, [
         el("label", {}, [title]),
         el("div", { class: "model-row" }, [
@@ -18984,14 +18934,6 @@ function harnessClaudeRows(cat, initial) {
             if (roles.includes("checker") && checkerS.value) out.checker_model = checkerS.value;
             return out;
         },
-        // Every field of the shown roles, empty included — the ⚙ Agents box
-        // compares against the recorded values to find a change back to the default.
-        fields: () => {
-            const out = {};
-            if (roles.includes("doer")) out.doer_model = doerS.value;
-            if (roles.includes("checker")) out.checker_model = checkerS.value;
-            return out;
-        },
     };
 }
 
@@ -18999,18 +18941,15 @@ function harnessClaudeRows(cat, initial) {
 // like the Agent row of pi's tab (pi lists models only after a provider login).
 // `inBox`: a pi box has no Agent model of its own in RS, so there a role
 // without one runs on the session's.
-function harnessPiRows(initial, inBox) {
-    const init = initial || {};
+function harnessPiRows(inBox) {
     const agentModel = inBox ? "the session's model" : "the Agent model";
-    const mk = (title, model, think, none) => {
+    const mk = (title, none) => {
         const modelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
                                      placeholder: `provider/model (empty: ${none})` });
         const thinkS = el("select", {}, [
             el("option", { value: "" }, ["pi's default"]),
             ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
         ]);
-        if (model) modelI.value = model;
-        if (HARNESS_PI_THINKING.includes(think)) thinkS.value = think;
         const node = el("div", { class: "field" }, [
             el("label", {}, [title]),
             el("div", { class: "model-row agent-pi-row" }, [
@@ -19024,8 +18963,8 @@ function harnessPiRows(initial, inBox) {
         ]);
         return { node, modelI, thinkS };
     };
-    const doer = mk("Doer", init.pi_doer_model, init.pi_doer_thinking, agentModel);
-    const checker = mk("Checker", init.pi_checker_model, init.pi_checker_thinking, "the Doer's model");
+    const doer = mk("Doer", agentModel);
+    const checker = mk("Checker", "the Doer's model");
     // The roles the chosen mode uses (setRoles): only their rows show, and only
     // their fields are read and checked.
     let roles = ["doer", "checker"];
@@ -19049,14 +18988,6 @@ function harnessPiRows(initial, inBox) {
                 const m = r.modelI.value.trim();
                 if (m) out[`pi_${role}_model`] = m;
                 if (r.thinkS.value) out[`pi_${role}_thinking`] = r.thinkS.value;
-            });
-            return out;
-        },
-        fields: () => {
-            const out = {};
-            shown().forEach(([, role, r]) => {
-                out[`pi_${role}_model`] = r.modelI.value.trim();
-                out[`pi_${role}_thinking`] = r.thinkS.value;
             });
             return out;
         },
@@ -19135,8 +19066,8 @@ async function fillImportChoices(select) {
 }
 
 // The two blocks of a project whose workflow needs an agent (dev, researcher,
-// companion, lab): the same tickboxes in the New Project window and in the
-// project's ⚙ window (agentLimitsRows), so their texts are shared.
+// companion, lab): tickboxes in the New Project window; the project's ⚙ window has
+// them under the same names with a shorter line (AGENT_BLOCKS).
 const BLOCK_WEB_LABEL = "Block the agent's own web search";
 const BLOCK_WEB_HINT = "Ticked: Claude Code's own web search and page fetch are off, "
     + "in its sessions and in every subagent, and the web goes through the search service. "
@@ -19296,7 +19227,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                : []),
            // (a lab manifest without helpers still has its editor)
            ...(isLab && !isSubagents ? [LAB_EDITOR_SPEC] : [])]
-              .map(([ctype, title, hint]) => [ctype, modelPicker(cat, ctype, title, hint, {})])
+              .map(([ctype, title, hint]) => [ctype, modelPicker(cat, ctype, title, hint)])
         : [];
     // One `.field` per container type, with its model and effort side by side.
     const modelFields = modelPickers.map(([, p]) => p.node);
@@ -20917,11 +20848,6 @@ async function mgmtAttachStopped(name, btn) {
 
 // ---- update (a new container) ----------------------------------------------
 
-// What a change that needs a new container costs, in each one's confirmation.
-const NEW_CONTAINER_COST =
-    "it gets a new container, which also brings RS's newest software for it; " +
-    "what was installed outside /workspace is kept";
-
 // Re-render Host → Projects when it is the page on screen (gated on the page
 // AND its tab), and only when the table holds none of the operator's typing:
 // the landing of a ⚙ → General dialog, which must never re-render a page that
@@ -21099,7 +21025,7 @@ async function mgmtBoxAddDialog(project) {
     await ensureStyles();
     const boxModelP = boxCat
         ? modelPicker(boxCat, "box", "Agent",
-                      "The model this box's agent runs on.", {})
+                      "The model this box's agent runs on.")
         : null;
     // The model/effort row lives INSIDE Settings → Agent, beside the agent cards
     // (see the group below), and is meaningful only when an agent actually runs
@@ -21195,7 +21121,7 @@ async function mgmtBoxAddDialog(project) {
     // thinking); the box's other agent, if the project carries two, runs RS's
     // subagents on the session's model.
     const boxHarnessClaude = harnessClaudeRows(boxCat);
-    const boxHarnessPi = harnessPiRows(null, true);
+    const boxHarnessPi = harnessPiRows(true);
     const boxHarnessOtherHint = el("div", { class: "hint" }, [
         "The box's other agent, if the project has two, runs RS's subagents " +
         "on the session's model.",
@@ -23875,7 +23801,8 @@ function visibleServiceIds(projectName, enabled) {
 // dragged size is remembered for every project's window. Closed like the other
 // floating boxes (✕, Escape, the dim); a section's dialog opens above it and
 // closes it when its change finishes, so a section never shows stale state. A
-// switch of an extension's badge leaves it open and draws what changed.
+// switch of an extension's badge leaves it open and draws what changed, and so
+// does an Update of the agents, which changes nothing it shows.
 // With a name, only that project's window closes: a change sent to the
 // background can finish while another project's window is open.
 function closeProjectConfigBox(name) {
@@ -24002,17 +23929,20 @@ function configGroup(pane, title) {
 }
 
 // The bar at the bottom of a section that saves with Apply: how many changes
-// are not applied yet, and Apply, off while there are none. paint(n) sets both.
+// are not applied yet, and Apply, off while there are none. paint(n) sets both;
+// refuse(text) says why Apply cannot take them, until the next change.
 // Its place is the last child of a `.config-apply-page`, whose bottom it keeps.
 function configApplyBar(onApply) {
     const msg = el("div", { class: "config-foot-msg", role: "status" });
     const go = el("button", { type: "button", class: "btn", onclick: onApply }, ["Apply"]);
     const paint = (n) => {
         msg.textContent = n ? `${n} change${n === 1 ? "" : "s"} not applied` : "";
+        msg.classList.remove("refused");
         go.disabled = !n;
     };
+    const refuse = (text) => { msg.textContent = text; msg.classList.add("refused"); };
     paint(0);
-    return { node: el("div", { class: "config-foot" }, [msg, go]), paint };
+    return { node: el("div", { class: "config-foot" }, [msg, go]), paint, refuse };
 }
 
 // The window's content: the section list with the extensions' badges under it
@@ -24020,7 +23950,8 @@ function configApplyBar(onApply) {
 // Settings, Skills, Workflow, Sharing & MCP and Ports in that order, whether
 // the project is stopped, running or opened: a part that needs the tab list
 // says so while it is missing (openFirstText). Workflow's tab shows only on a
-// researcher or lab project, once the agents read says so. It opens on
+// researcher or lab project, and Agent Settings' not on one with nothing in it,
+// once the agents read says so. It opens on
 // General; which section was picked is not remembered.
 // Every pane is built at open (the hidden ones are display:none), so no
 // section builder may measure. Every section builder below fills its pane, or
@@ -24060,11 +23991,11 @@ function makeProjectConfigBox(project) {
     const stopped = !enabled && (state.stoppedProjects || []).includes(project.name);
 
     const general = pane("General", "general");
-    // The other sections and the badges share the Agents pane's read of the
+    // The other sections and the badges share the agent pages' read of the
     // project's agents (one read per window).
-    const agentsRead = appendAgentsBox(pane("Agents", "agents"), project, enabled);
-    pane("Agent Settings", "agent-settings").appendChild(
-        el("div", { class: "config-empty" }, ["These settings are under Agents."]));
+    const agentsPane = pane("Agents", "agents");
+    const settingsPane = pane("Agent Settings", "agent-settings");
+    const agentsRead = appendAgentPages(agentsPane, settingsPane, tabOf("agent-settings"), project);
     appendSkillsSection(pane("Skills", "skills"), project);
     appendResearchSwitchSection(pane("Workflow", "workflow"), tabOf("workflow"), project,
                                 agentsRead);
@@ -24222,12 +24153,10 @@ const RESEARCH_LAB_PLANNER_GOOD_FOR = {
 // raises it, while checks are on (the researcher's checks one before it is
 // accepted).
 const LAB_REFEREE_WHAT = "Checks a finding when it is raised, while checks are on.";
-const LAB_REFEREE_NEXT = "The next finding raised uses a change.";
 // The editor's line in a lab project: the read-only run the tracking service
 // starts after each session report, which writes the pages you read. Its row
-// sits beside the referee's (New Project's Agent settings, the ⚙ Agents box).
+// sits beside the referee's (New Project's Agent settings).
 const LAB_EDITOR_WHAT = "Writes the pages you read from each session's report.";
-const LAB_EDITOR_NEXT = "The next report recorded uses a change.";
 const LAB_EDITOR_SPEC = ["editor", "Editor", LAB_EDITOR_WHAT];
 
 // The ⚙ Workflow section's texts, for a kind of project (researcher, or lab):
@@ -24592,7 +24521,7 @@ function researchSwitchBox(opts) {
 // "Off" with the reason; the save re-checks on the server, so a package opened
 // since is refused there, in the op dialog. `tab` is the section's tab, shown
 // only once the read says the project is of this type. `read` is the
-// window's read of the project's agents ({res, b}, appendAgentsBox's).
+// window's read of the project's agents ({res, b}, appendAgentPages').
 function appendResearchSwitchSection(box, tab, project, read) {
     tab.style.display = "none";
     const content = el("div", {}, [el("div", { class: "config-empty" }, ["Loading…"])]);
@@ -24672,22 +24601,106 @@ function researchSwitchApply(name, { payload, lines }, running) {
     });
 }
 
-// The ⚙ Agents box (I33 slice 3): what the create dialog's Agents box chose,
-// changed after create, in the same shape — the agent badges (switching a
-// deployed agent off removes it: the project is updated, the agent's login and
-// settings are kept), the working mode on a dev project, and one tab per agent
-// showing the recorded model, with a line when the agent's own settings in the
-// running project say another (a model picked inside the agent with /model, or
-// a recorded one that did not reach it). One Apply; its confirmation
-// says what each change costs. Update (bring the agents level with the cached
-// versions) stays beside it. The docker substrate fixes its agent set at
-// create but its models are editable.
+// The ⚙ window's two agent pages, drawn from its one read of the project's
+// agents. Agents: which agents the project carries, the working mode of a dev
+// project, one table of roles with each role's model under each agent, and the
+// boxes' agents, which have a Save of their own. Agent Settings: the writing
+// style, the test policy and the blocks. Each page counts its changes on its
+// Apply bar (configApplyBar) and saves them together, through one dialog.
 const AGENTS_BOX_ORDER = ["claude", "pi"];
-const AGENTS_BOX_LABELS = { claude: "Claude", pi: "pi" };
+const AGENTS_BOX_LABELS = { claude: "Claude Code", pi: "pi" };
 const AGENTS_BOX_CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // The client half of rscore.CLAUDE_MODEL_RE (the server refuses anything else).
 const AGENTS_BOX_CLAUDE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._\[\]-]*$/;
 let agentsBoxSeq = 0;
+
+// The table's roles, in its order. `type`: the projects that have the role
+// ("research" a researcher or lab project, "lab", "dev"; none: every project).
+// `helper`: one the session launches; the others are sessions the user talks
+// to. `claude` / `pi`: the update's fields for its model and its effort or
+// thinking there, and what an empty model means; an agent the role has no
+// entry for has no such role. `optional`: the empty model can always be picked
+// and is sent as a reset. `free`: the model is typed. `runs`: the update's field
+// for the agent the role runs on, with its saved value in the read's `harness`;
+// a role without it runs on the session's agent.
+const AGENT_ROLES = [
+    { id: "agent", title: "Agent", what: "The agent you talk to.",
+      claude: { model: "user_model", half: "user_effort", empty: "Claude Code's own default",
+                optional: true, free: true },
+      pi: { model: "pi_model", half: "pi_thinking", empty: "pi's own pick" } },
+    { id: "planner", title: "Planning session", type: "research",
+      what: "Splits the work into packages with you.",
+      claude: { model: "planner_model", half: "planner_effort", empty: "same as the Agent" },
+      pi: { model: "pi_planner_model", half: "pi_planner_thinking", empty: "same as the Agent" } },
+    { id: "work", title: "Work session", type: "research", what: "Works in one package.",
+      claude: { model: "work_model", half: "work_effort", empty: "same as the Agent" },
+      pi: { model: "pi_work_model", half: "pi_work_thinking", empty: "same as the Agent" } },
+    { id: "analyst", title: "Analyst", type: "research", helper: true,
+      what: "Carries out one analysis.",
+      claude: { model: "analyst_model", half: "analyst_effort", empty: "same as the Agent" },
+      pi: { model: "pi_analyst_model", half: "pi_analyst_thinking", empty: "same as the Agent" } },
+    { id: "surveyor", title: "Surveyor", type: "research", helper: true,
+      what: "Answers one question from the web.",
+      claude: { model: "surveyor_model", half: "surveyor_effort", empty: "same as the Agent" } },
+    { id: "referee", title: "Referee", type: "research", helper: true,
+      what: "Checks a finding before you accept it.", labWhat: "Checks a finding when it is raised.",
+      claude: { model: "referee_model", half: "referee_effort", empty: "not set" },
+      pi: { model: "pi_referee_model", half: "pi_referee_thinking", empty: "same as the Agent" } },
+    { id: "editor", title: "Editor", type: "lab", helper: true, what: "Writes the pages you read.",
+      claude: { model: "editor_model", half: "editor_effort", empty: "Claude Code's own default" },
+      pi: { model: "pi_editor_model", half: "pi_editor_thinking", empty: "same as the Agent" } },
+    { id: "doer", title: "Doer", type: "dev", helper: true, runs: "doer_agent",
+      what: "Carries out one unit of work.",
+      claude: { model: "doer_model", empty: "same as the Agent", optional: true },
+      pi: { model: "pi_doer_model", half: "pi_doer_thinking", empty: "same as the Agent" } },
+    { id: "checker", title: "Checker", type: "dev", helper: true, runs: "checker_agent",
+      what: "Reviews the plan and the change.",
+      claude: { model: "checker_model", empty: "same as the Doer", optional: true },
+      pi: { model: "pi_checker_model", half: "pi_checker_thinking", empty: "same as the Doer" } },
+];
+
+// What the ⚙ window says of RS's own modes, policies and styles, shorter than
+// their catalogs' descriptions; one that is not here shows its own.
+const AGENT_CHOICE_SHORT = {
+    mode: {
+        none: "The agent follows the project's own instructions.",
+        direct: "The agent does the work itself.",
+        "doer-checker": "The agent does the work; a checker reviews it.",
+        "checker-doer": "A doer does the work; the agent reviews it.",
+        "planner-doer-checker": "A doer does the work; a checker reviews it.",
+    },
+    policy: {
+        light: "Tests only where you ask for them.",
+        full: "Every feature and fix ships its tests.",
+    },
+    style: {
+        none: "The model's own voice.",
+        academic: "Like the results of a careful paper.",
+        direct: "The next action first, in numbered steps.",
+        terse: "The fewest words that keep every fact.",
+        "stop-slop": "Rules against AI writing patterns.",
+        humanizer: "26 patterns of AI writing to avoid.",
+    },
+};
+
+// The blocks of Agent Settings, in its order: the update's field, the request
+// it goes in (AGENT_SETTINGS_STEPS), its name and its line.
+const AGENT_BLOCKS = [
+    { field: "block_own_web", step: "limits", label: BLOCK_WEB_LABEL,
+      what: "Claude Code's own web search and page fetch are off; the web goes through the " +
+            "search service." },
+    { field: "block_handmade_subagents", step: "limits", label: BLOCK_HANDMADE_LABEL,
+      what: "Only RS's and the built-in ones run, not the ones you wrote." },
+    { field: "block_account_links", step: "links", read: "account_links",
+      label: "Block links to the Anthropic account",
+      what: "No claude.ai connectors, Remote Control, Claude in Chrome or artifacts." },
+    { field: "block_auto_mode", step: "auto", read: "auto_mode", label: "Block auto mode",
+      what: "Claude Code does not offer it." },
+];
+// The requests of Agent Settings' Apply, in order: the server takes the style
+// and the policy together, the two `limits` blocks together, and each of the
+// other two alone (rscore.update).
+const AGENT_SETTINGS_STEPS = ["harness", "limits", "links", "auto"];
 
 // The window's read of a project's agents (GET /broker/project/<name>/agents):
 // a promise of {res, b}, b null when the fetch itself failed.
@@ -24702,21 +24715,27 @@ function readProjectAgents(name) {
     })();
 }
 
-function appendAgentsBox(box, project, enabled) {
-    // `box` is the window's Agents pane (makeProjectConfigBox). Returns its
-    // read of the project's agents, {res, b} (b null: the fetch itself failed),
-    // which the window's other sections and its badges reuse.
-    const content = el("div", {}, [el("div", { class: "config-empty" }, ["Loading…"])]);
-    box.appendChild(content);
-    // The Box agents section's place (filled from the same read below).
-    const boxesHolder = el("div", {});
-    box.appendChild(boxesHolder);
+// Fills the Agents and Agent Settings panes from the window's read of the
+// project's agents, which it returns ({res, b}, b null: the fetch itself
+// failed): the window's other sections and its badges reuse it. `settingsTab`
+// shows once the read says that the project has such settings, or fails.
+function appendAgentPages(agentsPane, settingsPane, settingsTab, project) {
+    const page = (pane) => {
+        const content = el("div", {}, [el("div", { class: "config-empty" }, ["Loading…"])]);
+        pane.appendChild(content);
+        return content;
+    };
+    const agents = page(agentsPane), settings = page(settingsPane);
+    settingsTab.style.display = "none";
     const read = readProjectAgents(project.name);
     (async () => {
         const { res, b } = await read;
         if (!b || !res.ok || !b.ok || !b.result) {
-            content.replaceChildren(el("div", { class: "config-empty" },
-                [(b && mgmtErrText(b)) || "Couldn't read the project's agents."]));
+            for (const content of [agents, settings]) {
+                content.replaceChildren(el("div", { class: "config-empty" },
+                    [(b && mgmtErrText(b)) || "Couldn't read the project's agents."]));
+            }
+            settingsTab.style.display = "";
             return;
         }
         const d = b.result;
@@ -24735,1270 +24754,901 @@ function appendAgentsBox(box, project, enabled) {
                 staged = list.filter((a) => a && a.staged).map((a) => a.name);
             } catch (e) { /* no additions offered */ }
         }
-        content.replaceChildren(...agentsBoxContent(project.name, d, cat, staged));
-        const boxesSection = boxAgentsSection(project.name, d, cat);
-        if (boxesSection) boxesHolder.replaceChildren(boxesSection);
+        // Whether each part holds changes that are not saved: a finished Apply
+        // closes the window, so its dialog names the other parts that do.
+        const unsaved = {};
+        agents.className = "config-apply-page";
+        agents.replaceChildren(...agentsPage(project.name, d, cat, staged, unsaved));
+        if (d.kind === "dind" || d.agent_limits || d.account_links || d.auto_mode) {
+            settings.className = "config-apply-page";
+            settings.replaceChildren(...agentSettingsPage(project.name, d, unsaved));
+            settingsTab.style.display = "";
+        }
     })();
     return read;
 }
 
-// What is to say under an agent's model fields, which show the recorded pair:
-// the running project's own one when it is another, with a button that records
-// it (`onRecord`; null where it cannot be changed), or that one of the two
-// could not be read. `init` is the read's entry for the agent, `half` the
-// pair's second field ("effort", or pi's "thinking").
-function agentPairNotes(agent, init, half, onRecord) {
-    const who = AGENTS_BOX_LABELS[agent];
-    const rec = init.recorded || init;
-    const notes = [];
-    const note = (text) => notes.push(el("div", { class: "hint" }, [text]));
-    if (rec.unrecognised) {
-        note(`The saved choice for ${who} holds a value RS does not recognise; it is shown empty.`);
-    }
-    if (init.source === "saved") return notes;
-    if (init.unread) {
-        if (rec.model || rec[half]) note(`${who}'s settings in the project could not be read.`);
-    } else if (init.unrecognised) {
-        note(`${who}'s settings in the project hold a value RS does not recognise.`);
-    } else if ((init.model || "") !== (rec.model || "") || (init[half] || "") !== (rec[half] || "")) {
-        const btn = onRecord
-            ? el("button", { type: "button", class: "btn btn-secondary" }, ["Save this instead"]) : null;
-        if (btn) btn.onclick = onRecord;
-        notes.push(el("div", { class: "config-box-row" }, [
-            el("span", { class: "config-box-warn" }, [
-                `Not what ${who} is set to in the project now: model ` +
-                `${init.model || "not set"}, ${half} ${init[half] || "not set"}.`]),
-            btn,
-        ]));
-    }
-    return notes;
+// The line of an Apply's dialog on the window's other unsaved changes, null
+// when there are none. `self`: the part that is applied.
+function unsavedElsewhere(unsaved, self) {
+    const parts = Object.keys(unsaved).filter((k) => k !== self && unsaved[k]());
+    return parts.length
+        ? el("p", {}, [`Changes not applied under ${parts.join(" and ")} are lost.`]) : null;
 }
 
-function agentsBoxContent(name, d, cat, staged) {
+// ---- the controls the two pages share ----
+
+function configSelect(label, onchange) {
+    const s = el("select", { "aria-label": label });
+    s.onchange = onchange;
+    return s;
+}
+
+function fillSelect(select, options, value) {
+    select.replaceChildren(...options.map(([v, l]) => el("option", { value: v }, [l])));
+    select.value = value;
+}
+
+// A dropdown over one of RS's lists: the working modes, the test policies or
+// the writing styles (the user's own after RS's). `keep` is the saved choice;
+// one the list does not have gets an option of its own, so another change
+// never resets it. Without the list there is no dropdown: `hint` says why, and
+// value() stays `keep`, so nothing about it is sent.
+function agentChoice(kind, keep, onChange) {
+    const K = {
+        mode: { title: "Working mode", list: state.workingModes, error: state.workingModesError,
+                missing: "RS's working modes could not be loaded." },
+        policy: { title: "Test policy", list: state.testPolicies, error: state.testPoliciesError,
+                  missing: "RS's test policies could not be loaded." },
+        style: { title: "Writing style", list: state.styles, error: state.stylesError,
+                 missing: "The writing styles could not be loaded." },
+    }[kind];
+    const hint = el("div", { class: "config-hint" });
+    const rows = (K.list || []).map((x) => {
+        const id = kind === "style" ? x.name : x.id;
+        return { id, label: x.label || id, own: kind === "style" && !x.shipped,
+                 what: (kind === "style" && !x.shipped ? "" : AGENT_CHOICE_SHORT[kind][id])
+                     || x.description || "" };
+    });
+    const label = (id) => (rows.find((r) => r.id === id) || { label: id }).label;
+    if (!rows.length) {
+        hint.textContent = `${K.error || K.missing} The ${K.title.toLowerCase()} stays as it is.`;
+        return { title: K.title, control: hint, hint: null, value: () => keep, label };
+    }
+    if (!rows.some((r) => r.id === keep)) {
+        rows.push({ id: keep, label: keep, what: "RS no longer lists it; it stays until you pick another." });
+    }
+    const option = (r) => el("option", { value: r.id }, [r.label]);
+    const select = configSelect(K.title, () => { paint(); onChange(); });
+    select.append(...rows.filter((r) => !r.own).map(option));
+    const own = rows.filter((r) => r.own);
+    if (own.length) select.appendChild(el("optgroup", { label: "Your styles" }, own.map(option)));
+    select.value = keep;
+    const paint = () => { hint.textContent = (rows.find((r) => r.id === select.value) || {}).what || ""; };
+    paint();
+    return { title: K.title, control: select, hint, value: () => select.value, label };
+}
+
+// A choice with its name over it and what it means under it.
+function agentChoiceNode(choice) {
+    return el("div", {}, [el("span", { class: "config-cap" }, [choice.title]),
+                          choice.control, choice.hint]);
+}
+
+// The model of one role under one agent: Claude Code's tier and effort, or
+// pi's provider/model and thinking level. `rec` is the saved pair {model,
+// half}, shown as it is; `live` what the agent runs now, where the read knows
+// it; `spec` the role's entry in AGENT_ROLES; `dflt` the installation's pair
+// for the role, whose effort the server gives a model that comes with none.
+// changed() says which halves an Apply has to send: one that differs from the
+// saved value, or was set by hand to the saved one while the agent runs another.
+function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange }) {
+    const claude = agent === "claude";
+    const tiers = claude && cat && Array.isArray(cat.models) ? cat.models : [];
+    const typed = !claude || !!spec.free;
+    const saved = { model: rec.model || "", half: rec.half || "" };
+    const touched = { model: false, half: false };
+    const wrap = el("div", { class: "config-pair" + (claude ? "" : " pi") });
+    let level = saved.half;
+    let modelC;
+    if (typed) {
+        const attrs = { type: "text", autocomplete: "off", spellcheck: "false", placeholder: spec.empty,
+                        class: "config-model", "aria-label": `${label} model` };
+        if (claude) {
+            attrs.list = "agents-box-models-" + (++agentsBoxSeq);
+            wrap.appendChild(el("datalist", { id: attrs.list },
+                tiers.map((m) => el("option", { value: m.alias }, [m.label || m.alias]))));
+        }
+        modelC = el("input", attrs);
+        modelC.value = saved.model;
+    } else {
+        modelC = configSelect(`${label} model`);
+        const options = tiers.map((m) => [m.alias, m.label || m.alias]);
+        if (spec.optional || !saved.model) options.unshift(["", spec.empty]);
+        if (saved.model && !tiers.some((m) => m.alias === saved.model)) {
+            options.push([saved.model, saved.model]);
+        }
+        fillSelect(modelC, options, saved.model);
+    }
+    const model = () => modelC.value.trim();
+    // The levels the chosen model takes: none for a tier without effort levels,
+    // nor beside a tier left empty, which brings its own.
+    const levels = () => {
+        if (!claude) return HARNESS_PI_THINKING;
+        const tier = tiers.find((m) => m.alias === model());
+        if (tier && Array.isArray(tier.efforts)) return tier.efforts;
+        return typed || model() ? AGENTS_BOX_CLAUDE_EFFORTS : [];
+    };
+    const unset = claude ? "Claude's default" : "pi's default";
+    const halfS = spec.half
+        ? configSelect(`${label} ${claude ? "effort" : "thinking"}`, () => {
+            level = halfS.value;
+            touched.half = true;
+            onChange();
+        }) : null;
+    let off = false;
+    const paint = () => {
+        modelC.disabled = off;
+        modelC.title = typed ? model() : "";
+        if (!halfS) return;
+        const takes = levels();
+        const options = takes.map((l) => [l, l]);
+        if (takes.length && level && !takes.includes(level)) options.push([level, level]);
+        if (!takes.length) options.push(["", model() ? "none" : unset]);
+        else if (typed || !level) options.unshift(["", unset]);
+        fillSelect(halfS, options, takes.length ? level : "");
+        halfS.disabled = off || !takes.length;
+    };
+    const picked = () => {
+        touched.model = true;
+        if (!typed && !level && model() !== saved.model) level = (dflt && dflt.effort) || "";
+        paint();
+        onChange();
+    };
+    if (typed) modelC.oninput = picked; else modelC.onchange = picked;
+    paint();
+    wrap.append(modelC, ...(halfS ? [halfS] : []));
+    if (!halfS) wrap.classList.add("alone");
+    const value = () => ({ model: model(), half: halfS ? halfS.value : "" });
+    const start = value();
+    return {
+        node: wrap, spec, value, resets: !claude || !!spec.optional,
+        set: (v) => {
+            modelC.value = v.model;
+            level = v.half;
+            touched.model = touched.half = true;
+            paint();
+            onChange();
+        },
+        disable: (on) => { off = on; paint(); },
+        changed: () => {
+            const now = value();
+            return ["model", "half"].filter((k) => now[k] !==
+                (live && touched[k] && now[k] === start[k] ? live[k] : start[k]));
+        },
+        text: () => [value().model || spec.empty, value().half].filter(Boolean).join(", "),
+        // The refusal of a model written in a form the server does not take.
+        problem: () => {
+            const m = model();
+            if (!typed || !m) return "";
+            if (claude) {
+                return AGENTS_BOX_CLAUDE_MODEL.test(m) ? ""
+                    : "Claude Code's model may use only letters, digits and . _ - [ ].";
+            }
+            return HARNESS_PI_MODEL_PATTERN.test(m) ? "" : `Write ${label} model as provider/model.`;
+        },
+    };
+}
+
+// Adds `now` to an update when it is not the saved value: an emptied one as a
+// reset.
+function putOrReset(update, field, now) {
+    if (now) update.payload[field] = now; else update.reset.push(field);
+}
+
+// Adds a pair's changed halves; one that cannot be reset is left out when
+// empty (the server drops the effort of a tier that takes none by itself).
+function putPair(update, pair) {
+    const now = pair.value();
+    const changed = pair.changed();
+    changed.forEach((k) => {
+        if (now[k] || pair.resets) putOrReset(update, pair.spec[k], now[k]);
+    });
+    return changed.length > 0;
+}
+
+function updateBody(update) {
+    return { ...update.payload, ...(update.reset.length ? { reset: update.reset } : {}) };
+}
+
+function postProjectUpdate(name, payload) {
+    return fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+const projectStoppedHint = (d) => (d.running ? null : el("div", { class: "config-hint" },
+    ["The project is stopped: a change applies at its next start."]));
+
+// ---- the Agents page ----
+
+function agentsPage(name, d, cat, staged, unsaved) {
     const local = Array.isArray(d.agents_local) ? d.agents_local : [];
     const harness = d.harness || {};
     const isDind = d.kind === "dind";
+    const research = d.subagents === true, lab = d.tracking === true;
     const on = new Set(local);
-    // ---- the badges ----
-    const offered = AGENTS_BOX_ORDER.filter((a) =>
-        local.includes(a) || (isDind && staged.includes(a)));
-    const badges = offered.map((a) => {
-        const card = el("div", { class: "box-opt-card" + (on.has(a) ? " selected" : "") },
-                        [el("span", { class: "box-opt-name" }, [AGENTS_BOX_LABELS[a] || a])]);
-        if (isDind) {
-            card.onclick = () => {
-                if (on.has(a)) on.delete(a); else on.add(a);
-                card.classList.toggle("selected", on.has(a));
-                sync();
-            };
-        } else {
-            card.classList.add("disabled");
-            card.title = "This project's agents are fixed when it is created.";
-        }
-        return { a, card };
+    const offered = AGENTS_BOX_ORDER.filter((a) => local.includes(a) || (isDind && staged.includes(a)));
+    // Claude Code's model in a project from before RS kept it in Claude Code's
+    // settings: fixed in a single-container project, a new container elsewhere.
+    const oldModel = !d.model_in_settings;
+    const modelFixed = d.kind === "docker" && oldModel;
+    const modelRestarts = !modelFixed && oldModel && !!d.running;
+
+    const chipWarn = el("div", { class: "config-warnline", role: "status" });
+    const chips = offered.map((a) => {
+        const mark = el("span", { class: "config-chip-mark" });
+        const btn = el("button", { type: "button", class: "box-opt-card config-chip" },
+                       [mark, AGENTS_BOX_LABELS[a]]);
+        btn.disabled = !isDind;
+        btn.onclick = () => toggle(a);
+        return { a, btn, mark };
     });
-    // ---- Claude's tab ----
-    const listId = "agents-box-claude-models-" + (++agentsBoxSeq);
-    const claudeList = el("datalist", { id: listId },
-        ((cat && cat.models) || []).map((m) => el("option", { value: m.alias }, [m.label || m.alias])));
-    const claudeInit = d.claude || { model: "", effort: "" };
-    const claudeRec = claudeInit.recorded || claudeInit;
-    const claudeModelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-                                       list: listId, placeholder: "Claude's own default" });
-    claudeModelI.value = claudeRec.model || "";
-    const claudeEffortS = el("select", {}, [
-        el("option", { value: "" }, ["Claude's default"]),
-        ...AGENTS_BOX_CLAUDE_EFFORTS.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    claudeEffortS.value = AGENTS_BOX_CLAUDE_EFFORTS.includes(claudeRec.effort) ? claudeRec.effort : "";
-    // Which fields were set by hand (agentsBoxApply).
-    const claudeTouched = { model: false, effort: false };
-    claudeModelI.addEventListener("input", () => { claudeTouched.model = true; });
-    claudeEffortS.addEventListener("change", () => { claudeTouched.effort = true; });
-    const claudeRows = harnessClaudeRows(cat, harness);
-    // A researcher project: the finding referee's model under
-    // Claude (pi's referee has its own row on pi's tab). Read at each referee
-    // run, so a change restarts nothing.
-    const referee = d.subagents === true ? (d.referee || { model: "", effort: "" }) : null;
-    const refereePicker = referee && cat
-        ? modelPicker(cat, "referee", "Referee",
-            (d.tracking === true ? LAB_REFEREE_WHAT : "Checks a finding before you accept it.") +
-            " Now: " +
-            (referee.model ? referee.model + (referee.effort ? ", " + referee.effort : "") : "not set") +
-            ". " + (d.tracking === true ? LAB_REFEREE_NEXT : "The next referee run uses a change."),
-            { unchanged: true })
-        : null;
-    // A lab project: the editor's model under Claude (pi's editor has its own
-    // row on pi's tab). Read at each editor run, so a change restarts nothing.
-    // A project made before the editor had a row records none (Claude Code's
-    // own default runs): the row then starts from the installation default,
-    // and Apply saves that pair into the record.
-    const editorRec = d.tracking === true ? (d.editor || { model: "", effort: "" }) : null;
-    const editorUnset = !!editorRec && !editorRec.model;
-    const editorPicker = editorRec && cat
-        ? modelPicker(cat, "editor", "Editor",
-            LAB_EDITOR_WHAT + " Now: " +
-            (editorUnset
-                ? "not set, so Claude Code's own default runs; Apply saves the model shown " +
-                  "(the default from Host → Defaults)"
-                : editorRec.model + (editorRec.effort ? ", " + editorRec.effort : "")) +
-            ". " + LAB_EDITOR_NEXT,
-            editorUnset ? {} : { unchanged: true })
-        : null;
-    // Its helper roles under Claude: the analyst and the surveyor. A change
-    // rewrites their definitions, so the next one launched uses it; nothing
-    // is restarted. "" = the Agent model (a project from before).
-    const pairText = (p, none) => (p && p.model)
-        ? p.model + (p.effort ? ", " + p.effort : "") : none;
-    const helperPickers = referee && cat
-        ? [["analyst", "Analyst", "Carries out one analysis, in parallel with others.",
-            "The next one launched uses a change."],
-           ["surveyor", "Surveyor", "Answers one question from the web.",
-            "The next one launched uses a change."],
-           // The session roles with the planner on: a change rewrites their
-           // skill and shortcut; "" = none named (the session's own model).
-           ["planner", "Planning session", "Splits the work into work packages with you.",
-            "The next /rs-plan or claude-plan uses a change."],
-           ["work", "Work session", "Works in one work package.",
-            "The next /rs-work or claude-work uses a change."]].map(([ct, title, what, next]) =>
-            [ct, modelPicker(cat, ct, title,
-                what + " Now: " + pairText(d[ct], ct === "analyst" || ct === "surveyor"
-                    ? "the Agent model" : "the agent's own model") +
-                ". " + next, { unchanged: true })])
-        : [];
-    const claudeNotes = [];
-    // An older docker-substrate container keeps Claude's model where it was
-    // put at create (the server refuses a change there); elsewhere an older
-    // project is updated to take one.
-    const claudeFixed = d.kind === "docker" && !d.model_in_settings;
-    if (claudeFixed) {
-        claudeModelI.disabled = true;
-        claudeEffortS.disabled = true;
-        claudeNotes.push("Claude's model on this project is fixed when it is created.");
-    } else if (d.running && !d.model_in_settings) {
-        claudeNotes.push("This project's container predates settings-file models: changing " +
-                         "Claude's model or effort updates the project: " + NEW_CONTAINER_COST + ".");
-    }
-    // A tier that takes no effort level (haiku): its effort stays the default,
-    // so the server's refusal is never reached from here.
-    // At build the picker only locks (what the record holds stays shown and is
-    // never sent unasked); a model typed by the operator also clears it.
-    const syncClaudeEffort = (clear) => {
-        if (claudeFixed) return;
-        const tier = ((cat && cat.models) || []).find((m) => m.alias === claudeModelI.value.trim());
-        const none = !!tier && Array.isArray(tier.efforts) && !tier.efforts.length;
-        if (none && clear) claudeEffortS.value = "";
-        claudeEffortS.disabled = none;
+
+    // ---- the table ----
+    const roles = AGENT_ROLES.filter((r) => !r.type || (r.type === "research" ? research
+        : r.type === "lab" ? lab : !!d.dev));
+    const savedPair = (r, a) => {
+        const half = a === "claude" ? "effort" : "thinking";
+        if (r.type === "dev") return { model: harness[r[a].model], half: harness[r[a].half] };
+        const init = d[r.id === "agent" ? a : a === "pi" ? "pi_" + r.id : r.id] || {};
+        const p = init.recorded || init;
+        return { model: p.model, half: p[half] };
     };
-    claudeModelI.addEventListener("input", () => syncClaudeEffort(true));
-    syncClaudeEffort(false);
-    const claudePanel = el("div", { class: "agent-tab-panel" }, [
-        claudeList,
-        el("div", { class: "field" }, [
-            el("label", {}, ["Agent"]),
-            el("div", { class: "model-row" }, [
-                el("div", { class: "model-cell agent-pi-model" }, [
-                    el("span", { class: "model-cap" }, ["model"]), claudeModelI]),
-                el("div", { class: "model-cell" }, [
-                    el("span", { class: "model-cap" }, ["effort"]), claudeEffortS]),
-            ]),
-        ]),
-        ...agentPairNotes("claude", claudeInit, "effort", claudeFixed ? null : () => {
-            claudeModelI.value = claudeInit.model || "";
-            claudeEffortS.value = claudeInit.effort || "";
-            syncClaudeEffort(true);
-            apply.onclick();
-        }),
-        ...claudeNotes.map((t) => el("div", { class: "hint" }, [t])),
-        claudeRows.node,
-        refereePicker ? refereePicker.node : null,
-        editorPicker ? editorPicker.node : null,
-        ...helperPickers.map(([, p]) => p.node),
-    ]);
-    // ---- pi's tab ----
-    const piInit = d.pi || { model: "", thinking: "" };
-    const piRec = piInit.recorded || piInit;
-    const piTouched = { model: false, thinking: false };
-    const piModelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-                                   placeholder: "provider/model (empty: pi's own pick)" });
-    piModelI.value = piRec.model || "";
-    const piThinkS = el("select", {}, [
-        el("option", { value: "" }, ["pi's default"]),
-        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    piThinkS.value = HARNESS_PI_THINKING.includes(piRec.thinking) ? piRec.thinking : "";
-    piModelI.addEventListener("input", () => { piTouched.model = true; });
-    piThinkS.addEventListener("change", () => { piTouched.thinking = true; });
-    const piRows = harnessPiRows(harness);
-    // pi's analyst (a researcher project; pi has no surveyor): its
-    // own model and thinking level, empty model = the Agent model above.
-    const piAnalystInit = d.pi_analyst || { model: "", thinking: "" };
-    const piAnalystModelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-                                          placeholder: "provider/model (empty: the Agent model)" });
-    piAnalystModelI.value = piAnalystInit.model || "";
-    const piAnalystThinkS = el("select", {}, [
-        el("option", { value: "" }, ["pi's default"]),
-        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    piAnalystThinkS.value = HARNESS_PI_THINKING.includes(piAnalystInit.thinking)
-        ? piAnalystInit.thinking : "";
-    // pi's referee: its own model and thinking level, empty model = the
-    // Agent model above. Read at each referee run, so a change restarts nothing.
-    const piRefereeInit = d.pi_referee || { model: "", thinking: "" };
-    const piRefereeModelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-                                          placeholder: "provider/model (empty: the Agent model)" });
-    piRefereeModelI.value = piRefereeInit.model || "";
-    const piRefereeThinkS = el("select", {}, [
-        el("option", { value: "" }, ["pi's default"]),
-        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    piRefereeThinkS.value = HARNESS_PI_THINKING.includes(piRefereeInit.thinking)
-        ? piRefereeInit.thinking : "";
-    const piRefereeNode = referee ? el("div", { class: "field" }, [
-        el("label", {}, ["Referee"]),
-        el("div", { class: "model-row agent-pi-row" }, [
-            el("div", { class: "model-cell agent-pi-model" }, [
-                el("span", { class: "model-cap" }, ["model"]), piRefereeModelI]),
-            el("div", { class: "model-cell" }, [
-                el("span", { class: "model-cap" }, ["thinking"]), piRefereeThinkS]),
-        ]),
-        el("div", { class: "hint" }, [
-            (d.tracking === true ? LAB_REFEREE_WHAT : "Checks a finding before you accept it.") +
-            " Empty: the Agent model above. One of the two needs a model. " +
-            (d.tracking === true ? LAB_REFEREE_NEXT : "The next referee run uses a change.")]),
-    ]) : null;
-    // pi's editor (a lab project), the referee's way: its own model and
-    // thinking level, empty model = the Agent model above. Read at each editor
-    // run, so a change restarts nothing.
-    const piEditorInit = d.pi_editor || { model: "", thinking: "" };
-    const piEditorModelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-                                         placeholder: "provider/model (empty: the Agent model)" });
-    piEditorModelI.value = piEditorInit.model || "";
-    const piEditorThinkS = el("select", {}, [
-        el("option", { value: "" }, ["pi's default"]),
-        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    piEditorThinkS.value = HARNESS_PI_THINKING.includes(piEditorInit.thinking)
-        ? piEditorInit.thinking : "";
-    const piEditorNode = editorRec ? el("div", { class: "field" }, [
-        el("label", {}, ["Editor"]),
-        el("div", { class: "model-row agent-pi-row" }, [
-            el("div", { class: "model-cell agent-pi-model" }, [
-                el("span", { class: "model-cap" }, ["model"]), piEditorModelI]),
-            el("div", { class: "model-cell" }, [
-                el("span", { class: "model-cap" }, ["thinking"]), piEditorThinkS]),
-        ]),
-        el("div", { class: "hint" }, [
-            LAB_EDITOR_WHAT + " Empty: the Agent model above. One of the two needs a model. " +
-            LAB_EDITOR_NEXT]),
-    ]) : null;
-    const piAnalystNode = referee ? el("div", { class: "field" }, [
-        el("label", {}, ["Analyst"]),
-        el("div", { class: "model-row agent-pi-row" }, [
-            el("div", { class: "model-cell agent-pi-model" }, [
-                el("span", { class: "model-cap" }, ["model"]), piAnalystModelI]),
-            el("div", { class: "model-cell" }, [
-                el("span", { class: "model-cap" }, ["thinking"]), piAnalystThinkS]),
-        ]),
-        el("div", { class: "hint" }, [
-            "Carries out one analysis, in parallel with others. Empty: the Agent model " +
-            "above. The next one launched uses a change."]),
-    ]) : null;
-    // pi's session roles (the same project, planner on): each its own model
-    // and thinking level, empty = the Agent model above. A change rewrites the
-    // pi-plan / pi-work shortcut, nothing restarts.
-    const piRoles = referee ? [["planner", "Planning session",
-                                "Splits the work into work packages with you.", "pi-plan"],
-                               ["work", "Work session", "Works in one work package.", "pi-work"]]
-        .map(([role, title, what, cmd]) => {
-            const init = d["pi_" + role] || { model: "", thinking: "" };
-            const modelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-                                         placeholder: "provider/model (empty: the Agent model)" });
-            modelI.value = init.model || "";
-            const thinkS = el("select", {}, [
-                el("option", { value: "" }, ["pi's default"]),
-                ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
-            ]);
-            thinkS.value = HARNESS_PI_THINKING.includes(init.thinking) ? init.thinking : "";
-            const node = el("div", { class: "field" }, [
-                el("label", {}, [title]),
-                el("div", { class: "model-row agent-pi-row" }, [
-                    el("div", { class: "model-cell agent-pi-model" }, [
-                        el("span", { class: "model-cap" }, ["model"]), modelI]),
-                    el("div", { class: "model-cell" }, [
-                        el("span", { class: "model-cap" }, ["thinking"]), thinkS]),
-                ]),
-                el("div", { class: "hint" }, [
-                    what + " Empty: the Agent model above. The next " + cmd + " uses a change."]),
-            ]);
-            return { role, title, init, node, model: () => modelI.value.trim(),
-                     thinking: () => thinkS.value };
-        }) : [];
-    const piPanel = el("div", { class: "agent-tab-panel" }, [
-        el("div", { class: "field" }, [
-            el("label", {}, ["Agent"]),
-            el("div", { class: "model-row agent-pi-row" }, [
-                el("div", { class: "model-cell agent-pi-model" }, [
-                    el("span", { class: "model-cap" }, ["model"]), piModelI]),
-                el("div", { class: "model-cell" }, [
-                    el("span", { class: "model-cap" }, ["thinking"]), piThinkS]),
-            ]),
-        ]),
-        ...agentPairNotes("pi", piInit, "thinking", () => {
-            piModelI.value = piInit.model || "";
-            piThinkS.value = piInit.thinking || "";
-            apply.onclick();
-        }),
-        piRefereeNode,
-        piEditorNode,
-        piAnalystNode,
-        ...piRoles.map((r) => r.node),
-        piRows.node,
-    ]);
-    const panels = { claude: claudePanel, pi: piPanel };
-    // ---- the mode switch, the tabs ----
-    let active = null;
-    const tabsRow = el("div", { class: "agent-tabs" });
-    const panelsWrap = el("div", { class: "agent-tab-panels" });
-    // `sw` is assigned after `sync` exists: the switch calls its onChange while
-    // it is being built, and a `const sync` read before its line throws.
-    let sw = null;
-    const roleAgents = d.dev ? harnessRoleAgents(harness) : null;
-    const sync = () => {
-        const tabs = AGENTS_BOX_ORDER.filter((a) => on.has(a) && panels[a]);
-        if (!tabs.includes(active)) active = tabs[0] || null;
-        tabsRow.replaceChildren(...tabs.map((a) => {
-            const t = el("button", { type: "button",
-                                     class: "agent-tab" + (a === active ? " active" : "") },
-                         [AGENTS_BOX_LABELS[a] || a]);
-            t.onclick = () => { active = a; sync(); };
-            return t;
-        }));
-        panelsWrap.replaceChildren(...(active ? [panels[active]] : []));
-        const roles = sw ? harnessModeRoles(sw.value()) : [];
-        const pdc = roles.length > 0;
-        claudeRows.setRoles(roles);
-        piRows.setRoles(roles);
-        claudeRows.node.style.display = pdc && claudeRows.available ? "" : "none";
-        piRows.node.style.display = pdc ? "" : "none";
-        // A role with a recorded choice shows in every mode, so it can always be
-        // set back (an agent a role runs on cannot be removed).
-        if (roleAgents) {
-            roleAgents.setRoles(on.has("claude") && on.has("pi")
-                ? Object.keys(HARNESS_ROLE_NAMES).filter((r) => roles.includes(r) || harness[r + "_agent"])
-                : []);
+    const notes = [];
+    const rows = roles.map((r) => {
+        const pairs = {}, cells = {};
+        const cell = (caption, kids, idle) => el("div", { class: "config-cell" + (idle ? " idle" : "") },
+            [el("span", { class: "config-cellcap" }, [caption]), ...kids]);
+        const words = (text) => el("div", { class: "config-plain" }, [text]);
+        for (const a of offered) {
+            if (!r[a]) {
+                cells[a] = cell(AGENTS_BOX_LABELS[a],
+                                [words(`${AGENTS_BOX_LABELS[a]} has no ${r.title.toLowerCase()}`)], true);
+                continue;
+            }
+            const init = r.id === "agent" ? d[a] || {} : null;
+            pairs[a] = agentPair({
+                agent: a, label: a === "pi" ? `pi's ${r.title}` : `Claude Code's ${r.title}`,
+                spec: r[a], rec: savedPair(r, a), cat, dflt: cat && cat.defaults && cat.defaults[r.id],
+                live: init && { model: init.model || "", half: init.effort || init.thinking || "" },
+                onChange: () => sync(),
+            });
+            cells[a] = cell(AGENTS_BOX_LABELS[a], [pairs[a].node]);
+            if (init) {
+                if (a === "claude" && modelFixed) pairs[a].disable(true);
+                notes.push(agentCellNotes(a, init, pairs[a], a === "claude" && modelFixed,
+                                          a === "claude" && modelRestarts));
+                cells[a].appendChild(notes[notes.length - 1].node);
+            }
         }
+        let runs = null;
+        if (r.runs) {
+            runs = configSelect(`${r.title} runs on`, () => sync());
+            const can = [["", HARNESS_ROLE_AGENTS[""]],
+                         ...AGENTS_BOX_ORDER.filter((a) => r[a]).map((a) => [a, AGENTS_BOX_LABELS[a]])];
+            fillSelect(runs, can, harness[r.runs] || "");
+        }
+        const runsCell = cell("Runs on", [runs || words(r.helper ? HARNESS_ROLE_AGENTS[""]
+                                                                 : "the one you start")], !r.helper);
+        const node = el("div", { class: "config-role-row" }, [
+            el("div", { class: "config-role" }, [
+                el("b", {}, [r.title]),
+                el("span", { class: "config-plain" }, [lab && r.labWhat || r.what])]),
+            runsCell, ...offered.map((a) => cells[a])]);
+        return { r, pairs, cells, runs, runsCell, node };
+    });
+    const both = () => AGENTS_BOX_ORDER.every((a) => on.has(a));
+    // A role of the working mode, or one with an agent of its own saved: an
+    // agent a role runs on cannot be removed, so that choice can always be set back.
+    const shown = (row) => (row.r.type !== "dev" || harnessModeRoles(mode.value()).includes(row.r.id)
+                            || (both() && !!harness[row.r.runs]))
+        && offered.some((a) => on.has(a) && row.pairs[a]);
+    const heads = Object.fromEntries(offered.map((a) => [a, el("span", {}, [
+        AGENTS_BOX_LABELS[a] + (a === "claude" ? ": model, effort" : ": provider/model, thinking")])]));
+    const runsHead = el("span", {}, ["Runs on"]);
+    const helpersHead = el("div", { class: "config-role-sect" }, ["Helpers"]);
+    const table = el("div", { class: "config-roles" }, [
+        el("div", { class: "config-role-row head" }, [el("span", {}, ["Role"]), runsHead,
+                                                       ...offered.map((a) => heads[a])]),
+        research ? el("div", { class: "config-role-sect" }, ["Sessions you talk to"]) : null,
+        ...rows.filter((x) => !x.r.helper).map((x) => x.node),
+        helpersHead,
+        ...rows.filter((x) => x.r.helper).map((x) => x.node),
+    ]);
+    const signedIn = el("div", { class: "config-hint" },
+                        ["A helper needs the agent it runs on to be signed in."]);
+    const show = (node, yes) => { node.style.display = yes ? "" : "none"; };
+
+    const mode = d.dev ? agentChoice("mode", harness.harness_mode || "none", () => sync()) : null;
+
+    // What an Apply sends, and a line for each change.
+    const changes = () => {
+        const update = { payload: {}, reset: [] };
+        const lines = [];
+        const next = AGENTS_BOX_ORDER.filter((a) => on.has(a));
+        const added = next.filter((a) => !local.includes(a));
+        const removed = local.filter((a) => !next.includes(a));
+        if (added.length || removed.length) update.payload.agents = next;
+        added.forEach((a) => lines.push(`Add ${AGENTS_BOX_LABELS[a]}.`));
+        removed.forEach((a) => lines.push(`Remove ${AGENTS_BOX_LABELS[a]}` +
+            (d.running ? ": running work is interrupted." : ".")));
+        if (mode && mode.value() !== (harness.harness_mode || "none")) {
+            putOrReset(update, "harness_mode", mode.value() === "none" ? "" : mode.value());
+            lines.push(`Working mode: ${mode.label(mode.value())}.`);
+        }
+        const visible = rows.filter(shown);
+        rows.filter((x) => x.runs).forEach((x) => {
+            const was = harness[x.r.runs] || "";
+            // With one agent left, a role loses its choice of the other one.
+            const now = both() ? (shown(x) ? x.runs.value : was) : was && !on.has(was) ? "" : was;
+            if (now === was) return;
+            putOrReset(update, x.r.runs, now);
+            lines.push(`${x.r.title} runs on: ${now ? AGENTS_BOX_LABELS[now] : HARNESS_ROLE_AGENTS[""]}.`);
+        });
+        next.forEach((a) => visible.forEach((x) => {
+            if (!x.pairs[a] || !putPair(update, x.pairs[a])) return;
+            lines.push(`${AGENTS_BOX_LABELS[a]}, ${x.r.title}: ${x.pairs[a].text()}` +
+                (a === "claude" && x.r.id === "agent" && modelRestarts
+                    ? ": running work is interrupted." : "."));
+        }));
+        return { payload: updateBody(update), lines, added, removed };
     };
-    sw = d.dev ? harnessModeSwitch(() => sync(), harness.harness_mode || "none") : null;
-    sync();
-    // The test policy, directly under the working mode, on the same projects.
-    const tp = d.dev ? testPolicySwitch(null, harness.test_policy || TEST_POLICY_DEFAULT) : null;
-    // The writing style, on every project that gets RS's working-mode files
-    // (Docker-in-Docker): under the test policy where it shows.
-    const st = isDind ? styleSwitch(null, harness.style || STYLE_DEFAULT) : null;
-    // ---- Apply ----
-    const apply = el("button", { class: "btn btn-secondary" }, ["Apply"]);
-    const applyMsg = el("div", { class: "config-empty" });
-    apply.onclick = () => { applyMsg.textContent = agentsBoxApply(name, d, {
-        on, local, isDind, harness, sw, roleAgents, tp, st, claudeRows, piRows,
-        refereePicker, helperPickers, editorPicker, editorUnset,
-        piReferee: piRefereeNode ? { model: () => piRefereeModelI.value.trim(),
-                                     thinking: () => piRefereeThinkS.value,
-                                     init: piRefereeInit } : null,
-        piEditor: piEditorNode ? { model: () => piEditorModelI.value.trim(),
-                                   thinking: () => piEditorThinkS.value,
-                                   init: piEditorInit } : null,
-        piAnalyst: piAnalystNode ? { model: () => piAnalystModelI.value.trim(),
-                                     thinking: () => piAnalystThinkS.value,
-                                     init: piAnalystInit } : null,
-        piRoles,
-        claude: { model: () => claudeModelI.value.trim(), effort: () => claudeEffortS.value,
-                  now: claudeInit, recorded: claudeRec, touched: claudeTouched },
-        pi: { model: () => piModelI.value.trim(), thinking: () => piThinkS.value,
-              now: piInit, recorded: piRec, touched: piTouched },
-    }) || ""; };
-    // ---- Update (the cached versions, live) ----
-    const upd = el("button", { class: "btn btn-secondary" }, ["Update"]);
+    // Why the page cannot be applied as it is, or "".
+    const problem = ({ payload, added }) => {
+        const visible = rows.filter(shown);
+        for (const a of AGENTS_BOX_ORDER.filter((x) => on.has(x))) {
+            const bad = visible.map((x) => (x.pairs[a] ? x.pairs[a].problem() : "")).find(Boolean);
+            if (bad) return bad;
+        }
+        // pi's referee and editor have no model of their own to fall back on.
+        const piChanged = added.includes("pi")
+            || Object.keys(payload).concat(payload.reset || []).some((k) => k.startsWith("pi_"));
+        const model = (id) => {
+            const x = visible.find((v) => v.r.id === id);
+            return x && x.pairs.pi ? x.pairs.pi.value().model : null;
+        };
+        const needs = on.has("pi") && piChanged && !model("agent")
+            && visible.find((x) => ["referee", "editor"].includes(x.r.id) && !model(x.r.id));
+        return needs ? `Set a pi model for the Agent or the ${needs.r.title}.` : "";
+    };
+
+    const bar = configApplyBar(() => {
+        const c = changes();
+        const bad = problem(c);
+        if (bad) { bar.refuse(bad); return; }
+        mgmtConfirmThenTail(boxOpView(), {
+            title: `Change the agents of ${name}`,
+            tailTitle: `Changing the agents of ${name}`,
+            verb: "update",
+            project: name,
+            confirmLabel: "Apply",
+            body: [
+                el("ul", {}, c.lines.map((t) => el("li", {}, [t]))),
+                el("p", {}, [d.running ? "New sessions use it."
+                    : c.removed.length ? "The project is updated now and runs afterwards."
+                    : "The project takes it at its next start."]),
+                unsavedElsewhere(unsaved, "Agents"),
+            ],
+            request: () => postProjectUpdate(name, c.payload),
+            onDone: (ok) => { if (ok) closeProjectConfigBox(name); },
+            onClose: rerenderProjectsTabIfOpen,
+        });
+    });
+    const sync = () => {
+        chipWarn.textContent = "";
+        const two = both();
+        chips.forEach(({ a, btn, mark }) => {
+            btn.classList.toggle("selected", on.has(a));
+            btn.setAttribute("aria-pressed", String(on.has(a)));
+            mark.textContent = on.has(a) ? "✓" : "+";
+        });
+        show(table, on.size > 0);
+        table.classList.toggle("one", !two);
+        show(runsHead, two);
+        offered.forEach((a) => show(heads[a], on.has(a)));
+        rows.forEach((x) => {
+            show(x.node, shown(x));
+            show(x.runsCell, two);
+            const runsOn = two && x.runs ? x.runs.value : "";
+            offered.forEach((a) => {
+                show(x.cells[a], on.has(a));
+                if (!x.runs || !x.pairs[a]) return;
+                const off = !!runsOn && runsOn !== a;
+                x.cells[a].classList.toggle("off", off);
+                x.pairs[a].disable(off);
+            });
+        });
+        show(helpersHead, rows.some((x) => x.r.helper && shown(x)));
+        show(signedIn, two && rows.some((x) => x.runs && x.runs.value && shown(x)));
+        notes.forEach((n) => n.paint());
+        bar.paint(changes().lines.length);
+    };
+    const toggle = (a) => {
+        const held = on.has(a) && both()
+            ? rows.filter((x) => x.runs && x.runs.value === a && shown(x)).map((x) => x.r.title) : [];
+        if (held.length) {
+            chipWarn.textContent = `The ${held.join(" and the ")} ${held.length > 1 ? "run" : "runs"} on ` +
+                `${AGENTS_BOX_LABELS[a]}: change that first.`;
+            return;
+        }
+        if (on.has(a) && on.size === 1 && (d.dev || d.memory === true || lab)) {
+            chipWarn.textContent = "The project needs at least one agent.";
+            return;
+        }
+        if (on.has(a)) on.delete(a); else on.add(a);
+        sync();
+    };
+    unsaved.Agents = () => changes().lines.length > 0;
+
+    // ---- Update agents (the downloaded versions, live) ----
+    const upd = el("button", { type: "button", class: "btn btn-secondary config-agents-update" },
+                   ["Update agents"]);
     const deployed = isDind ? (Array.isArray(d.agents_staged) && d.agents_staged.length ? d.agents_staged : ["claude"])
         : (d.agents || []);
     upd.disabled = !deployed.length || !d.running;
-    upd.title = d.running ? "Deploy the cached agent versions into this project"
-                          : "Start the project to update its agents";
-    upd.onclick = () => mgmtAgentsUpdateDialog(name, deployed, d.kind !== "docker", local);
-    return [
-        badges.length ? el("div", { class: "box-opt-cards agent-badges" }, badges.map((x) => x.card))
-                      : null,
-        d.kind === "docker"
-            ? el("div", { class: "hint" }, ["This project's agents are fixed when it is created."])
-            : null,
-        sw ? sw.node : null,
-        roleAgents ? roleAgents.node : null,
-        tp ? tp.node : null,
-        st ? st.node : null,
-        tabsRow,
-        panelsWrap,
-        d.running ? null : el("div", { class: "hint" }, [
-            "The project is stopped: a change is saved and applied at its next start; " +
-            "nothing is started. Removing an agent updates the project instead."]),
-        el("div", { class: "config-box-row" }, [apply, upd]),
-        applyMsg,
-        ...agentLimitsRows(name, d),
-        // Only where the project container runs Claude (the read carries it then).
-        d.account_links ? accountLinksRow(name, d.account_links, !!d.running) : null,
-        d.auto_mode ? autoModeRow(name, d.auto_mode, !!d.running) : null,
-    ].filter((n) => n);
+    upd.title = d.running ? "" : "Start the project to update its agents";
+    upd.onclick = () => mgmtAgentsUpdateDialog(name, deployed);
+
+    const body = el("section", { class: "config-group" }, [
+        el("div", { class: "config-agents-top" }, [...chips.map((c) => c.btn), upd]),
+        isDind ? null : el("div", { class: "config-hint" },
+                           ["This project's agents are fixed when it is created."]),
+        chipWarn,
+        mode ? el("div", { class: "config-agents-mode" }, [agentChoiceNode(mode)]) : null,
+        table,
+        signedIn,
+        projectStoppedHint(d),
+        boxAgentsFold(name, d, cat, unsaved),
+    ]);
+    sync();
+    return [body, bar.node];
 }
 
-// The project's two blocks (a dev, researcher, companion or lab project: the
-// agents read carries `agent_limits` only there): the New Project window's
-// tickboxes, each saved on its own through a dialog that closes the window when
-// it finishes, like the links' switch under them. The box shows the saved
-// choice until then, so a click only opens the dialog. A record RS cannot read
-// shows its reason in their place.
-function agentLimitsRows(name, d) {
-    if (!d.agent_limits) return [];
-    if (d.agent_limits_error) {
-        return [el("div", { class: "config-box-warn" }, ["⚠ " + d.agent_limits_error])];
+// What is to say under the Agent's model: what the agent runs now when it is
+// not what the fields show, with a button that takes it into them; or that one
+// of the two could not be read. `fixed`: the model cannot be changed.
+// `restarts`: changing it gives the project a new container.
+function agentCellNotes(agent, init, pair, fixed, restarts) {
+    const who = AGENTS_BOX_LABELS[agent];
+    const rec = init.recorded || init;
+    const half = agent === "claude" ? "effort" : "thinking";
+    const node = el("div", { class: "config-cell-notes" });
+    const lines = [];
+    if (rec.unrecognised) lines.push("The saved choice is not one RS knows; it is shown empty.");
+    if (fixed) lines.push("Fixed when the project was created.");
+    if (restarts) lines.push("A change here interrupts running work.");
+    let live = null;
+    if (init.source !== "saved") {
+        if (init.unread) {
+            if (rec.model || rec[half]) lines.push(`${who}'s settings in the project could not be read.`);
+        } else if (init.unrecognised) {
+            lines.push(`${who}'s settings in the project hold a value RS does not know.`);
+        } else live = { model: init.model || "", half: init[half] || "" };
     }
-    const row = (field, label, hint, locked) => {
-        const on = d.agent_limits[field] === true;
-        const cb = el("input", { type: "checkbox" });
-        cb.checked = on;
-        // One that is on can always be turned off.
-        cb.disabled = !on && !!locked;
-        cb.onclick = (ev) => {
-            ev.preventDefault();
-            mgmtAgentLimitToggle(name, field, on, !!d.running);
-        };
-        return el("div", { class: "box-opt-group" }, [
-            el("label", { class: "mgmt-check" + (cb.disabled ? " disabled" : "") },
-               [cb, " " + label]),
-            el("div", { class: "config-hint" }, [hint]),
-            // A failed look-up is said on a ticked box too.
-            cb.disabled || (locked && d.search_error)
-                ? el("div", { class: "config-hint" }, [locked]) : null,
-        ]);
+    const paint = () => {
+        const now = pair.value();
+        const inUse = live && (live.model !== now.model || live.half !== now.half)
+            ? el("div", { class: "config-inuse" }, [
+                `In use now: ${live.model || pair.spec.empty}, ` +
+                (live.half || (agent === "claude" ? "Claude's default" : "pi's default")),
+                fixed ? null : el("button", { type: "button", class: "config-link",
+                                              onclick: () => pair.set(live) }, ["Use that"])])
+            : null;
+        node.replaceChildren(...lines.map((t) => el("div", { class: "config-hint" }, [t])),
+                             ...(inUse ? [inUse] : []));
     };
-    return [
-        row("block_own_web", BLOCK_WEB_LABEL, BLOCK_WEB_HINT,
-            d.search_configured === true ? ""
-                : d.search_error ? "Whether search is on could not be read: " + d.search_error
-                : BLOCK_WEB_NO_SEARCH),
-        row("block_handmade_subagents", BLOCK_HANDMADE_LABEL, BLOCK_HANDMADE_HINT, ""),
-        el("div", { class: "config-hint" }, [
-            "The project's MCP servers, the search service included, are set under " +
-            "Services → MCP; changing a box here leaves them as they are."]),
-    ];
+    return { node, paint };
 }
 
-// The project container's block on Claude's links to the operator's Anthropic
-// account (claude.ai connectors, Remote Control, Claude in Chrome, claude.ai
-// artifacts): the saved choice, whether it is still to be written, and a note
-// when Claude's own settings say something else now. The switch goes through a
-// dialog that closes the window when it finishes, like the status bar's.
-function accountLinksRow(name, al, running) {
-    const blocked = al.blocked !== false;
-    const pending = Array.isArray(al.pending) && al.pending.length > 0;
-    const meta = [blocked ? "blocked" : "allowed"];
-    if (pending) meta.push("applied at the project's next start");
-    const btn = el("button", { class: "btn btn-secondary" }, [blocked ? "Allow" : "Block"]);
-    btn.onclick = () => mgmtAccountLinksToggle(name, blocked, running);
-    const wrap = el("div", {}, [
-        el("div", { class: "config-box-row" }, [
-            el("span", { class: "config-box-name" }, ["Links to the Anthropic account"]),
-            el("span", { class: "config-box-meta" }, [meta.join(" · ")]),
-            btn,
-        ]),
-        el("div", { class: "config-hint" }, [
-            "Blocked: Claude gets no claude.ai connectors, no Remote Control, no Claude " +
-            "in Chrome and no claude.ai artifacts. A change applies to Claude sessions " +
-            "started afterwards.",
-        ]),
-    ]);
-    // What Claude's own settings say now, when it is not the saved choice.
-    const now = running && !pending ? al.state : "";
-    const differs = now === "partial" || (now === "blocked" && !blocked)
-        || (now === "allowed" && blocked);
-    if (differs) {
-        wrap.appendChild(el("div", { class: "config-box-warn" }, [
-            now === "partial"
-                ? "⚠ Claude's settings in the project now block only some of these links."
-                : now === "allowed"
-                    // A saved block is written again at every start.
-                    ? "⚠ Claude's settings in the project now allow these links; the block " +
-                      "is written again at the project's next start."
-                    : "⚠ Claude's settings in the project now block these links; switching " +
-                      "writes the choice again.",
-        ]));
-    } else if (now === "absent" || now === "failed") {
-        wrap.appendChild(el("div", { class: "config-box-warn" }, [
-            "⚠ Claude's settings in the project could not be read.",
-        ]));
+// ---- the Agent Settings page ----
+
+function agentSettingsPage(name, d, unsaved) {
+    const harness = d.harness || {};
+    // One entry per setting: the step it is saved in, its saved value, its
+    // value now, its line, and what it adds to that step's update.
+    const items = [];
+    const sync = () => bar.paint(changed().length);
+    const choice = (kind, field, none) => {
+        const c = agentChoice(kind, harness[field] || none, sync);
+        items.push({ step: "harness", saved: harness[field] || none, now: c.value,
+                     line: () => `${c.title}: ${c.label(c.value())}.`,
+                     put: (update) => putOrReset(update, field, c.value() === none ? "" : c.value()) });
+        return agentChoiceNode(c);
+    };
+    const groups = [];
+    if (d.kind === "dind") {
+        const group = configGroup(el("div"), d.dev ? "Writing and tests" : "Writing");
+        group.appendChild(el("div", { class: "config-two" }, [
+            choice("style", "style", STYLE_DEFAULT),
+            d.dev ? choice("policy", "test_policy", TEST_POLICY_DEFAULT) : null]));
+        groups.push(group);
     }
-    return wrap;
+    const ticks = [];
+    for (const k of AGENT_BLOCKS) {
+        const own = k.read ? d[k.read] : null;
+        if (k.read ? !own : !d.agent_limits || d.agent_limits_error) continue;
+        const saved = own ? own.blocked !== false : d.agent_limits[k.field] === true;
+        // Why the web block cannot be turned on; one that is on can always be
+        // turned off.
+        const locked = k.field !== "block_own_web" || d.search_configured === true ? ""
+            : d.search_error ? "Whether search is on could not be read: " + d.search_error
+            : BLOCK_WEB_NO_SEARCH;
+        const notes = own ? claudeBlockNotes(k.read, own, !!d.running, "project")
+            : locked && (!saved || d.search_error) ? [locked] : [];
+        const tick = configTick(k.label, saved, k.what, notes, sync);
+        tick.box.disabled = !saved && !!locked;
+        tick.node.classList.toggle("disabled", tick.box.disabled);
+        items.push({ step: k.step, saved, now: () => tick.box.checked,
+                     line: () => (tick.box.checked ? k.label : k.label.replace(/^Block /, "Allow ")) + ".",
+                     put: (update) => { update.payload[k.field] = tick.box.checked; } });
+        ticks.push(tick.node);
+    }
+    if (ticks.length || d.agent_limits_error) {
+        const group = configGroup(el("div"), "Blocks");
+        if (d.agent_limits_error) {
+            group.appendChild(el("div", { class: "config-hint config-box-warn" }, ["⚠ " + d.agent_limits_error]));
+        }
+        group.appendChild(el("div", { class: "config-two" }, ticks));
+        groups.push(group);
+    }
+    const changed = () => items.filter((i) => i.now() !== i.saved);
+    unsaved["Agent Settings"] = () => changed().length > 0;
+    // The changes as the updates they are saved in; `done` makes what one saved
+    // the page's starting point.
+    const steps = () => AGENT_SETTINGS_STEPS.map((step) => {
+        const mine = changed().filter((i) => i.step === step);
+        const update = { payload: {}, reset: [] };
+        mine.forEach((i) => i.put(update));
+        const values = mine.map((i) => i.now());
+        return { lines: mine.map((i) => i.line()), payload: updateBody(update),
+                 done: () => { mine.forEach((i, n) => { i.saved = values[n]; }); sync(); } };
+    }).filter((s) => s.lines.length);
+    const bar = configApplyBar(() => {
+        const todo = steps();
+        const tailTitle = `Changing the agent settings of ${name}`;
+        const onDone = (ok) => { if (ok) closeProjectConfigBox(name); };
+        mgmtConfirmThenTail(boxOpView(), {
+            title: `Change the agent settings of ${name}`,
+            tailTitle,
+            verb: "update",
+            project: name,
+            confirmLabel: "Apply",
+            body: [
+                el("ul", {}, todo.flatMap((s) => s.lines).map((t) => el("li", {}, [t]))),
+                el("p", {}, [d.running ? "New sessions use it." : "The project takes it at its next start."]),
+                unsavedElsewhere(unsaved, "Agent Settings"),
+            ],
+            request: () => postProjectUpdate(name, todo[0].payload),
+            tail: todo.length > 1
+                ? (backdrop, card, opId) => updateStepsTail(backdrop, card, opId, name, tailTitle, todo, onDone)
+                : null,
+            onDone,
+        });
+    });
+    const stopped = projectStoppedHint(d);
+    if (stopped) groups[groups.length - 1].appendChild(stopped);
+    sync();
+    return [...groups, bar.node];
 }
 
-// The project container's block on Claude Code's auto mode, a row like the
-// links' above it.
-function autoModeRow(name, am, running) {
-    const blocked = am.blocked !== false;
-    const pending = Array.isArray(am.pending) && am.pending.length > 0;
-    const meta = [blocked ? "blocked" : "allowed"];
-    if (pending) meta.push("applied at the project's next start");
-    const btn = el("button", { class: "btn btn-secondary" }, [blocked ? "Allow" : "Block"]);
-    btn.onclick = () => mgmtAutoModeToggle(name, blocked, running);
-    const wrap = el("div", {}, [
-        el("div", { class: "config-box-row" }, [
-            el("span", { class: "config-box-name" }, ["Auto mode"]),
-            el("span", { class: "config-box-meta" }, [meta.join(" · ")]),
-            btn,
-        ]),
-        el("div", { class: "config-hint" }, [
-            "Blocked: Claude Code does not offer auto mode, and each start of the project " +
-            "sets a saved auto mode back to bypass. A change applies to Claude sessions " +
-            "started afterwards.",
-        ]),
-    ]);
-    // What Claude's own settings say now, when it is not the saved choice.
-    // "partial": auto mode is off there, but the saved mode is auto or missing.
-    const now = running && !pending ? am.state : "";
-    let note = "";
+// A tickbox with its name, a line on what it does, and `notes` under it.
+function configTick(label, checked, what, notes, onChange) {
+    const box = el("input", { type: "checkbox" });
+    box.checked = checked;
+    box.onchange = onChange;
+    const more = el("span", {});
+    const setNotes = (list) => more.replaceChildren(...list.map((t) =>
+        el("span", { class: "config-plain config-box-warn" }, [t])));
+    setNotes(notes);
+    return { box, setNotes, node: el("label", { class: "config-tick" }, [box, el("span", {}, [
+        label, what ? el("span", { class: "config-plain" }, [what]) : null, more])]) };
+}
+
+// What is to say under one of Claude Code's two blocks (`key`: account_links or
+// auto_mode) in the project or a box (`where`): that the saved choice is still
+// to be written, or that Claude Code's own settings say something else now.
+// "partial" is for auto mode that it is off there, but that sessions no longer
+// start in bypass.
+function claudeBlockNotes(key, row, running, where) {
+    if (Array.isArray(row.pending) && row.pending.length) {
+        return [`Applied at the ${where}'s next start.`];
+    }
+    const blocked = row.blocked !== false;
+    const now = running ? row.state || "" : "";
+    const links = key === "account_links";
     if (now === "absent" || now === "failed") {
-        note = "⚠ Claude's settings in the project could not be read.";
-    } else if (now === "allowed" && blocked) {
-        note = "⚠ Claude's settings in the project now allow auto mode; the block is " +
-               "written again at the project's next start.";
-    } else if (now === "partial" && blocked) {
-        note = "⚠ Claude's settings in the project no longer start sessions in bypass, so " +
-               "Claude asks for permission; bypass is set again at the project's next start.";
-    } else if (now && now !== "allowed" && !blocked) {
-        note = "⚠ Claude's settings in the project now block auto mode; switching writes " +
-               "the choice again.";
+        return [`⚠ Claude Code's settings in the ${where} could not be read.`];
     }
-    if (note) wrap.appendChild(el("div", { class: "config-box-warn" }, [note]));
-    return wrap;
+    if (now === "allowed" && blocked) {
+        return [`⚠ Claude Code's own settings allow ${links ? "them" : "it"} now, until the ${where}'s next start.`];
+    }
+    if (now === "partial" && links) return ["⚠ Claude Code's own settings block only some of them now."];
+    if (now === "partial" && blocked) {
+        return [`⚠ Claude Code asks for permission now, until the ${where}'s next start.`];
+    }
+    if (now && now !== "allowed" && !blocked) {
+        return [`⚠ Claude Code's own settings block ${links ? "them" : "it"} now; switching writes the choice again.`];
+    }
+    return [];
 }
 
-// The ⚙ Box agents section (I33 slice 3, the box half): a box's agent
-// settings after it was added — a Claude box's model and effort (any project),
-// a dev box's working mode, test policy and Doer/Checker models, and any box's
-// writing style. Same data as the Agents box
-// (its one read); same inline save as ⚙ Box folders. A model change is written
-// into the running box at once; a working-mode, test-policy or writing-style
-// change restarts the box fresh; a stopped box takes either when it next starts.
-function boxAgentsSection(name, d, cat) {
+// Phase 2 of an Apply whose changes the server takes only in several updates:
+// one box with a row per update, each sent once the one before it has ended.
+// It stops at the first that fails and says what was saved. `opId` is the
+// first's, already accepted. The box stays open until the last one ends,
+// because this page sends the next.
+async function updateStepsTail(backdrop, card, opId, project, title, steps, onDone) {
+    const { listEl, markDone, markWarn } = opChecklist(
+        steps.map((s, i) => ({ key: String(i), label: s.lines.join(" ") })));
+    const waitEl = el("div", { class: "op-waiting" });
+    const failEl = el("div", { class: "op-fail" });
+    const doneBtn = el("button", { class: "btn", disabled: "" }, ["Working…"]);
+    doneBtn.onclick = () => { if (!doneBtn.disabled) backdrop.remove(); };
+    card.replaceChildren(el("h2", {}, [title]), listEl, waitEl, failEl,
+                         el("div", { class: "btn-row" }, [doneBtn]));
+    let fail = "", saved = 0;
+    for (;;) {
+        const entry = lifecycleRegister(project, opId, "update", null);
+        entry.modal = true;
+        const res = await lifecyclePoll({ opId, from: 0, terminal: null }, (rec) => {
+            waitEl.textContent = rec.step === "queue"
+                ? rec.msg || "waiting for another project action to finish" : "";
+            if (rec.step === "warning" && rec.msg) markWarn(rec.msg);
+        }, () => false);
+        waitEl.textContent = "";
+        entry.modal = false;
+        if (res.auth) {
+            entry.stalled = true;
+            fail = "Signed out: sign in again under Host.";
+            break;
+        }
+        lifecycleFinish(project, opId, res, false);
+        if (!res.ok) { fail = lifecycleFailText(res); break; }
+        markDone(String(saved));
+        steps[saved].done();
+        saved += 1;
+        if (saved === steps.length) break;
+        // An update holds the project until its process is gone, a moment after
+        // it wrote its end; the next one would be refused before that.
+        while (await lifecycleAlive(opId) === true) await opSleep(OP_POLL_INTERVAL_MS);
+        let body = null;
+        try { body = await (await postProjectUpdate(project, steps[saved].payload)).json(); }
+        catch (e) { /* said below */ }
+        if (!body || !body.ok || !body.op_id) {
+            fail = "Failed — " + (body ? mgmtErrText(body) : "RS's broker is not answering");
+            break;
+        }
+        opId = body.op_id;
+    }
+    if (fail) {
+        const done = steps.slice(0, saved).flatMap((s) => s.lines);
+        failEl.replaceChildren(el("div", {}, [fail]),
+            el("div", {}, [done.length ? `Saved before that: ${done.join(" ")}` : "Nothing was saved."]));
+    }
+    doneBtn.textContent = "Done";
+    doneBtn.disabled = false;
+    onDone(!fail);
+}
+
+// ---- the Box agents fold ----
+
+// Each box's agent settings after it was added, one box at a time: a Claude
+// Code box's model, effort and two blocks, a dev box's working mode, test
+// policy and Doer/Checker models, and any box's writing style. Saved per box by
+// the fold's own Save, at once: a model or a block is written into the running
+// box, a change of the others starts it again from a fresh home, and a stopped
+// box takes either at its next start.
+function boxAgentsFold(name, d, cat, unsaved) {
     const state = d.boxes_state;
     // No boxes to speak of: a project without Docker-in-Docker ("none"), or a
     // read from a broker that predates boxes in it (no state at all).
     if (!state || state === "none") return null;
-    const content = el("div", {});
-    // A sub-heading inside the panel's Agents box, not a box of its own.
-    const section = el("div", { class: "config-section config-box-agents" }, [
-        el("div", { class: "config-section-label" }, ["Box agents"]), content]);
-    if (state === "stopped") {
-        content.replaceChildren(el("div", { class: "config-empty" },
-            ["Start the project to change its boxes."]));
-        return section;
-    }
-    if (state === "old-tool") {
-        content.replaceChildren(el("div", { class: "config-empty" },
-            ["Update the project to change its boxes here."]));
-        return section;
-    }
     if (state !== "ok") {
-        content.replaceChildren(el("div", { class: "config-empty" },
-            ["Couldn't read the project's boxes."]));
-        return section;
+        return el("div", { class: "config-fold" }, [el("b", {}, ["Box agents "]),
+            el("span", { class: "config-plain" }, [
+                state === "stopped" ? "Start the project to change its boxes."
+                    : state === "old-tool" ? "Update the project to change its boxes here."
+                    : "Couldn't read the project's boxes."])]);
     }
-    // Every box listed has an agent, and so takes a writing style, whatever
-    // its type.
     const boxes = Array.isArray(d.boxes) ? d.boxes : [];
     if (!boxes.length) return null;
-    const sel = el("select", {}, boxes.map((b) =>
-        el("option", { value: b.name }, [b.name + " (" + (AGENTS_BOX_LABELS[b.agent] || b.agent) +
-                                         (b.running ? "" : ", stopped") + ")"])));
-    const rowsWrap = el("div", {});
-    const what = el("div", { class: "config-hint" });
-    const status = el("div", { class: "config-box-status" });
-    const saveBtn = el("button", { class: "btn btn-secondary" }, ["Save"]);
-    let cur = null;
-    const draw = () => {
-        const b = boxes.find((x) => x.name === sel.value) || boxes[0];
-        cur = boxAgentsRows(b, cat, () => { what.textContent = boxAgentsWhat(b, cur); });
-        rowsWrap.replaceChildren(cur.node);
-        what.textContent = boxAgentsWhat(b, cur);
-        status.replaceChildren();
+    const saveBtn = el("button", { type: "button", class: "btn btn-secondary" }, ["Save"]);
+    const status = el("div", { class: "config-plain", role: "status" });
+    const rowsWrap = el("div", { class: "config-box-agents" });
+    // Each box's controls, made once: another box's changes stay while one is shown.
+    const kept = new Map();
+    const say = (...lines) => status.replaceChildren(...lines.map((t) => el("div", {}, [t])));
+    // What the last save said, shown until the next change or another box.
+    let result = [];
+    const sel = configSelect("Box", () => { result = []; draw(); });
+    fillSelect(sel, boxes.map((b) => [b.name, `${b.name} (${AGENTS_BOX_LABELS[b.agent] || b.agent}` +
+                                              `${b.running ? "" : ", stopped"})`]), boxes[0].name);
+    const paint = () => {
+        const b = boxes.find((x) => x.name === sel.value);
+        const c = kept.get(b.name).changes();
+        saveBtn.disabled = !c.count;
+        say(...(!c.count ? result : !b.running ? ["The box takes it at its next start."]
+            : c.restarts ? ["Save restarts the box: its sessions end and its agent signs in again."] : []));
     };
-    sel.onchange = draw;
+    const make = (b) => kept.set(b.name, boxAgentControls(b, cat, paint));
+    const draw = () => { rowsWrap.replaceChildren(...kept.get(sel.value).nodes); paint(); };
+    boxes.forEach(make);
+    draw();
+    unsaved["Box agents"] = () => boxes.some((b) => kept.get(b.name).changes().count > 0);
     saveBtn.onclick = async () => {
-        const b = boxes.find((x) => x.name === sel.value) || boxes[0];
-        const p = boxAgentsPayload(b, cur);
-        if (p.error) { status.replaceChildren(el("div", {}, [p.error])); return; }
-        if (!p.changed) { status.replaceChildren(el("div", {}, ["Nothing to change."])); return; }
+        const b = boxes.find((x) => x.name === sel.value);
+        const controls = kept.get(b.name);
+        const bad = controls.problem();
+        if (bad) { say(bad); return; }
+        const c = controls.changes();
         saveBtn.disabled = true;
-        status.replaceChildren(el("div", {}, ["Saving…"]));
+        say("Saving…");
         try {
             const r = await fetch(`/broker/project/${encodeURIComponent(name)}/box-settings`, {
                 method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(Object.assign({ name: b.name }, p.payload)),
+                body: JSON.stringify({ name: b.name, ...c.payload }),
             });
             let rb; try { rb = await r.json(); } catch (e) { rb = {}; }
             if (!r.ok || !rb.ok || !rb.result) {
-                status.replaceChildren(el("div", {}, ["Couldn't save: " + (mgmtErrText(rb) || r.status)]));
+                saveBtn.disabled = false;
+                say("Couldn't save: " + (mgmtErrText(rb) || r.status));
                 return;
             }
             const out = rb.result;
-            const lines = [el("div", {}, [!out.changed ? "Nothing changed."
-                : out.restarted ? "Saved — the box restarted fresh."
-                : b.running ? "Saved — its next Claude session uses it."
-                : "Saved — the box takes it when it next starts."])];
-            if (out.effort_dropped) {
-                lines.push(el("div", {}, ["The effort went back to the default: this model takes none."]));
-            }
-            for (const w of (Array.isArray(out.warnings) ? out.warnings : [])) {
-                lines.push(el("div", { class: "config-box-warn" }, ["⚠ " + w]));
-            }
-            status.replaceChildren(...lines);
-            // What was saved is the new starting point for the next change —
-            // except a model the box could not take yet (a warning came back):
-            // the same values must stay sendable again.
-            // (A restart writes the model itself, so only a save without one can
-            // carry a model warning.)
-            if (p.next.claude && !out.restarted && (out.warnings || []).length) delete p.next.claude;
-            if (p.next.claude && out.effort_dropped) p.next.claude.effort = "";
-            Object.assign(b, p.next);
-            what.textContent = boxAgentsWhat(b, cur);
+            const warnings = Array.isArray(out.warnings) ? out.warnings : [];
+            // What was saved is the new starting point, except a model the box
+            // could not take yet (a warning came back, and no restart wrote it):
+            // it stays in the fields, to be sent again.
+            const owed = !!controls.agent && !out.restarted && warnings.length > 0;
+            Object.assign(b, c.next(out, owed));
+            make(b);
+            if (owed) kept.get(b.name).agent.set(controls.agent.value());
+            result = [!out.changed ? "Nothing changed." : out.restarted ? "Saved. The box restarted."
+                    : b.running ? "Saved. Its next session uses it."
+                    : "Saved. The box takes it at its next start.",
+                ...(out.effort_dropped ? ["This model takes no effort level."] : []),
+                ...warnings.map((w) => "⚠ " + w)];
+            draw();
+            say(...result);
             if (out.restarted) await refreshAfterBoxChange(name);
         } catch (e) {
-            status.replaceChildren(el("div", {}, ["Couldn't save: connection failed."]));
-        } finally {
             saveBtn.disabled = false;
+            say("Couldn't save: connection failed.");
         }
     };
-    draw();
-    content.replaceChildren(
-        el("div", { class: "config-box-row" }, [sel, saveBtn]),
-        rowsWrap, what, status,
-        el("div", { class: "config-hint" }, [
-            "A box starts from a fresh home whenever it is restarted fresh — at every " +
-            "Update of the project, and when a working-mode, test-policy, writing-style, folder or port " +
-            "change restarts it — " +
-            "so a model picked inside the box with /model lasts until then — unless " +
-            "you save it here, which keeps what this section shows."]),
-        // Two rows per Claude box (the read carries them only there; a box of
-        // a project not updated since the second came has only the first).
-        ...boxes.filter((b) => b.agent === "claude").flatMap((b) => [
-            b.account_links ? boxAccountLinksRow(name, b) : null,
-            b.auto_mode ? boxAutoModeRow(name, b) : null,
-        ]).filter((n) => n));
-    return section;
+    return collapsibleBox(
+        el("span", {}, ["Box agents ", el("span", { class: "config-fold-names" },
+                                          [boxes.map((b) => b.name).join(", ")])]),
+        [el("div", { class: "config-boxpick" }, [sel, saveBtn, status]), rowsWrap], "", "config-fold");
 }
 
-// A Claude box's block on its links to the operator's Anthropic account
-// (claude.ai connectors, Remote Control, Claude in Chrome, claude.ai
-// artifacts).
-function boxAccountLinksRow(name, b) {
-    return boxClaudeSwitchRow(name, b, {
-        key: "account_links",
-        what: "Links to the Anthropic account",
-        hint: "Blocked: Claude in the box gets no claude.ai connectors, no Remote Control, " +
-              "no Claude in Chrome and no claude.ai artifacts. A change applies to Claude " +
-              "sessions started afterwards.",
-        note: (now, blocked) => now === "partial"
-            ? "⚠ Claude's settings in the box now block only some of these links."
-            : now === "allowed" && blocked
-                // A saved block is written again at every start.
-                ? "⚠ Claude's settings in the box now allow these links; the block " +
-                  "is written again at the box's next start."
-                : now === "blocked" && !blocked
-                    ? "⚠ Claude's settings in the box now block these links; switching " +
-                      "writes the choice again."
-                    : "",
-    });
-}
-
-// A Claude box's block on Claude Code's auto mode. "partial": auto mode is off
-// there, but the saved mode is auto or missing.
-function boxAutoModeRow(name, b) {
-    return boxClaudeSwitchRow(name, b, {
-        key: "auto_mode",
-        what: "Auto mode",
-        hint: "Blocked: Claude Code in the box does not offer auto mode, and each start of " +
-              "the box sets a saved auto mode back to bypass. A change applies to Claude " +
-              "sessions started afterwards.",
-        note: (now, blocked) => now === "allowed" && blocked
-            ? "⚠ Claude's settings in the box now allow auto mode; the block is " +
-              "written again at the box's next start."
-            : now === "partial" && blocked
-                ? "⚠ Claude's settings in the box no longer start sessions in bypass, so " +
-                  "Claude asks for permission; bypass is set again at the box's next start."
-                : now && now !== "allowed" && !blocked
-                    ? "⚠ Claude's settings in the box now block auto mode; switching writes " +
-                      "the choice again."
-                    : "",
-    });
-}
-
-// One of a Claude box's blocks: the saved choice, whether it is still to be
-// written, a note when Claude's own settings in the box say something else now
-// (`sw.note`), and the switch, which repaints the row in place like a box's
-// status-bar switch.
-function boxClaudeSwitchRow(name, b, sw) {
-    const row = b[sw.key];
-    let blocked = row.blocked !== false;
-    let pending = Array.isArray(row.pending) && row.pending.length > 0;
-    let now = b.running && !pending ? (row.state || "") : "";
-    const metaEl = el("span", { class: "config-box-meta" });
-    const btn = el("button", { class: "btn btn-secondary" });
-    const warnEl = el("div", {});
-    const status = el("div", { class: "config-box-status" });
-    const paint = () => {
-        const meta = [blocked ? "blocked" : "allowed"];
-        if (pending) meta.push("applied at its next start");
-        metaEl.textContent = meta.join(" · ");
-        btn.textContent = blocked ? "Allow" : "Block";
-        const warn = now === "absent" || now === "failed"
-            ? "⚠ Claude's settings in the box could not be read." : sw.note(now, blocked);
-        warnEl.replaceChildren(...(warn ? [el("div", { class: "config-box-warn" }, [warn])] : []));
+// One box's controls, from what was read of it. changes(): how many, what a
+// Save sends (only what differs, an emptied value as a reset), whether it
+// starts the box again, and next(out, modelOwed), what the read of the box
+// holds after a save.
+function boxAgentControls(b, cat, onChange) {
+    const h = b.harness || {};
+    const nodes = [];
+    const row = (label, ...kids) => {
+        const node = el("div", { class: "config-lrow" }, [el("span", {}, [label]), el("div", {}, kids)]);
+        nodes.push(node);
+        return node;
     };
-    paint();
-    btn.onclick = async () => {
-        const want = !blocked;
-        btn.disabled = true;
-        status.replaceChildren(el("div", {}, ["Saving…"]));
-        try {
-            const r = await fetch(`/broker/project/${encodeURIComponent(name)}/box-settings`, {
-                method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name: b.name, ["block_" + sw.key]: want }),
-            });
-            let rb; try { rb = await r.json(); } catch (e) { rb = {}; }
-            if (!r.ok || !rb.ok || !rb.result) {
-                status.replaceChildren(el("div", { class: "config-box-warn" },
-                    ["Couldn't change it: " + (mgmtErrText(rb) || r.status)]));
-                return;
-            }
-            const out = rb.result;
-            const live = out[sw.key] && typeof out[sw.key] === "object";
-            blocked = want;
-            pending = !live && !out.restarted;
-            now = live ? (out[sw.key].state || "") : "";
-            paint();
-            const lines = [el("div", {}, [live
-                ? `${sw.what} ${want ? "blocked" : "allowed"} — Claude ` +
-                  "sessions started in the box from now on follow it."
-                : "Saved — the box takes it when it next starts."])];
-            for (const w of (Array.isArray(out.warnings) ? out.warnings : [])) {
-                lines.push(el("div", { class: "config-box-warn" }, ["⚠ " + w]));
-            }
-            status.replaceChildren(...lines);
-        } catch (e) {
-            status.replaceChildren(el("div", { class: "config-box-warn" },
-                                      ["Couldn't change it: the request failed."]));
-        } finally {
-            btn.disabled = false;
-        }
-    };
-    return el("div", {}, [
-        el("div", { class: "config-box-row" }, [
-            el("span", { class: "config-box-name" }, [`${sw.what} — box ${b.name}`]),
-            metaEl,
-            btn,
-        ]),
-        el("div", { class: "config-hint" }, [sw.hint]),
-        warnEl,
-        status,
-    ]);
-}
-
-// One box's controls: Claude's model + effort (a Claude box), the working-mode
-// switch, the test-policy switch and the Doer/Checker rows (a dev box), and the
-// writing style (any box).
-function boxAgentsRows(b, cat, onChange) {
-    const parts = [];
-    let modelI = null, effortS = null, sw = null, tp = null;
-    let claudeRows = null, piRows = null;
+    const roles = [];
+    let agent = null, mode = null, policy = null;
+    const showRoles = () => roles.forEach((x) => {
+        x.node.style.display = harnessModeRoles(mode.value()).includes(x.r.id) ? "" : "none";
+    });
+    const sync = () => { showRoles(); onChange(); };
     if (b.agent === "claude") {
-        const init = b.claude || { model: "", effort: "" };
-        const listId = "box-agents-models-" + (++agentsBoxSeq);
-        modelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-                               list: listId, placeholder: "Claude's own default" });
-        modelI.value = init.model || "";
-        effortS = el("select", {}, [
-            el("option", { value: "" }, ["Claude's default"]),
-            ...AGENTS_BOX_CLAUDE_EFFORTS.map((lv) => el("option", { value: lv }, [lv])),
-        ]);
-        effortS.value = AGENTS_BOX_CLAUDE_EFFORTS.includes(init.effort) ? init.effort : "";
-        const syncEffort = (clear) => {
-            const tier = ((cat && cat.models) || []).find((m) => m.alias === modelI.value.trim());
-            const none = !!tier && Array.isArray(tier.efforts) && !tier.efforts.length;
-            if (none && clear) effortS.value = "";
-            effortS.disabled = none;
-        };
-        modelI.addEventListener("input", () => { syncEffort(true); onChange(); });
-        effortS.addEventListener("change", onChange);
-        syncEffort(false);
-        parts.push(
-            el("datalist", { id: listId },
-               ((cat && cat.models) || []).map((m) => el("option", { value: m.alias }, [m.label || m.alias]))),
-            el("div", { class: "field" }, [
-                el("label", {}, ["Agent"]),
-                el("div", { class: "model-row" }, [
-                    el("div", { class: "model-cell agent-pi-model" }, [
-                        el("span", { class: "model-cap" }, ["model"]), modelI]),
-                    el("div", { class: "model-cell" }, [
-                        el("span", { class: "model-cap" }, ["effort"]), effortS]),
-                ]),
-            ]),
-            init.unrecognised
-                ? el("div", { class: "hint" }, ["The box's settings hold a value RS does not recognise; it is shown empty."])
-                : null);
+        const init = b.claude || {};
+        const spec = AGENT_ROLES.find((r) => r.id === "agent").claude;
+        agent = agentPair({ agent: "claude", label: "Claude Code's", cat, onChange: sync,
+                            spec: { ...spec, model: "model", half: "effort" },
+                            rec: { model: init.model, half: init.effort } });
+        row("Agent", agent.node, init.unrecognised ? el("div", { class: "config-hint" },
+            ["The box's settings hold a value RS does not know; it is shown empty."]) : null);
     }
     if (b.mode_editable) {
-        const h = b.harness || {};
-        claudeRows = b.agent === "claude" ? harnessClaudeRows(cat, h) : null;
-        piRows = b.agent === "pi" ? harnessPiRows(h, true) : null;
-        const rows = claudeRows || piRows;
-        const syncRows = () => {
-            const roles = sw ? harnessModeRoles(sw.value()) : [];
-            const pdc = roles.length > 0;
-            if (rows) rows.setRoles(roles);
-            if (rows) rows.node.style.display = pdc && (!claudeRows || claudeRows.available) ? "" : "none";
-            onChange();
-        };
-        // `sw` is assigned after syncRows exists (the switch calls back while
-        // it is built — the TDZ lesson of the Agents box).
-        sw = harnessModeSwitch(() => syncRows(), h.harness_mode || "none");
-        // The test policy, directly under the working mode; a change of it
-        // re-runs the box too, so the line under the controls follows it.
-        tp = testPolicySwitch(() => onChange(), h.test_policy || TEST_POLICY_DEFAULT);
-        parts.push(sw.node, tp.node, rows ? rows.node : null);
-        syncRows();
-    }
-    // The writing style re-runs the box too, so the line under the controls
-    // follows it.
-    const st = styleSwitch(() => onChange(), (b.harness || {}).style || STYLE_DEFAULT);
-    parts.push(st.node);
-    return {
-        node: el("div", { class: "box-agents-rows" }, parts.filter((n) => n)),
-        model: () => (modelI ? modelI.value.trim() : null),
-        effort: () => (effortS ? effortS.value : null),
-        mode: () => (sw ? sw.value() : null),
-        policy: () => (tp ? tp.value() : null),
-        style: () => st.value(),
-        rowsFields: () => (sw && harnessModeRoles(sw.value()).length
-            ? Object.assign({}, claudeRows ? claudeRows.fields() : {}, piRows ? piRows.fields() : {})
-            : {}),
-        piInvalid: () => (piRows && sw && harnessModeRoles(sw.value()).length ? piRows.invalid() : null),
-    };
-}
-
-// What the box settings Save sends: only what differs from what was read; an
-// emptied value as a reset. `next` is what the box holds after a save.
-function boxAgentsPayload(b, cur) {
-    const payload = {};
-    const reset = [];
-    const next = {};
-    let modeChanged = false;
-    const diff = (field, now, was) => {
-        if (now === null || now === was) return false;
-        if (now) payload[field] = now; else reset.push(field);
-        return true;
-    };
-    const claudeInit = b.claude || { model: "", effort: "" };
-    if (cur.model() !== null) {
-        const m = cur.model();
-        if (m && !AGENTS_BOX_CLAUDE_MODEL.test(m)) {
-            return { error: "Claude's model may use only letters, digits and . _ - [ ]." };
-        }
-        const mc = diff("model", m, claudeInit.model || "");
-        const ec = diff("effort", cur.effort(), claudeInit.effort || "");
-        // An effort goes with the model the box shows (its file may hold a
-        // /model pick the record does not): the host checks the pair.
-        if (ec && !mc && m) payload.model = m;
-        if (mc || ec) next.claude = Object.assign({}, claudeInit, { model: m, effort: cur.effort() });
-    }
-    const h = b.harness || {};
-    const nh = Object.assign({}, h);
-    if (cur.mode() !== null) {
-        const bad = cur.piInvalid();
-        if (bad) return { error: bad };
-        const was = h.harness_mode || "none";
-        const mode = cur.mode();
-        if (mode !== was) {
-            modeChanged = true;
-            if (mode === "none") { reset.push("harness_mode"); delete nh.harness_mode; }
-            else { payload.harness_mode = mode; nh.harness_mode = mode; }
-        }
-        const rows = cur.rowsFields();
-        Object.keys(rows).forEach((k) => {
-            const now = rows[k] || "", w = h[k] || "";
-            if (now !== w) {
-                modeChanged = true;
-                if (now) { payload[k] = now; nh[k] = now; } else { reset.push(k); delete nh[k]; }
-            }
-        });
-        // The test policy re-runs the box like the mode does: the chosen id
-        // when it changed, a change back to Light as a reset.
-        const policy = cur.policy();
-        const wasPolicy = h.test_policy || TEST_POLICY_DEFAULT;
-        if (policy !== null && policy !== wasPolicy) {
-            modeChanged = true;
-            if (policy === TEST_POLICY_DEFAULT) { reset.push("test_policy"); delete nh.test_policy; }
-            else { payload.test_policy = policy; nh.test_policy = policy; }
+        mode = agentChoice("mode", h.harness_mode || "none", sync);
+        policy = agentChoice("policy", h.test_policy || TEST_POLICY_DEFAULT, sync);
+        row(mode.title, mode.control);
+        row(policy.title, policy.control);
+        for (const r of AGENT_ROLES.filter((x) => x.type === "dev")) {
+            // A pi box has no Agent model in RS: its session's model is the last resort.
+            const spec = b.agent === "pi" && r.id === "doer"
+                ? { ...r.pi, empty: "the session's model" } : r[b.agent];
+            if (!spec) continue;
+            const pair = agentPair({ agent: b.agent, spec, cat, onChange: sync,
+                                     label: (b.agent === "pi" ? "pi's " : "Claude Code's ") + r.title,
+                                     rec: { model: h[spec.model], half: h[spec.half] } });
+            roles.push({ r, pair, node: row(r.title, pair.node) });
         }
     }
-    // The writing style re-runs the box like the mode does: the chosen name
-    // when it changed, a change back to None as a reset.
-    const style = cur.style();
-    if (style !== null && style !== (h.style || STYLE_DEFAULT)) {
-        modeChanged = true;
-        if (style === STYLE_DEFAULT) { reset.push("style"); delete nh.style; }
-        else { payload.style = style; nh.style = style; }
-    }
-    if (modeChanged) next.harness = nh;
-    if (reset.length) payload.reset = reset;
-    const changed = Object.keys(payload).length > 0;
-    return { payload, changed, modeChanged, next };
-}
-
-// The line under a box's controls saying what Save will do.
-function boxAgentsWhat(b, cur) {
-    if (!cur) return "";
-    const p = boxAgentsPayload(b, cur);
-    if (p.error || !p.changed) return "";
-    if (!b.running) return "The box is stopped: Save keeps the change for its next start.";
-    if (p.modeChanged) {
-        return "Save restarts the box fresh: its sessions end, its agent signs in again " +
-               "and its setup runs again. Its files are kept.";
-    }
-    return "Save writes the model into the box at once; its next Claude session uses it.";
-}
-
-// The Apply of the ⚙ Agents box: what changed against what was read, as one
-// update; each half of an agent's pair only when it is not the recorded one
-// (an unchanged value must never cost a restart on an older container), or was
-// set by hand to the recorded one while the agent's own settings say another;
-// an emptied row as an explicit reset. Returns a line for the box when there
-// is nothing to send.
-// What the ⚙ Agents box's confirmation says of a Claude helper or session
-// role's model change (each is written into its definition, skill or
-// shortcut by the kit's installer; nothing restarts).
-const AGENTS_BOX_HELPER_LINES = {
-    analyst: "Analyst's model: the next one launched uses it; nothing is restarted.",
-    surveyor: "Surveyor's model: the next one launched uses it; nothing is restarted.",
-    planner: "Planning session's model: the next /rs-plan or claude-plan uses it; nothing is " +
-             "restarted.",
-    work: "Work session's model: the next /rs-work or claude-work uses it; nothing is restarted.",
-};
-
-function agentsBoxApply(name, d, f) {
-    const payload = {};
-    const reset = [];
-    const lines = [];
-    const setOrReset = (field, now, was, line) => {
-        if (now === was) return;
-        if (now) payload[field] = now; else reset.push(field);
-        if (line) lines.push(line);
-    };
-    const setHalf = (field, a, half, line) => {
-        const now = a[half](), rec = a.recorded[half] || "";
-        setOrReset(field, now, now === rec && a.touched[half] ? a.now[half] || "" : rec, line);
-    };
-    const restartNote = d.running ? " — updates the project (it gets a new container)" : "";
-    let removes = false;
-    if (f.isDind) {
-        const next = AGENTS_BOX_ORDER.filter((a) => f.on.has(a));
-        const added = next.filter((a) => !f.local.includes(a));
-        const removed = f.local.filter((a) => !next.includes(a));
-        if (added.length || removed.length) {
-            payload.agents = next;
-            added.forEach((a) => lines.push(`Add ${AGENTS_BOX_LABELS[a] || a}: live, nothing restarted.`));
-            removes = removed.length > 0;
-            removed.forEach((a) => lines.push(
-                `Remove ${AGENTS_BOX_LABELS[a] || a}. This updates the project: ${NEW_CONTAINER_COST}. ` +
-                `Its login and settings are kept ` +
-                `for a later re-add` + (a === "claude" ? "; Claude Code leaves the project's editor too." : ".")));
-        }
-    }
-    const legacy = d.running && !d.model_in_settings;
-    if (f.on.has("claude") && !(d.kind === "docker" && !d.model_in_settings)) {
-        const cm = f.claude.model(), ce = f.claude.effort();
-        setHalf("user_model", f.claude, "model",
-                `Claude's model: ${cm || "Claude's own default"}` + (legacy ? restartNote : "") + ".");
-        setHalf("user_effort", f.claude, "effort",
-                `Claude's effort: ${ce || "Claude's default"}` + (legacy ? restartNote : "") + ".");
-    }
-    // pi's tab shows whenever pi is ticked — an agent added in this same Apply
-    // included (the server writes its model right after the install).
-    if (f.on.has("pi")) {
-        setHalf("pi_model", f.pi, "model",
-                `pi's model: ${f.pi.model() || "pi's own pick"} — replaces a default picked inside pi.`);
-        setHalf("pi_thinking", f.pi, "thinking",
-                `pi's thinking level: ${f.pi.thinking() || "pi's default"} — replaces a default ` +
-                "picked inside pi.");
-    }
-    if (f.sw) {
-        const mode = f.sw.value();
-        const was = f.harness.harness_mode || "none";
-        if (mode !== was) {
-            if (mode === "none") reset.push("harness_mode"); else payload.harness_mode = mode;
-            const spec = harnessModeSpec(mode);
-            lines.push(`Working mode: ${spec ? spec.label : mode}.`);
-        }
-        if (harnessModeRoles(mode).length) {
-            const rows = Object.assign({},
-                f.on.has("claude") && f.claudeRows.available ? f.claudeRows.fields() : {},
-                f.on.has("pi") ? f.piRows.fields() : {});
-            let changed = false;
-            Object.keys(rows).forEach((k) => {
-                const now = rows[k] || "", was2 = f.harness[k] || "";
-                if (now !== was2) {
-                    changed = true;
-                    if (now) payload[k] = now; else reset.push(k);
-                }
-            });
-            if (changed) {
-                const names = harnessModeRoles(mode).map((r) => (r === "doer" ? "Doer" : "Checker"));
-                lines.push(`${names.join(" and ")} model${names.length > 1 ? "s" : ""} updated.`);
-            }
-        }
-    }
-    // The agent each shown role runs on; back to "same as the session" is a reset.
-    if (f.roleAgents) {
-        const now = f.roleAgents.fields();
-        Object.keys(now).forEach((k) => setOrReset(k, now[k], f.harness[k] || "",
-            `${HARNESS_ROLE_NAMES[k.replace("_agent", "")]} runs on: ${HARNESS_ROLE_AGENTS[now[k]]}.`));
-    }
-    // The test policy, like the mode: the chosen id when it changed, a change
-    // back to Light as a reset. Without the catalog the switch keeps the
-    // recorded policy, so nothing is sent.
-    let policyChanged = false;
-    if (f.tp) {
-        const policy = f.tp.value();
-        const was = f.harness.test_policy || TEST_POLICY_DEFAULT;
-        if (policy !== was) {
-            policyChanged = true;
-            if (policy === TEST_POLICY_DEFAULT) reset.push("test_policy"); else payload.test_policy = policy;
-            const spec = testPolicySpec(policy);
-            lines.push(`Test policy: ${spec ? spec.label : policy}.`);
-        }
-    }
-    // The writing style, like the test policy: the chosen name when it
-    // changed, a change back to None as a reset. Without the library the
-    // dropdown keeps the recorded style, so nothing is sent.
-    let styleChanged = false;
-    if (f.st) {
-        const style = f.st.value();
-        const was = f.harness.style || STYLE_DEFAULT;
-        if (style !== was) {
-            styleChanged = true;
-            if (style === STYLE_DEFAULT) reset.push("style"); else payload.style = style;
-            const spec = styleSpec(style);
-            lines.push(`Writing style: ${spec ? spec.label || spec.name : style}.`);
-        }
-    }
-    if (f.refereePicker) {
-        const v = f.refereePicker.value();
-        if (v.model) payload.referee_model = v.model;
-        if (v.effort) payload.referee_effort = v.effort;
-        if (v.model || v.effort) {
-            lines.push(d.tracking === true
-                ? "Referee's model: the next finding raised uses it; nothing is restarted."
-                : "Referee's model: the next referee run uses it; nothing is restarted.");
-        }
-    }
-    // The editor's (a lab project), while Claude's tab shows: a project with
-    // no recorded pair sends the pair the row shows, which saves it.
-    if (f.editorPicker && f.on.has("claude")) {
-        const v = f.editorPicker.value();
-        if (v.model) payload.editor_model = v.model;
-        if (v.effort) payload.editor_effort = v.effort;
-        if (v.model || v.effort) {
-            lines.push(f.editorUnset
-                ? `Editor's model: ${v.model}${v.effort ? ", " + v.effort : ""}, saved for ` +
-                  "this project; the next report recorded uses it, nothing is restarted."
-                : "Editor's model: the next report recorded uses it; nothing is restarted.");
-        }
-    }
-    if (f.helperPickers && f.on.has("claude")) {
-        f.helperPickers.forEach(([ct, p]) => {
-            const v = p.value();
-            if (v.model) payload[ct + "_model"] = v.model;
-            if (v.effort) payload[ct + "_effort"] = v.effort;
-            if (v.model || v.effort) {
-                lines.push(AGENTS_BOX_HELPER_LINES[ct] || (ct + "'s model: updated."));
-            }
-        });
-    }
-    if (f.piReferee && f.on.has("pi")) {
-        const rm = f.piReferee.model(), rt = f.piReferee.thinking();
-        const wasM = f.piReferee.init.model || "", wasT = f.piReferee.init.thinking || "";
-        if (rm !== wasM || rt !== wasT) {
-            setOrReset("pi_referee_model", rm, wasM, null);
-            setOrReset("pi_referee_thinking", rt, wasT, null);
-            lines.push(`pi's Referee: ${rm || "the Agent model"}, thinking ` +
-                       `${rt || "pi's default"}; the next ` +
-                       (d.tracking === true ? "finding raised" : "referee run") +
-                       " uses it, nothing is restarted.");
-        }
-    }
-    if (f.piEditor && f.on.has("pi")) {
-        const em = f.piEditor.model(), et = f.piEditor.thinking();
-        const wasM = f.piEditor.init.model || "", wasT = f.piEditor.init.thinking || "";
-        if (em !== wasM || et !== wasT) {
-            setOrReset("pi_editor_model", em, wasM, null);
-            setOrReset("pi_editor_thinking", et, wasT, null);
-            lines.push(`pi's Editor: ${em || "the Agent model"}, thinking ` +
-                       `${et || "pi's default"}; the next report recorded uses it, nothing is ` +
-                       "restarted.");
-        }
-    }
-    if (f.piAnalyst && f.on.has("pi")) {
-        const am = f.piAnalyst.model(), at = f.piAnalyst.thinking();
-        const wasM = f.piAnalyst.init.model || "", wasT = f.piAnalyst.init.thinking || "";
-        if (am !== wasM || at !== wasT) {
-            setOrReset("pi_analyst_model", am, wasM, null);
-            setOrReset("pi_analyst_thinking", at, wasT, null);
-            lines.push(`pi's Analyst: ${am || "the Agent model"}, thinking ` +
-                       `${at || "pi's default"}; the next one launched uses it, nothing is restarted.`);
-        }
-    }
-    if (f.piRoles && f.on.has("pi")) {
-        f.piRoles.forEach((r) => {
-            const m = r.model(), t = r.thinking();
-            const wasM = r.init.model || "", wasT = r.init.thinking || "";
-            if (m !== wasM || t !== wasT) {
-                setOrReset("pi_" + r.role + "_model", m, wasM, null);
-                setOrReset("pi_" + r.role + "_thinking", t, wasT, null);
-                lines.push(`pi's ${r.title}: ${m || "the Agent model"}, thinking ` +
-                           `${t || "pi's default"}; the next ${r.role === "planner" ? "pi-plan" : "pi-work"} ` +
-                           "uses it, nothing is restarted.");
-            }
-        });
-    }
-    if (reset.length) payload.reset = reset;
-    if (!lines.length) return "Nothing to change.";
-    // The referee's and the helpers' models reach a running session too (its
-    // next helper or referee reads the new definition): only a change made of
-    // those alone gets the hint that says so, every other change keeps the
-    // restart hint.
-    const LIVE_FIELDS = /^(referee|editor|analyst|surveyor|planner|work|pi_analyst|pi_referee|pi_editor|pi_planner|pi_work)_/;
-    const liveOnly = Object.keys(payload).every((k) => LIVE_FIELDS.test(k) ||
-        (k === "reset" && payload.reset.every((r) => LIVE_FIELDS.test(r))));
-    const validate = () => {
-        const cm = payload.user_model;
-        if (cm && !AGENTS_BOX_CLAUDE_MODEL.test(cm)) {
-            return "Claude's model may use only letters, digits and . _ - [ ].";
-        }
-        if (payload.pi_model && !HARNESS_PI_MODEL_PATTERN.test(payload.pi_model)) {
-            return "Write pi's model as provider/model, e.g. openrouter/anthropic/claude-opus-latest.";
-        }
-        if (payload.pi_referee_model && !HARNESS_PI_MODEL_PATTERN.test(payload.pi_referee_model)) {
-            return "Write pi's Referee model as provider/model, e.g. " +
-                   "openrouter/anthropic/claude-opus-latest.";
-        }
-        if (payload.pi_editor_model && !HARNESS_PI_MODEL_PATTERN.test(payload.pi_editor_model)) {
-            return "Write pi's Editor model as provider/model, e.g. " +
-                   "openrouter/anthropic/claude-opus-latest.";
-        }
-        if (payload.pi_analyst_model && !HARNESS_PI_MODEL_PATTERN.test(payload.pi_analyst_model)) {
-            return "Write pi's Analyst model as provider/model, e.g. " +
-                   "openrouter/anthropic/claude-opus-latest.";
-        }
-        for (const r of (f.piRoles || [])) {
-            const m = payload["pi_" + r.role + "_model"];
-            if (m && !HARNESS_PI_MODEL_PATTERN.test(m)) {
-                return `Write pi's ${r.title} model as provider/model, e.g. ` +
-                       "openrouter/anthropic/claude-opus-latest.";
-            }
-        }
-        if (f.sw && harnessModeRoles(f.sw.value()).length && f.on.has("pi")) {
-            const bad = f.piRows.invalid();
-            if (bad) return bad;
-        }
-        if (d.dev && f.isDind && !AGENTS_BOX_ORDER.some((a) => f.on.has(a))) {
-            return "A dev project needs at least one agent.";
-        }
-        if (d.memory === true && f.isDind && !AGENTS_BOX_ORDER.some((a) => f.on.has(a))) {
-            return "A researcher project needs at least one agent to do its research.";
-        }
-        if (d.tracking === true && f.isDind && !AGENTS_BOX_ORDER.some((a) => f.on.has(a))) {
-            return "A lab project needs at least one agent to do its research.";
-        }
-        return null;
-    };
-    mgmtConfirmThenTail(boxOpView(), {
-        title: `Change the agents of ${name}`,
-        tailTitle: `Changing the agents of ${name}`,
-        verb: "update",
-        project: name,
-        confirmLabel: "Apply",
-        body: [
-            el("ul", {}, lines.map((t) => el("li", {}, [t]))),
-            el("div", { class: "hint" }, [
-                liveOnly
-                    ? "The next helper, referee or editor launched, role skill invoked or shortcut typed " +
-                      "uses the new model, in a session running now too; nothing is restarted."
-                    : d.running
-                    ? "Each agent's next session uses its new settings; a session running now " +
-                      "keeps them until it is restarted (switch the working mode in a running " +
-                      "session with /rs-mode, or /skill:rs-mode in pi" +
-                      (policyChanged ? ", and the test policy with /rs-test, or /skill:rs-test in pi" : "") +
-                      (styleChanged ? ", and the writing style with /rs-style, or /skill:rs-style in pi" : "") +
-                      ")."
-                    : removes
-                    ? "The project is stopped: the Update runs at once, and the project runs afterwards."
-                    : "The project is stopped: the change is saved and applied at its next " +
-                      "start; nothing is started.",
-            ]),
-        ],
-        validate,
-        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-        }),
-        onDone: (ok) => { if (ok) closeProjectConfigBox(name); },
-        onClose: rerenderProjectsTabIfOpen,
+    const style = agentChoice("style", h.style || STYLE_DEFAULT, sync);
+    row(style.title, style.control);
+    // Two blocks per Claude Code box (the read carries them only there; a box
+    // of a project not updated since the second came has only the first).
+    const blocks = AGENT_BLOCKS.filter((k) => k.read && b.agent === "claude" && b[k.read]).map((k) => {
+        const label = k.label.replace(/^Block (.)/, (m, c) => c.toUpperCase());
+        const tick = configTick(label, b[k.read].blocked !== false, "",
+                                claudeBlockNotes(k.read, b[k.read], b.running, "box"), sync);
+        return { k, tick, saved: b[k.read].blocked !== false };
     });
+    if (blocks.length) row("Block", el("div", { class: "config-ticks" }, blocks.map((x) => x.tick.node)));
+    const inMode = () => roles.filter((x) => harnessModeRoles(mode.value()).includes(x.r.id));
+    const changes = () => {
+        const update = { payload: {}, reset: [] };
+        const nh = { ...h };
+        let count = 0, restarts = false;
+        const models = agent ? putPair(update, agent) : false;
+        if (models) {
+            count += 1;
+            // An effort goes with the model the box shows (its file may hold a
+            // /model pick the record does not): the host checks the pair.
+            if (!update.payload.model && agent.value().model) update.payload.model = agent.value().model;
+        }
+        const choice = (c, field, none) => {
+            if (!c || c.value() === (h[field] || none)) return;
+            const v = c.value() === none ? "" : c.value();
+            putOrReset(update, field, v);
+            if (v) nh[field] = v; else delete nh[field];
+            count += 1;
+            restarts = true;
+        };
+        choice(mode, "harness_mode", "none");
+        choice(policy, "test_policy", TEST_POLICY_DEFAULT);
+        choice(style, "style", STYLE_DEFAULT);
+        inMode().forEach((x) => {
+            if (!putPair(update, x.pair)) return;
+            const now = x.pair.value();
+            for (const [k, v] of [[x.pair.spec.model, now.model], [x.pair.spec.half, now.half]]) {
+                if (!k) continue;
+                if (v) nh[k] = v; else delete nh[k];
+            }
+            count += 1;
+            restarts = true;
+        });
+        const flipped = blocks.filter((x) => x.tick.box.checked !== x.saved);
+        flipped.forEach((x) => { update.payload[x.k.field] = x.tick.box.checked; count += 1; });
+        return {
+            count, restarts, payload: updateBody(update),
+            next: (out, modelOwed) => {
+                const next = restarts ? { harness: nh } : {};
+                if (models && !modelOwed) {
+                    const now = agent.value();
+                    next.claude = { model: now.model, effort: out.effort_dropped ? "" : now.half };
+                }
+                flipped.forEach((x) => {
+                    const live = out[x.k.read] && typeof out[x.k.read] === "object" ? out[x.k.read] : null;
+                    next[x.k.read] = { blocked: x.tick.box.checked, state: live ? live.state || "" : "",
+                                       pending: live || out.restarted ? [] : ["claude"] };
+                });
+                return next;
+            },
+        };
+    };
+    showRoles();
+    return { nodes, agent, changes, problem: () => [agent, ...inMode().map((x) => x.pair)]
+        .map((p) => (p ? p.problem() : "")).find(Boolean) || "" };
 }
 
-// What the Agents Update dialog says about where the versions go. `local`: the
-// agents in the project's own container (its terminal and editor), `deployed`:
-// the agents the update refreshes (the staged set), `hasBoxes`: a project whose
-// boxes are refreshed too. A pi-only Docker-in-Docker project still refreshes
-// Claude for its boxes, but its own terminal and editor carry no Claude.
-function agentsUpdateHint(local, deployed, hasBoxes) {
-    const terminalAll = local.length > 0 && deployed.every((a) => local.includes(a));
-    const who = local.length && hasBoxes && terminalAll
-        ? "The project's terminal and every running box that carries agents get these versions"
-        : local.length && hasBoxes
-            ? "The project's terminal gets the " + local.join(", ") + " version" +
-              (local.length > 1 ? "s" : "") + ", and every running box that carries " +
-              "agents gets the versions of the agents it carries"
-        : local.length ? "The project's terminal gets these versions"
-        : "Every running box that carries agents gets these versions";
-    const extHere = local.includes("claude");
-    const extBoxes = hasBoxes && deployed.includes("claude");
-    const ext = extHere
-        ? " Claude Code's editor extension returns to the cached version too (reload " +
-          "an open editor window to pick it up)."
-        : extBoxes
-            ? " Claude Code's editor extension in the boxes returns to the cached version " +
-              "too (reload an open editor window to pick it up); the project's own editor " +
-              "has none."
-        : "";
-    return "Applied live — nothing is recreated, and logins, sessions and settings " +
-        "are kept. " + who + ", including over an agent you updated yourself." + ext +
-        " Restart running agent sessions afterwards to use the new versions." +
-        (hasBoxes ? " A stopped box keeps its copy until it runs during an update " +
-            "or is re-created." : "");
-}
-
-// The Update dialog behind the Agents section: names the cached versions it will
-// deploy (the Host → Software tab's own data, flagging a row that reads stale), says
-// what an update does and does not touch, and runs `agents_update` on the
-// lifecycle lane (its op log names each box refreshed or not).
-async function mgmtAgentsUpdateDialog(name, deployed, hasBoxes, local) {
+// The dialog of Update agents: the downloaded versions it deploys (Host →
+// Software's own data), run on the lifecycle lane (its op log names each box
+// refreshed or not). The window under it shows none of it, so it stays open.
+async function mgmtAgentsUpdateDialog(name, deployed) {
     let rows = [];
     try {
         const res = await fetch("/broker/software");
@@ -26006,11 +25656,8 @@ async function mgmtAgentsUpdateDialog(name, deployed, hasBoxes, local) {
         rows = (body && body.result && Array.isArray(body.result.agents)) ? body.result.agents : [];
     } catch (e) { /* versions unavailable: the dialog still works */ }
     const versions = rows.filter((r) => deployed.includes(r.agent) && r.present).map((r) =>
-        el("li", {}, [
-            r.agent + " " + (r.cached_version || "?"),
-            !r.stale ? "" : " — the cached copy is stale; press Pull in " +
-                "Host → Software first to get the current one",
-        ]));
+        el("li", {}, [`${AGENTS_BOX_LABELS[r.agent] || r.agent} ${r.cached_version || "?"}` +
+                      (r.stale ? " (not the current one: press Pull in Host → Software first)" : "")]));
     mgmtConfirmThenTail(boxOpView(), {
         title: `Update the agents of ${name}`,
         tailTitle: `Updating the agents of ${name}`,
@@ -26018,17 +25665,13 @@ async function mgmtAgentsUpdateDialog(name, deployed, hasBoxes, local) {
         project: name,
         confirmLabel: "Update",
         body: [
-            el("p", {}, ["Deploys the versions cached on this host:"]),
             versions.length ? el("ul", {}, versions)
-                : el("p", { class: "hint" }, ["(the cached versions could not be read)"]),
-            el("div", { class: "hint" }, [agentsUpdateHint(local, deployed, hasBoxes)]),
+                : el("p", {}, ["The versions could not be read."]),
+            el("p", {}, ["Restart running sessions to use them."]),
         ],
         request: () => fetch(`/broker/project/${encodeURIComponent(name)}/agents_update`, {
             method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
         }),
-        // The ⚙ window under this dialog shows the state from before the
-        // update: close it, as Apply does.
-        onDone: (ok) => { if (ok) closeProjectConfigBox(name); },
     });
 }
 
@@ -27371,112 +27014,6 @@ function appendDetectedAppsSection(box, project) {
         body.replaceChildren(...rows);
     }
     load();
-}
-
-// The project container's block on Claude's links to the Anthropic account:
-// written into Claude's settings now on a running project (no restart), saved
-// for the next start of a stopped one.
-function mgmtAccountLinksToggle(name, blocked, running) {
-    const word = blocked ? "Allow" : "Block";
-    mgmtConfirmThenTail(boxOpView(), {
-        title: `${word} links to the Anthropic account on ${name}`,
-        tailTitle: `${blocked ? "Allowing" : "Blocking"} links to the Anthropic account on ${name}`,
-        verb: "update",
-        project: name,
-        confirmLabel: word,
-        body: [el("p", {}, [
-            (blocked
-                ? `Allow Claude in "${name}" to use claude.ai connectors, Remote Control, ` +
-                  "Claude in Chrome and claude.ai artifacts. "
-                : `Block Claude in "${name}" from claude.ai connectors, Remote Control, ` +
-                  "Claude in Chrome and claude.ai artifacts. ") +
-            (running
-                ? "Nothing restarts; Claude sessions started afterwards follow it."
-                : "The project is stopped: the choice is saved and written into Claude's " +
-                  "settings at its next start; nothing is started.")])],
-        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ block_account_links: !blocked }),
-        }),
-        // The ⚙ window under this dialog still shows the old state: close it
-        // before the refresh.
-        onDone: async (ok) => {
-            if (!ok) return;
-            closeProjectConfigBox(name);
-            await refreshAfterBoxChange(name);
-        },
-    });
-}
-
-// The project container's block on Claude Code's auto mode, applied like the
-// links' above.
-function mgmtAutoModeToggle(name, blocked, running) {
-    const word = blocked ? "Allow" : "Block";
-    mgmtConfirmThenTail(boxOpView(), {
-        title: `${word} auto mode on ${name}`,
-        tailTitle: `${blocked ? "Allowing" : "Blocking"} auto mode on ${name}`,
-        verb: "update",
-        project: name,
-        confirmLabel: word,
-        body: [el("p", {}, [
-            (blocked
-                ? `Allow auto mode for Claude in "${name}". Sessions start as before until ` +
-                  "auto mode is picked in Claude, and RS then leaves that choice alone. "
-                : `Block auto mode for Claude in "${name}": Claude Code does not offer it, and ` +
-                  "a saved auto mode is set back to bypass. ") +
-            (running
-                ? "Nothing restarts; Claude sessions started afterwards follow it."
-                : "The project is stopped: the choice is saved and written into Claude's " +
-                  "settings at its next start; nothing is started.")])],
-        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ block_auto_mode: !blocked }),
-        }),
-        // As the links' switch: the ⚙ window under it closes on success.
-        onDone: async (ok) => {
-            if (!ok) return;
-            closeProjectConfigBox(name);
-            await refreshAfterBoxChange(name);
-        },
-    });
-}
-
-// One of the project's two blocks (agentLimitsRows), alone in its update:
-// applied to a running project's agents without a restart, saved for the next
-// start of a stopped one.
-function mgmtAgentLimitToggle(name, field, on, running) {
-    const word = on ? "Allow" : "Block";
-    const web = field === "block_own_web";
-    const what = web ? "the agent's own web search" : "handmade subagents";
-    mgmtConfirmThenTail(boxOpView(), {
-        title: `${word} ${what} on ${name}`,
-        tailTitle: `${on ? "Allowing" : "Blocking"} ${what} on ${name}`,
-        verb: "update",
-        project: name,
-        confirmLabel: word,
-        body: [el("p", {}, [
-            (web
-                ? (on ? `Give Claude Code in "${name}" its own web search and page fetch back. `
-                      : `Switch off Claude Code's own web search and page fetch in "${name}": the ` +
-                        "web goes through the search service. ")
-                : (on ? `Let the agents in "${name}" launch subagents that you or they wrote. `
-                      : `Refuse in "${name}" every subagent that RS did not install and that is ` +
-                        "not built into Claude Code or pi. ")) +
-            (running
-                ? "Nothing restarts; sessions started afterwards follow it."
-                : "The project is stopped: the choice is saved and applied at its next start; " +
-                  "nothing is started.")])],
-        request: () => fetch(`/broker/project/${encodeURIComponent(name)}/update`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ [field]: !on }),
-        }),
-        // As the links' switch: the ⚙ window under it closes on success.
-        onDone: async (ok) => {
-            if (!ok) return;
-            closeProjectConfigBox(name);
-            await refreshAfterBoxChange(name);
-        },
-    });
 }
 
 // The project's egress switch (⚙ → General): live on RS's router, running

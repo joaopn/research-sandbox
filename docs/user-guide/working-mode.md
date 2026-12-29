@@ -21,7 +21,7 @@ In every mode but None, the agent builds what you asked. Its plan opens with you
 
 In the modes with a review, a review ends on a fixed budget. Each finding is either blocking, something you would hit (wrong behaviour, a broken promise, a missed caller, a security or data-loss risk, a test that passes without proving what it says, work the plan you approved did not show you, which is removed before commit), or minor, everything else. Blocking findings are fixed and the fixes are checked once more. Where the mode checks the plan, it is checked once, and again only for parts the first check did not see; a change is reviewed once, plus one check of its fixes, for each unit, and a change built in several units gets one more review of the whole, with its fixes checked the same way. Whatever is still blocking after that comes to you with the plan or the change, and the change waits uncommitted for your answer; minor findings are fixed when the fix is trivial, or listed for you.
 
-**Runs on** — which agent runs the Doer and the Checker. In a dev project that carries both Claude Code and pi, each of the two roles has its own choice under the working mode, in the New Project window and in the project's ⚙ window (Agents):
+**Runs on** — which agent runs the Doer and the Checker. In a dev project that carries both Claude Code and pi, each of the two roles has its own choice: under the working mode in the New Project window, and in the role's row in the project's ⚙ → Agents:
 
 | Choice | Who runs the role |
 |---|---|
@@ -29,7 +29,7 @@ In the modes with a review, a review ends on a fixed budget. Each finding is eit
 | Claude Code | Claude Code, also when you talk to pi |
 | pi | pi, also when you talk to Claude Code |
 
-The two choices are independent, and only the roles your working mode uses are shown; the ⚙ window also shows a role that already has a choice, so that you can set it back. A role uses the model set for it on the tab of the agent that runs it. That agent must be signed in, so sign in to both. If the role cannot start, for example because its agent is not signed in, the session tells you the error and what to do; the other agent never takes the role over.
+The two choices are independent, and only the roles your working mode uses are shown; the ⚙ window also shows a role that already has a choice, so that you can set it back. A role uses the model set for it under the agent that runs it. That agent must be signed in, so sign in to both. If the role cannot start, for example because its agent is not signed in, the session tells you the error and what to do; the other agent never takes the role over.
 
 A role on the other agent starts fresh each time: the session cannot send it a follow-up message, so a fix goes to a new launch.
 
@@ -65,7 +65,7 @@ The two are independent: the test policy holds in every working mode, `none` inc
 
 A style sets how the agent writes your replies, reports, write-ups and notes. It never changes its reasoning, its code, or text whose shape something else prescribes, such as a commit message, an issue template or a file format. It reaches the session you talk to and, in a researcher or lab project, the analyst, whose write-ups and record entries you read directly; the other helpers write as before. The project's own instructions win over the style. The four carried styles are the sources' own texts, with a few parts RS does not use cut out; each one opens with its source and what RS removed.
 
-In the browser the style is a dropdown labelled Writing style: in the New Project window (beside the working mode and the test policy for a dev project, first in the folded Settings box for the other workflows), in the project's ⚙ window, and, for a box with an agent, in the Add box window and the box's ⚙ settings. New projects and boxes start on None.
+In the browser the style is a dropdown labelled Writing style: in the New Project window (beside the working mode and the test policy for a dev project, first in the folded Settings box for the other workflows), in the project's ⚙ → Agent Settings, and, for a box with an agent, in the Add box window and under ⚙ → Agents → Box agents. New projects and boxes start on None.
 
 Your own styles live under Host → Writing styles, one library for the whole installation: add a style with a name, a one-line description and its text, edit or delete it there, and read RS's styles beside it. Each of yours appears in every dropdown under Your styles. A change to a style's text reaches each project that has it, and its boxes, at the project's next start; a style you add later appears in a project's `/rs-style` list at its next Update. A style a project or a box is set to cannot be deleted; change their writing style first. A project whose style was removed some other way, such as its file deleted by hand, refuses to start until you choose another style in its ⚙ window or add that style again under Host → Writing styles.
 
@@ -77,7 +77,7 @@ The setting is what every new session starts with. Inside a running session, swi
 | Test policy | `/rs-test <policy>` | `/skill:rs-test <policy>` |
 | Writing style | `/rs-style <style>` | `/skill:rs-style <style>` |
 
-`/rs-mode` also takes the mode's code (`/rs-mode 2b`). A project's change in the ⚙ panel needs no restart and reaches new sessions; a box restarts when its working mode, test policy or writing style changes.
+`/rs-mode` also takes the mode's code (`/rs-mode 2b`). A project's change in the ⚙ window (the mode under Agents, the policy and the style under Agent Settings) needs no restart and reaches new sessions; a box restarts when its working mode, test policy or writing style changes.
 
 From the command line too, `project create` and `project update` take `--harness-mode <mode>`, `--test-policy <policy>` and `--style <style>`, and for a dev project with both agents `--doer-agent <agent>` and `--checker-agent <agent>` (`claude` or `pi`); a box takes its writing style in its settings the same way as its test policy.
 

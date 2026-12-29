@@ -776,6 +776,121 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     border-top: 1px solid var(--border);
 }
 .project-config-box .config-foot-msg { flex: 1; min-width: 0; color: var(--fg-muted); font-size: 12px; }
+.project-config-box .config-foot-msg.refused { color: var(--error-fg); }
+.project-config-box .config-group:has(+ .config-foot) { padding-bottom: 16px; }
+/* ⚙ → Agents: the agents' chips with Update agents at the end of their line,
+   and the working mode, as wide as the table's first two columns. */
+.project-config-box .config-agents-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.project-config-box .config-agents-update { margin-left: auto; }
+.project-config-box .config-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    background: none;
+    font-family: inherit;
+}
+.project-config-box .config-chip:disabled { opacity: 0.6; cursor: default; }
+.project-config-box .config-chip-mark { width: 12px; color: var(--fg-accent); font-weight: 700; }
+.project-config-box .config-warnline { margin-top: 6px; color: var(--warn-fg); font-size: 12px; }
+.project-config-box .config-warnline:empty { display: none; }
+.project-config-box .config-agents-mode { max-width: 354px; margin-top: 14px; }
+.project-config-box .config-cap { display: block; margin-bottom: 4px; color: var(--fg-muted); font-size: 12px; }
+.project-config-box .config-plain { display: block; color: var(--fg-muted); font-size: 12px; line-height: 1.35; }
+.project-config-box .config-plain.config-box-warn { color: var(--warn-fg); }
+.project-config-box .config-group select:disabled,
+.project-config-box .config-group input:disabled { cursor: default; }
+/* The table of roles (app.js AGENT_ROLES). Its columns: the role with its line,
+   what it runs on, Claude Code's tier and effort (both fit in 186px), and pi's
+   provider/model with its thinking level, which takes the rest because the
+   model's name is long. With one agent there is no Runs on. */
+.project-config-box .config-roles {
+    --config-role-cols: 170px 178px 186px minmax(0, 1fr);
+    margin-top: 14px;
+}
+.project-config-box .config-roles.one { --config-role-cols: 220px minmax(0, 1fr); }
+.project-config-box .config-role-row {
+    display: grid;
+    grid-template-columns: var(--config-role-cols);
+    gap: 4px 14px;
+    align-items: center;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--border);
+}
+.project-config-box .config-role-row.head {
+    padding: 0 0 6px;
+    border-bottom-color: var(--border-strong);
+    color: var(--fg-muted);
+    font-size: 12px;
+}
+.project-config-box .config-role-sect {
+    padding: 12px 0 4px;
+    border-bottom: 1px solid var(--border);
+    color: var(--fg-muted);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+.project-config-box .config-role > b { display: block; font-weight: 600; }
+.project-config-box .config-cell { min-width: 0; }
+.project-config-box .config-cell.off > .config-pair { opacity: 0.38; }
+.project-config-box .config-cellcap { display: none; }
+/* A model beside its effort (90px holds "medium" and the arrow) or its thinking
+   level (114px holds "pi's default"). */
+.project-config-box .config-pair {
+    --config-half-w: 90px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--config-half-w);
+    gap: 6px;
+}
+.project-config-box .config-pair.pi { --config-half-w: 114px; }
+.project-config-box .config-pair.alone { grid-template-columns: minmax(0, 1fr); }
+.project-config-box .config-group .config-model:not(:placeholder-shown) {
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 12px;
+}
+.project-config-box .config-inuse {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin-top: 5px;
+    color: var(--warn-fg);
+    font-size: 12px;
+}
+.project-config-box .config-link {
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--fg-accent);
+    font-size: 12px;
+    text-decoration: underline;
+    cursor: pointer;
+}
+/* The Box agents fold: the box with its Save, then a line per setting, short
+   enough (620px, the mock's) that a name is read with its control. */
+.project-config-box .config-fold { margin: 16px 0 0; padding-top: 14px; border-top: 1px solid var(--border); }
+.project-config-box .config-fold-names { color: var(--fg-muted); font-weight: 400; }
+.project-config-box .config-boxpick {
+    display: grid;
+    grid-template-columns: minmax(0, 260px) auto minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+}
+.project-config-box .config-box-agents { display: grid; gap: 12px; max-width: 620px; margin-top: 12px; }
+.project-config-box .config-lrow {
+    display: grid;
+    grid-template-columns: 116px minmax(0, 1fr);
+    gap: 4px 10px;
+    align-items: center;
+}
+.project-config-box .config-ticks { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+/* A tickbox with a line under its name (⚙ → Agent Settings → Blocks). */
+.project-config-box .config-tick { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.project-config-box .config-tick > input { flex: none; margin: 2px 0 0; }
+.project-config-box .config-tick .config-plain { margin-top: 1px; }
+.project-config-box .config-tick.disabled { cursor: default; }
+.project-config-box .config-tick.disabled > input { opacity: 0.5; }
 .project-config-box .research-switch-box { gap: 14px 28px; padding-bottom: 16px; }
 .project-config-box .research-switches { flex-basis: 230px; }
 .project-config-box .research-switch-box .hint { color: var(--fg-muted); }
@@ -814,8 +929,7 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     overflow-wrap: anywhere;
     user-select: all;
 }
-/* A setting row (Agents): name, a muted state word,
-   then its buttons, spaced apart; the row wraps inside its box. */
+/* A row of controls, spaced apart; it wraps inside its box. */
 .project-config-box .config-box-row {
     display: flex;
     flex-wrap: wrap;
@@ -823,11 +937,7 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     gap: 6px;
     padding: 3px 2px;
 }
-.project-config-box .config-box-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .project-config-box .config-box-meta { color: var(--fg-muted); font-size: 12px; }
-/* A setting row whose buttons do not fit (Agents: Update + Add) wraps them to
-   the right-hand side of the next line, not under the name. */
-.project-config-box .config-box-row:has(> .config-box-meta) { justify-content: flex-end; }
 .project-config-box .config-hint,
 .float-settings .config-hint {
     margin-top: 8px;
@@ -868,6 +978,32 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     .project-config-box .config-two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     .project-config-box .config-action { grid-template-columns: 150px minmax(0, 1fr); }
     .project-config-box .config-wire-row { grid-template-columns: 170px minmax(0, 1fr); }
+}
+/* Too narrow for the roles' four columns (under 640px pi's model is cut to a
+   few letters): one column, each cell under its own name, and the cells that
+   hold nothing to set left out. */
+@container (max-width: 640px) {
+    .project-config-box .config-roles,
+    .project-config-box .config-roles.one { --config-role-cols: minmax(0, 1fr); }
+    .project-config-box .config-role-row { gap: 8px; padding: 12px 0; }
+    .project-config-box .config-role-row.head,
+    .project-config-box .config-cell.idle,
+    .project-config-box .config-cell.off { display: none; }
+    .project-config-box .config-cell {
+        display: grid;
+        grid-template-columns: 84px minmax(0, 1fr);
+        gap: 4px 10px;
+        align-items: center;
+    }
+    .project-config-box .config-cell-notes { grid-column: 2; }
+    .project-config-box .config-cellcap { display: block; color: var(--fg-muted); font-size: 12px; }
+}
+/* Under 380px (a phone) a box's Save message and its settings' names have no
+   room beside their controls. */
+@container (max-width: 380px) {
+    .project-config-box .config-boxpick { grid-template-columns: minmax(0, 1fr) auto; }
+    .project-config-box .config-boxpick > .config-plain { grid-column: 1 / -1; }
+    .project-config-box .config-lrow { grid-template-columns: minmax(0, 1fr); }
 }
 
 .project-rail .project.up .status-dot { background: var(--status-up); }
@@ -2406,8 +2542,6 @@ html.mobile .box-collapse-head { padding: 8px 0; }
 }
 html.mobile .project-config-box .config-group :is(select, input) { font-size: 16px; }
 .project-config-box .config-box-warn { color: var(--warn-fg); }
-/* Box agents sits under the Agents box's own controls, not beside a section. */
-.project-config-box .config-box-agents { margin-top: 10px; }
 .box-settings .mgmt-check {
     display: inline-flex;
     align-items: center;
@@ -3945,6 +4079,12 @@ html.mobile .project-config-box .config-ext-msg,
 html.mobile .project-config-box .config-ext-ask { grid-column: 1 / -1; margin-top: 6px; }
 html.mobile .project-config-box .config-fold-field.box { grid-template-columns: minmax(0, 1fr) auto; }
 html.mobile .project-config-box .config-fold-field.box > select { grid-column: 1 / -1; }
+/* A phone's fields are 16px: a wider second column, and a model over the whole line. */
+html.mobile .project-config-box .config-group .config-model:not(:placeholder-shown) { font-size: 16px; }
+html.mobile .project-config-box .config-pair { --config-half-w: 104px; }
+html.mobile .project-config-box .config-pair.pi { --config-half-w: 126px; }
+html.mobile .project-config-box .config-cell:has(> .config-pair) { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+html.mobile .project-config-box .config-cell:has(> .config-pair) > .config-cell-notes { grid-column: 1; }
 html.mobile .float-settings .config-tabs {
     flex: 0 0 auto;
     flex-direction: row;

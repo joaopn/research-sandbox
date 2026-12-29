@@ -82,7 +82,7 @@ A running session switches its own with `/rs-mode` (under pi `/skill:rs-mode`): 
 
 ## The web
 
-How a project reaches the web depends on its tickbox **Block the agent's own web search** ([how it works](Search.md#blocking-the-agents-own-web)), set when the project is created and later in its ⚙ window, under Agents.
+How a project reaches the web depends on its tickbox **Block the agent's own web search** ([how it works](Search.md#blocking-the-agents-own-web)), set when the project is created and later in its ⚙ window, under Agent Settings.
 
 **Block off.** The web is the researcher's own for a quick lookup. A survey goes to a **surveyor** under Claude: it has only Claude's web search and page fetch, runs in the background, and answers with a summary and its sources. Under pi there is no survey helper yet, and the researcher says so. If the agent is also connected to the [search service](Search.md), that is its default for a search.
 
@@ -139,11 +139,11 @@ A shortcut starts the plain agent on the role's model with the skill as its firs
 
 A compaction drops a skill's text, so the planning session invokes `/rs-plan` again after one: the memory command's opening text, which runs after every compaction under both agents, names the session's role ("This session is the planning session", "This session is the work session of package X") and, for the planning session, says to invoke the skill again when its text is not in context.
 
-**The roles' models.** Under Claude each role runs the model and effort set for the whole installation in **Host → Defaults → Planning session** and **→ Work session**, Opus at high effort by default (they are sessions the user talks to, like the agent itself). A new project of this type starts with them, and a project's own are set when it is created or later in ⚙ on Claude's tab; the skill's frontmatter carries the model and effort, so invoking `/rs-plan` in a session on another model runs that skill's turn on the role's model, and the shortcut starts the session on it. Under pi a role runs its own model and thinking level when they are set on pi's tab, and otherwise pi's Agent model. pi's skills take no model, so under pi only the shortcut carries the role's model: `/skill:rs-plan` typed in a running pi session keeps that session's model. A change in ⚙ re-runs the installer, so the next skill invoked and the next shortcut typed use it; nothing restarts.
+**The roles' models.** Under Claude each role runs the model and effort set for the whole installation in **Host → Defaults → Planning session** and **→ Work session**, Opus at high effort by default (they are sessions the user talks to, like the agent itself). A new project of this type starts with them, and a project's own are set when it is created or later in ⚙ → Agents; the skill's frontmatter carries the model and effort, so invoking `/rs-plan` in a session on another model runs that skill's turn on the role's model, and the shortcut starts the session on it. Under pi a role runs its own model and thinking level when they are set in its row, and otherwise pi's Agent model. pi's skills take no model, so under pi only the shortcut carries the role's model: `/skill:rs-plan` typed in a running pi session keeps that session's model. A change in ⚙ re-runs the installer, so the next skill invoked and the next shortcut typed use it; nothing restarts.
 
 ## The helpers' models
 
-Under Claude the analyst and the surveyor each run the model and effort set for the whole installation in **Host → Defaults → Analyst** and **→ Surveyor**, Sonnet at high effort by default. A new project of this type starts with them, and a project's own are set when the project is created (on Claude's tab in the New Project window's Agent settings box, beside Agent), or later in ⚙ on Claude's tab. Under pi the analyst runs the project's pi Agent model unless its own model and thinking level are set on pi's tab, when the project is created or later in ⚙; there is no installation default for it, since pi names its models by provider. A change is written into the helper's definition, so the next helper launched uses it, and nothing restarts. A project created before these settings keeps running its Claude helpers on the project's Agent model until they are set in its ⚙ Agents box.
+Under Claude the analyst and the surveyor each run the model and effort set for the whole installation in **Host → Defaults → Analyst** and **→ Surveyor**, Sonnet at high effort by default. A new project of this type starts with them, and a project's own are set when the project is created (on Claude's tab in the New Project window's Agent settings box, beside Agent), or later in ⚙ → Agents. Under pi the analyst runs the project's pi Agent model unless its own model and thinking level are set on pi's tab, when the project is created or later in ⚙; there is no installation default for it, since pi names its models by provider. A change is written into the helper's definition, so the next helper launched uses it, and nothing restarts. A project created before these settings keeps running its Claude helpers on the project's Agent model until they are set in its ⚙ → Agents.
 
 ## The referee's model
 
@@ -155,7 +155,7 @@ Under Claude the referee runs the model set for the whole installation in **Host
 
 **Parallel and in the background by default.** The conversation never waits for an analysis, and each result arrives on its own. The cost is many runs at once, which is why the helpers default to a cheaper model than the researcher's.
 
-**The helpers' models are set like the referee's.** An installation-wide default under Host → Defaults, frozen into each new project, changed per project in its ⚙ Agents box. The cost is that a new project's helpers no longer match the researcher's model unless they are set to.
+**The helpers' models are set like the referee's.** An installation-wide default under Host → Defaults, frozen into each new project, changed per project in its ⚙ → Agents. The cost is that a new project's helpers no longer match the researcher's model unless they are set to.
 
 **The referee guards the record, not the work.** A wrong finding that enters the record is built on silently; a wrong intermediate result costs little. The cost is one referee run per finding, measured at about $0.04 on Sonnet.
 

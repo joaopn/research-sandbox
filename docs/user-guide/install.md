@@ -47,7 +47,7 @@ python research.py agent show | pull | refresh [--agent claude|pi]   # the agent
 python research.py editor show | pull | refresh                      # the code-server editor dist
 ```
 
-A DIND project requires a pulled agent dist; `start` guarantees Claude Code's. Upgrades are deliberate: `refresh` writes the newer version to `node/versions.local.env` in the data folder, which wins over the pin in `versions.env`, and a running project picks it up via **Update** in its ⚙ window's Agents section, or `project update-agent`, which deploys the cached agents into the project's own terminal and every running box live (no recreate; Claude Code's editor extension is reinstalled too), on every project type.
+A DIND project requires a pulled agent dist; `start` guarantees Claude Code's. Upgrades are deliberate: `refresh` writes the newer version to `node/versions.local.env` in the data folder, which wins over the pin in `versions.env`, and a running project picks it up via **Update agents** in its ⚙ window's Agents section, or `project update-agent`, which deploys the cached agents into the project's own terminal and every running box live (no recreate; Claude Code's editor extension is reinstalled too), on every project type.
 
 **3. Browser UI**. Choose the master password, once:
 
