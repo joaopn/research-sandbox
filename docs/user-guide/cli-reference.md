@@ -81,7 +81,7 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --style <style>            Writing style the project's agent starts on: none (default), academic, direct, terse, stop-slop, humanizer or one of your own (`style list`)
 --skills <ids>             The skills of RS's collection the project starts with, comma-separated (`skill list`); "" for none
                            (default: those of the project's type). Only for a workflow with its own inner Docker
---[no-]block-own-web       (dev, researcher, companion, lab) Turn off Claude Code's own web search and page fetch, for
+--[no-]block-own-web       (dev, researcher, companion, lab) Turn off the agent's own web search and page fetch, for
                            the session and every subagent (default: on when search is switched on; refused while
                            it is off). Connect the agent to the service with `mcp wire <name> --set search`, or it
                            has no web. `project update` takes it too, alone or with the one below

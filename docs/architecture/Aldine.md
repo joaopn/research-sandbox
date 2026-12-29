@@ -80,7 +80,7 @@ The helper has a shell and a file reader, and no Aldine tools. How the check rea
 
 | | Bibliography pass | Helper under Claude Code | Helper under pi |
 |---|---|---|---|
-| Block off, not connected | Runs, on the open index | Claude's own web search and page fetch | No web search: it reads sources through the open indexes and the addresses it knows, and looks for references in the indexes only |
+| Block off, not connected | Runs, on the open index | Claude's own web search and page fetch | No web search, though pi's session has one: it reads sources through the open indexes and the addresses it knows, and looks for references in the indexes only |
 | Block off, connected | Runs, on the open index | Claude's own web search and page fetch | The open indexes first, with the search service as its web search |
 | Block on, connected | Does not run | The search service only | The search service only |
 | Block on, not connected | Does not run | No web: it judges from the copies it already has and marks the rest as not checkable | No web: it judges from the copies it already has and marks the rest as not checkable |
