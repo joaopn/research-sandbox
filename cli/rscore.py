@@ -12513,6 +12513,8 @@ _AGENT_INSTALL = {
             {"path": f"local/share/pi-agent/{_PI_SETTINGS_HEAL}", "content": None},  # → _pi_settings_heal_source
             # The question picker, loaded by the rules extension from beside it.
             {"path": "local/share/pi-agent/rs/rs-ask.ts", "content": None},  # → _rs_ask_source
+            # The web search, loaded the same way.
+            {"path": "local/share/pi-agent/rs/rs-web.ts", "content": None},  # → _rs_web_source
         ],
         "built_check": [
             "share/pi-agent/pi/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
@@ -12759,13 +12761,27 @@ def _rs_ask_source(pins: dict) -> str:
         die(f"the pi question picker is missing: {_RS_ASK_SRC} ({e})")
 
 
+# The web search the rules extension loads from beside itself; without a version
+# of its own, like the question picker.
+_RS_WEB_SRC = SCRIPT_DIR / "container" / "pi" / "rs-web.ts"
+
+
+def _rs_web_source(pins: dict) -> str:
+    """The web search's source, copied into the dist verbatim."""
+    try:
+        return _RS_WEB_SRC.read_text()
+    except OSError as e:
+        die(f"the pi web search is missing: {_RS_WEB_SRC} ({e})")
+
+
 # Bound by PATH, not list position: a row added or dropped must not shift a
 # callable onto the wrong file (and an unknown path is a KeyError at import).
 _PI_FILE_CONTENT = {"pi/settings.json": _pi_settings_json,
                     "local/share/pi-agent/rs/rs-rules.ts": _rs_rules_source,
                     f"local/share/pi-agent/{_PI_SUBAGENTS_DIR}/package.json": _pi_subagents_wrapper,
                     f"local/share/pi-agent/{_PI_SETTINGS_HEAL}": _pi_settings_heal_source,
-                    "local/share/pi-agent/rs/rs-ask.ts": _rs_ask_source}
+                    "local/share/pi-agent/rs/rs-ask.ts": _rs_ask_source,
+                    "local/share/pi-agent/rs/rs-web.ts": _rs_web_source}
 for _f in _AGENT_INSTALL["pi"]["files"]:
     _f["content"] = _PI_FILE_CONTENT[_f["path"]]
 del _f   # a module global would ride `from rscore import *`
@@ -13847,7 +13863,8 @@ def _refuse_switches_of_other_kind(chosen: "dict[str, str]", tracking: bool,
 # as booleans, under the names of the request fields that set them, written at
 # every create of those types, by update, and once at the start of a project
 # made before them (_settle_agent_limits). `block_own_web`: the agents' own web
-# is off (Claude Code's WebSearch and WebFetch), whatever they are wired to.
+# is off (Claude Code's WebSearch and WebFetch, pi's web_search), whatever they
+# are wired to.
 # `block_handmade_subagents`: a subagent that RS did not install and that is
 # not built into the agent is refused. The kit's installer applies both
 # (_harness_limits_env).

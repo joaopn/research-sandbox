@@ -84,9 +84,8 @@
 #     agents/doer.md, agents/checker.md, skills/harness/{…same…},
 #     skills/rs-test/{…same…}, skills/rs-style/{…same…}, the collection's
 #     skills/<id>/ as for Claude (its record: rs-skills); agents/analyst.md
-#     only when RS_HARNESS_SUBAGENTS is 1 (pi has no surveyor yet: it has no
-#     web search of its own), with the search service's line under
-#     RS_HARNESS_BLOCK_WEB 1 as for Claude;
+#     only when RS_HARNESS_SUBAGENTS is 1 (pi has no surveyor yet), with the
+#     search service's line under RS_HARNESS_BLOCK_WEB 1 as for Claude;
 #     agents/source-checker.md and skills/paper-check/{SKILL.md,bibpass.py}
 #     only when RS_HARNESS_PAPER_CHECK is 1, noted (rs-skills) and removed as
 #     for Claude (the role names each wired search
@@ -107,7 +106,11 @@
 #     and there too, with RS_HARNESS_ASK_USER 1,
 #       ~/.local/share/pi-agent/rs/ask-user — an empty file: while it is there,
 #       the extension gives pi its question picker. Otherwise it is removed, by
-#       name
+#       name;
+#     and there too, with RS_HARNESS_BLOCK_WEB 1,
+#       ~/.local/share/pi-agent/rs/web-block — an empty file: while it is there,
+#       the extension gives pi no web search. Without the block it is removed,
+#       by name
 #   A doer or checker with a chosen agent (RS_HARNESS_DOER_AGENT /
 #     RS_HARNESS_CHECKER_AGENT) runs on that agent whichever one the session
 #     runs on: that agent's role file is as above, and
@@ -139,8 +142,8 @@
 #     rs-style.md, an agent not wired to Aldine rs-aldine.md and, without the
 #     web block, an agent wired to neither search server rs-search.md, each
 #     that one file, by name; beside them only the surveyor, a role file and
-#     rs-role, RS's own deny entries, hooks, handmade-block files and
-#     ask-user above, the subagents' model RS wrote and a collection skill are
+#     rs-role, RS's own deny entries, hooks, handmade-block files, ask-user
+#     and web-block above, the subagents' model RS wrote and a collection skill are
 #     ever removed. A skill that is no longer on goes in three steps: the files
 #     its record lists, by name, then the sub-folders those paths name, then the
 #     skill's folder, each folder only when it is empty (a file the kit no
@@ -1268,8 +1271,8 @@ if [ "$HAS_PI" = 1 ]; then
     paper_check_state "$PI_DIR/skills" "$PI_DIR/rs-skills" "$PI_DIR/agents/source-checker.md"
     if [ "$PC_HERE" = 1 ]; then
         # pi's source-checker: pi's file reader and shell, and the wired
-        # search servers (pi has no web search of its own, and gives a child
-        # no MCP server it does not name), in the background, with pi's own
+        # search servers (pi gives a child no tool and no MCP server it does
+        # not name), in the background, with pi's own
         # project context off: its text is all it needs, and RS's rules
         # extension hands a child of this name none of the session's rules.
         PI_SC_MCP=
@@ -1318,6 +1321,12 @@ if [ "$HAS_PI" = 1 ]; then
         put "$PI_RS_DIR/ask-user" </dev/null || FAILED=1
     else
         remove "$PI_RS_DIR/ask-user"
+    fi
+    # The web block, for the extension: the file's presence turns pi's web search off.
+    if [ "$BLOCK_WEB" = 1 ]; then
+        put "$PI_RS_DIR/web-block" </dev/null || FAILED=1
+    else
+        remove "$PI_RS_DIR/web-block"
     fi
     # The deployed extension's version is its first line (`// rs-rules v<ver>`).
     # Absent: pi is not deployed here yet, nothing is reported.

@@ -1,4 +1,4 @@
-// rs-rules v0.16.0
+// rs-rules v0.17.0
 //
 // Claude Code's rules capability for pi, one-to-one, as an RS-owned extension.
 // Shipped inside the pi dist (share/pi-agent/rs/rs-rules.ts) and named from the
@@ -101,6 +101,13 @@
 // session the user talks to; a subagent, print mode and RPC mode never get it.
 // The file missing or broken warns, and everything else here goes on.
 //
+// And a web search, the tool `web_search`, from the file beside this one
+// (WEB_EXTENSION): registered at session start in every session, print mode and
+// subagents included, unless RS's installer has laid the file WEB_BLOCK_MARKER
+// here (the project blocks the agents' own web). A subagent whose definition
+// names its tools gets it only when they name it. The file missing or broken
+// warns, and everything else here goes on.
+//
 // Every handler is wrapped: a failure warns and returns nothing (a thrown
 // tool_call handler would BLOCK the tool — the catch is load-bearing). The
 // block on handmade subagents alone refuses the launch when it fails.
@@ -113,7 +120,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const RS_RULES_VERSION = "0.16.0";
+export const RS_RULES_VERSION = "0.17.0";
 
 // The system-prompt SECTION the launch rules ride in (pi wraps it as
 // `<project_rules>…</project_rules>`). A section, never a returned
@@ -154,6 +161,10 @@ export const SUBAGENTS_API = path.join("node_modules", "pi-subagents", "bundle",
 // while the project has it. Both beside this one.
 export const ASK_USER_EXTENSION = "rs-ask.ts";
 export const ASK_USER_MARKER = "ask-user";
+// The web search (see the header): its file, and the file RS's installer lays
+// while the project blocks the agents' own web. Both beside this one.
+export const WEB_EXTENSION = "rs-web.ts";
+export const WEB_BLOCK_MARKER = "web-block";
 // Set on the process by an instance that has a UI, to a function showing a
 // warning on that UI. A foreground subagent runs inside its parent's process
 // without a UI, and its stderr is the parent's screen: when this is set, an
@@ -1701,6 +1712,15 @@ export default function rsRules(pi: ExtensionAPI) {
     mod.default(pi);
   };
 
+  const registerWebSearch = async () => {
+    const self = selfPath();
+    if (!self) return;
+    const dir = path.dirname(self);
+    if (isFile(path.join(dir, WEB_BLOCK_MARKER))) return;
+    const mod = await import(path.join(dir, WEB_EXTENSION));
+    mod.default(pi);
+  };
+
   const rediscover = (ctx: ExtensionContext) => {
     const r = findProjectRoot(ctx.cwd, home);
     discoveryRoot = realpathOrNull(r) ?? r;
@@ -1834,6 +1854,7 @@ export default function rsRules(pi: ExtensionAPI) {
     guarded("mcp", () => syncAncestorMcp(ctx));
     await guardedAsync("subagent registration", () => registerForChildren(ctx));
     await guardedAsync("question picker", () => registerAskUser(ctx));
+    await guardedAsync("web search", () => registerWebSearch());
   });
 
   // pi emits this on the old instance before session_start on the new one
