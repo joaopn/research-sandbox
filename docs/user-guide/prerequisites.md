@@ -5,7 +5,8 @@ nav_order: 3
 ---
 # Prerequisites
 
-- [Docker](https://www.docker.com/) Engine 29.0 or newer, with Compose v2 (`docker compose`, 2.33.1 or newer); `research start` refuses older versions and says which it found
+- [Docker](https://www.docker.com/) Engine 29.0 or newer, with Compose v2 (`docker compose`, 2.33.1 or newer). `research start` refuses an older Engine and says which it found; it does not check the machine's Compose
+- To [install without a checkout](install-without-checkout.md): a 64-bit Intel or AMD machine (amd64), the only kind the published images are for
 - [Python](https://www.python.org/) 3.9+ (`research.py` is stdlib-only — conda, pyenv, system Python, anything works)
 - An ordinary user account that may use Docker. RS does not run as root, and `research start` refuses it, with `sudo` too. The user inside every project and box gets your user and group ids, so the files a project writes are yours on the host
 - For Claude Code: an [Anthropic Claude](https://www.anthropic.com/) subscription (Pro/Team or API access). For pi: an API key from [OpenRouter](https://openrouter.ai/) or another provider — no Claude subscription needed. Either way you sign in *inside* the project; there are no host-side API keys

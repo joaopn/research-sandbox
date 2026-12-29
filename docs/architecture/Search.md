@@ -118,7 +118,7 @@ Each search gets its own browsers. For each tier switched on, the service starts
 
 A file a browser downloads (a publisher's PDF, say) arrives as a file of the search, like one the page fetch saved, and the same rule says whether the agent that asked gets it ([The files an agent gets](#the-files-an-agent-gets)). A download whose file name the service does not accept is not listed; the outcome says a download was dropped and why, rather than renaming it.
 
-The cost: the runner's first Turn on builds and stages two more images, about 2.3 GB, so it takes longer; the stealth browser is a download on top; and every running search holds the memory of its browser containers (measured: about 90–100 MB each while idle, and after the first page about 200 MB for Chromium and 600 MB for camoufox) while it runs, whether or not it opens a page. Some sites stay blocked at every tier: measured on 21 literature sites, a page came through for 6 with the browser and 12 with the stealth browser. For a site that blocks the host's address itself, there is the VPN version (below).
+The cost: the runner's first Turn on builds and stages two more images, about 2.1 GB, so it takes longer; the stealth browser is a download on top; and every running search holds the memory of its browser containers (measured: about 90–100 MB each while idle, and after the first page about 200 MB for Chromium and 600 MB for camoufox) while it runs, whether or not it opens a page. Some sites stay blocked at every tier: measured on 21 literature sites, a page came through for 6 with the browser and 12 with the stealth browser. For a site that blocks the host's address itself, there is the VPN version (below).
 
 ## The VPN version
 

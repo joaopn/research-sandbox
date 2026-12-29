@@ -7,7 +7,7 @@ nav_order: 16
 
 ### RS does not start
 
-`python research.py start` prints the error and ends with a non-zero exit code. The same error is the last line of `docker logs rs-broker`. Correct what it names, then run `start` again.
+`python research.py start` prints the error and ends with a non-zero exit code. When that start made or restarted RS's container, the error is also the last line of `docker logs rs-broker`. Correct what it names, then run `start` again.
 
 ### MCP not reachable
 

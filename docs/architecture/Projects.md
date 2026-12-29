@@ -175,7 +175,7 @@ A project whose files were moved to another data folder keeps a container that p
 
 **An Update keeps the user's installs by default, and copies files but reinstalls packages.** An Update is how RS's changes arrive, so it should not cost the user their tools. A file goes from container to container without being unpacked on the host, since the project's agent controls everything in it. `apt` packages are spread over system folders that also hold the image's own, so they are installed again by name. RS's own files are never taken from the previous container, so an Update still brings all of RS's changes. The cost is a longer Update, one that fails when a package cannot be had again, and that an install which broke the project, or was put there by something hostile, comes along until the box is unticked.
 
-**A project made by an older RS is refused at Start, not converted.** Its container lacks what a plain start needs, so Start says to update it, and changes nothing. Its Update brings it over. The cost is one Update per project after such a change.
+**A project made by an older RS is refused at Start, not converted.** Its container lacks what a plain start needs, so Start says to update it, and changes nothing. Its Update brings it over, except a project without a `container.json`, which cannot be updated either. The cost is one Update per project after such a change.
 
 **No host credentials enter a project.** A project starts empty and its agent is signed in once inside it. The cost is one sign-in per project.
 

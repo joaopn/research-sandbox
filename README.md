@@ -103,7 +103,7 @@ python research.py start            # builds the images, starts RS and its web i
 python research.py broker passwd    # sets the master password, once
 ```
 
-Open https://localhost:7777. The [install guide](https://joaopn.github.io/research-sandbox/docs/user-guide/install.html) covers settings and updates.
+Open https://localhost:7777. The [install guide](https://joaopn.github.io/research-sandbox/docs/user-guide/install.html) covers settings and updates. RS can also be [installed without a checkout](https://joaopn.github.io/research-sandbox/docs/user-guide/install-without-checkout.html), from its published images.
 
 ## License
 

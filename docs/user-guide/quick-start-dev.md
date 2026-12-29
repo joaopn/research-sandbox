@@ -29,7 +29,7 @@ More: [Parts](../architecture/Dev-lane.md#parts).
 
 ## 2. Create the project
 
-1. Click **New Project** at the bottom of the sidebar, then the **dev** card in the **Base** group.
+1. Click **New Project** at the bottom of the sidebar, then the **dev** card in the **Development** group.
 2. Under **GitHub repo (https)**, paste the repository's address, for example `https://github.com/<you>/<repo>`.
 3. Under **Branch**, type the branch the agent starts from, for example `main`. It must exist on GitHub.
 4. Leave **GitHub PAT (secret)** empty for a public repository. A private one needs a GitHub token that can read it.

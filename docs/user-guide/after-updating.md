@@ -5,6 +5,8 @@ nav_order: 20
 ---
 # After updating RS
 
+**0.11 is a breaking release.** An installation or a project made by an earlier version is not carried over: set it up anew ([Install](install.md)).
+
 An update to RS's own code (a `git pull`) takes effect in two steps, in this order:
 
 | Part of RS | Brought live by |
@@ -13,7 +15,7 @@ An update to RS's own code (a `git pull`) takes effect in two steps, in this ord
 | What a project gets from RS: its container's image, its instructions, the working-mode and test-policy files, the box tool, the downloads | **Update** the project (⚙ → Project), running or stopped |
 | One download alone, without a rebuild | **Pull** on its row under Host → Software, or a command such as `python research.py agent pull --agent pi`; then **Update** each project that uses it. For an agent, Update in the project's ⚙ → Agents is enough, which deploys it without a new container |
 
-**Installed [without a checkout](install-without-checkout.md)?** The first step is then to change the version in the compose file and deploy it again, which downloads the images of that version. The second is the same. Where a section below says `python research.py start --rebuild`, do that instead.
+**Installed [without a checkout](install-without-checkout.md)?** The first step is then to change the version in the compose file and deploy it again, which downloads the images of that version, and then to press **Pull** on each row under Host → Software that reads "stale — re-pull". The second is the same.
 
 The cost is the rebuild time and one Update per project, which interrupts the work running in it. During the rebuild the browser UI goes away for a moment, and open terminals and editor tabs are cut; the projects keep running. Searches that run or wait end when the runner changed. While RS works on something, such as a create or a review, the rebuild is refused and names it: run it again afterwards.
 
@@ -50,126 +52,6 @@ A `researcher` or `companion` project needs its image to carry the memory comman
 
 A start of all projects at once (`python research.py project start --all`) leaves out those whose container is gone. [Projects](../architecture/Projects.md) says when such a start is refused.
 
-## Once: the update that runs RS in a container
+## MCP servers run from a package
 
-RS's commands and the broker now run in a container of their own, `rs-broker`, which `python research.py start` brings up with the browser UI.
-
-1. Before the `git pull`, stop the old broker: `python research.py broker stop`.
-2. After it, remove the containers the earlier version made: `docker rm -f rs-router rs-webui rs-research-viewer`. The projects keep running; their connections are cut until RS is up again.
-3. If `RS_CACHE`, `RS_DATASETS` or a folder for the services' data is outside the data folder, add it to `compose.override.yaml` ([Install](install.md)).
-4. Run `python research.py start --rebuild`.
-
-These have changed:
-
-- `broker start`, `broker stop` and `broker status` are gone. The broker starts with RS.
-- `webui start` no longer takes an address or a port. Set `WEBUI_BIND` and `WEBUI_PORT` in `.env` and run `start`.
-- A file or folder given to a command has to be in RS's data, cache or datasets folder. A project created earlier with `--mount` on a folder elsewhere no longer starts or updates.
-
-## Once: the update that makes four images smaller
-
-An MCP server that RS runs from a package is not started after this update; its row under Services → MCP says so. Press **Update** on that row once: it installs the package again.
-
-## Once: the update that takes the stealth browser out of the images
-
-The search service's [stealth browser](../architecture/Search.md#the-browser-tiers) is no longer part of RS's images. It is a download of about 1.3 GB, made when you ask for it, and kept when the runner is restarted, updated or turned off.
-
-Run `python research.py start --rebuild`, as in the table above. The runner's container is made anew once: running and waiting searches and reviews end, and projects stay connected. What you see then depends on what was saved under Services → Search → Settings:
-
-| Before the update | After it |
-|---|---|
-| You had saved the searcher's settings with **Stealth browser** on | It is still on, but the browser is not downloaded yet. Press **Restart** under Services → Runner, which downloads it as its last step and says so first, or **Save** in the searcher's settings. Until that has finished, searches run without it |
-| You had never saved the searcher's settings, or not since the two browser switches exist | **Stealth browser** was on and now reads as off. To use it, switch it on and press **Save**, which asks before it downloads the browser |
-| You had switched it off | Nothing changes |
-
-## Once: the update that gives the router's image a fixed name
-
-The router's image is now named `rs-router`, like RS's other images. The first `python research.py start` after this update makes a new router container from it, which cuts the open connections of running projects once; RS then points each running project at the new router. The image under its earlier name, which came from the name of the checkout's folder, stays on the machine unused.
-
-## Once: the update that lets RS run under any user id
-
-The user inside every project and box now gets the user and group ids of the user RS runs as. Before, that user always had id 1000, and RS worked only for an operator with the same id. RS still does not run as root.
-
-1. Run `python research.py start --rebuild`. Until then, creating and updating a project is refused with a message that names Rebuild all, and nothing about the project is changed. Adding a box to a project that does not hold a box image yet is refused the same way.
-2. **Update** each project. A project you have not updated keeps working, and its Start and Stop work as before.
-
-In an updated project, a `docker exec` that names no user runs as root; [Debugging](debugging.md#a-command-in-a-project-or-box-from-the-host) shows how to name the user.
-
-## Once: Sysbox 0.7.2 or newer
-
-If the machine has Sysbox, it has to be 0.7.2 or newer: older versions have published security holes that let root in a project take over the machine. RS does not check the version. To update it, follow [Updating Sysbox](#updating-sysbox).
-
-## Once: the update that makes Start a plain start
-
-Start used to give a project with an inner Docker (DIND) a new container every time. It now runs the same container again, in seconds, with everything in it kept: installs outside `/workspace`, the inner Docker and the boxes that were running. RS's own changes arrive with the project's **Update** instead.
-
-A single-container project (such as `sandbox`) follows the same rule: it used to take RS's instructions at every start, and a new container when its app's version or its folders had changed. All of that now comes with its Update, which it had no button for before.
-
-These projects need one Update each before they can start again: every DIND project made before this, and a single-container project made before RS moved its helper commands (November 2026) that was not started since. Other single-container projects start without one.
-
-1. Run `python research.py start --rebuild`.
-2. For each of these projects, open ⚙ → Project and press **Update**. It works on a stopped project, and the project runs afterwards. On a host with Sysbox, a DIND project's first Update copies its images into its inner Docker once more, which takes a few minutes.
-
-Until its Update, such a project's Start is refused with "This project was made by an older version of RS. Update it to bring it to the current version.", and nothing about it is changed. Projects that are running keep running.
-
-## Once: the update that blocks links to the Anthropic account
-
-Each project and each Claude box now has a switch, **Block links to the Anthropic account**, on by default. A project created before this update is blocked from its next Update, and a box from its next run: Claude there loses your claude.ai connectors, Remote Control, Claude in Chrome and claude.ai artifacts. To keep them, open the project's ⚙ window, Agents section, and choose **Allow** on the project's row or the box's row. Claude sessions started afterwards have them again. A project that already exists gets the block on claude.ai artifacts at its next Update, while the block is on.
-
-## Once: the update that blocks auto mode
-
-Each project and each Claude box now has a switch, **Block auto mode**, on by default. Claude Code can offer to switch to its auto mode; accepting made auto mode the default of every later session, and bypass was no longer offered. While the switch is on, Claude Code does not offer auto mode, and a saved auto mode is set back to bypass.
-
-Run `python research.py start --rebuild`, as in the table above. A project created before this update follows at its next **Start**; it needs no Update for it. Its boxes follow only after the project's next **Update**, because the tool that starts boxes lives inside the project; until then a box has no row for auto mode in the ⚙ window, and adding a box with auto mode allowed is refused with a request to update the project. The change reaches Claude sessions started afterwards: close a session that is in auto mode and resume it. To use auto mode, open the project's ⚙ window, Agents section, and choose **Allow** on the row **Auto mode**, or on the box's row.
-
-## Once: the update that makes the web block a choice
-
-Dev, researcher, companion and lab projects now have two tickboxes in their ⚙ window, under Agents: **Block the agent's own web search** and **Block handmade subagents**. At its next Update, a researcher or lab project whose agent is connected to `search` keeps its own web blocked, as it was; every other project starts with both unticked. The block no longer ends when search is switched off or disconnected. To give such an agent its own web back, untick the box.
-
-## Once: the update that lets searches run on pi
-
-Run `python research.py start --rebuild`, as in the table above. Then **Searcher** under Services → Search → Settings can use Claude Code or pi. Your saved settings stay and mean Claude Code.
-
-## Once: the update that brings accounts
-
-The security review and the search service sign in with accounts, which you add under Services → Accounts. The tokens and API keys you stored for them before are not read, so reviews and searches refuse until their account is added:
-
-1. Run `python research.py start --rebuild`, as in the table above.
-2. Under Services → Accounts, add the Claude token (run `claude setup-token` in a project's terminal tab), or the API key of each provider you use with pi.
-3. Press **Delete these files** there. It removes the files with the older tokens and keys.
-
-The agent and model you chose for searches and for reviews stay.
-
-How many searches run at once is set on the account now, 2 for a new one. The number you had under Services → Search → Settings is not carried over: set **runs at once** on the account's row.
-
-Three host commands are gone: `research dev reviewer-token`, `research search token` and `research search token-clear`. `research accounts` replaces them.
-
-## Once: the update that runs security reviews on the runner
-
-A security review now runs on the same service as searches, the runner, so the runner has to be on. Run `python research.py start --rebuild`, as in the table above. If the runner is off, turn it on under Services → Runner.
-
-Reviews now count toward the account's **runs at once**, together with searches. Raise that number under Services → Accounts to run more of them at a time.
-
-The network reviews used before, `rs-reviewer`, is removed at the next `python research.py start`.
-
-## Once: the update that gives the runner its own page
-
-The service that searches and reviews run on is now called the runner. It is turned on, off, updated and restarted under Services → Runner, no longer under Services → Search → Settings. Run `python research.py start --rebuild`, as in the table above. An installation where search was on needs nothing more and stays connected. After you turn the runner off and on, switch search on again, on the same page, and tick it again for each project and box under Services → MCP.
-
-`research search on | off` now only switches search; `research runner on | off` turns the runner on and off.
-
-## Once: the update that holds boxes back at start
-
-A project with an inner Docker now keeps everything in that Docker offline at each start until its route through the router and its inner guard are in place. The project image has to carry this, so after the update, rebuild the images once: `python research.py start --rebuild`. Until then, creating or starting such a project is refused with a message that names Rebuild all, and nothing about the project is changed. An image build on images from before 2026-12-19 is refused until then as well, saying that the builder's inner firewall is not in place. Projects that are running keep running. Single-container projects are not affected.
-
-## Once: the update that stops tracking `.env`
-
-`.env` used to be part of the repository. It is now ignored, so your settings stay on your machine. Pulling that update deletes an unchanged `.env`, and the next `python research.py start` writes a fresh one from `.env.example`. A `.env` you edited stops the pull with an error about local changes. In every case, keep a copy and put it back after the pull, in the folder you cloned RS into:
-
-```sh
-cp .env .env.keep
-git checkout -- .env
-git pull
-mv .env.keep .env
-```
-
-A clone made after this update never needs this.
+After an update that changed RS's image for them, an MCP server that RS runs from a package does not start again once it has stopped, for example after a reboot. Press **Update** on its row under Services → MCP, which installs the package again.

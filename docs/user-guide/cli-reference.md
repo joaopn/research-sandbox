@@ -9,7 +9,7 @@ The complete `research.py` surface. Every subcommand also has `--help`; this is 
 
 `start`, `stop`, `images list`, `images build` and `webui cert-tailscale` run on the machine. Every other command runs in RS's container, `rs-broker`, so RS has to be running; `docker exec -it rs-broker research …` is the same command without Python on the machine.
 
-Every command needs `RS_DATA` in `.env` ([Install](install.md)) and stops with an error without it, except `images list` and `images build`. `<data>` below stands for that folder. Settings go in `.env`: of those given in the shell, only `RS_GITHUB_PAT` and `RS_GITHUB_SSH_KEY_FILE` reach a command.
+Every command needs `RS_DATA` in `.env` ([Install](install.md)) and stops with an error without it, except `images list` and `images build`. `<data>` below stands for that folder. Settings go in `.env`: of those given in the shell, only `RS_GITHUB_PAT` and `RS_GITHUB_SSH_KEY_FILE` reach a command, and an `RS_DATA` exported there wins over the one in `.env` at `start`.
 
 A file or folder given to a command has to be in RS's data, cache or datasets folder, named by its absolute path.
 
@@ -30,7 +30,10 @@ images list                        Print the images RS builds, in build order: n
 images build [<image>...]          Build the named images, or all of them, in that order; stops at the first that
                                    fails. Starts no container; needs no .env and no data folder. Uses the versions
                                    in versions.env, not the ones changed on this installation
-images versions                    Print current image version pins (from versions.env)
+images versions                    Print current image version pins: versions.env, with the versions changed on this
+                                   installation applied
+images outdated                    Look up the newest release of each pin and print it beside the current one; for a
+                                   pin it cannot look up, print where to check. Changes nothing
 ```
 
 ### Project lifecycle
@@ -141,7 +144,7 @@ webui  stop                        Remove it until RS next starts
 webui  status | import | cert-tailscale
 ```
 
-The browser UI and the broker come up with `research start`. The address and port are `WEBUI_BIND` and `WEBUI_PORT` in `.env`. With `WEBUI=off` there, `start` leaves the browser UI out, and removes one that is running.
+The browser UI and the broker come up with `research start`. The address and port are `WEBUI_BIND` and `WEBUI_PORT` in `.env`. With `WEBUI=off` there, `start` leaves the browser UI out, and removes one that is running; `webui start` still brings it up, until the next `start`. With that setting, a certificate from Tailscale is not renewed.
 
 `cert-tailscale` stages a Tailscale certificate for the browser UI and also turns on its automatic renewal: from then on `research start` asks Tailscale for a newer certificate and installs it. An install whose Tailscale certificate was staged before this release runs `cert-tailscale` once to turn renewal on.
 

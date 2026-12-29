@@ -36,7 +36,7 @@ services:
 python research.py start
 ```
 
-Builds all container images, starts RS's own container (**`rs-broker`**), which brings up the router, the browser UI and the shared services, and auto-caches the agent + editor dists if absent. RS comes back by itself after a reboot. Idempotent — re-run anytime, and after every change in `.env`, which takes effect only then; add `--rebuild` after a `git pull` or an edit of RS's code; it also pulls again each download that is stale. The image tree is layered so a rebuild only cascades where it must (a no-DIND base → the sysbox-DIND base → flavor leaves). Pins live in `versions.env` (`research images versions`).
+Builds all container images, starts RS's own container (**`rs-broker`**), which brings up the router, the browser UI and the shared services, and auto-caches the agent + editor dists if absent. RS comes back by itself after a reboot. Idempotent — re-run anytime, and after every change in `.env`, which takes effect only then; add `--rebuild` after a `git pull` or an edit of RS's code; it also pulls again each download that is stale. The image tree is layered so a rebuild only cascades where it must (a no-DIND base → the sysbox-DIND base → flavor leaves). Pins live in `versions.env`; `research images versions` prints them, with the versions `refresh` changed on this installation.
 
 **2. Agent + editor dists** (auto on `start`):
 
@@ -47,7 +47,7 @@ python research.py agent show | pull | refresh [--agent claude|pi]   # the agent
 python research.py editor show | pull | refresh                      # the code-server editor dist
 ```
 
-A DIND project requires a pulled agent dist; `start` guarantees Claude Code's. Upgrades are deliberate: `refresh` bumps the `versions.env` pin, and a running project picks it up via **Update** in its ⚙ window's Agents section, or `project update-agent`, which deploys the cached agents into the project's own terminal and every running box live (no recreate; Claude Code's editor extension is reinstalled too), on every project type.
+A DIND project requires a pulled agent dist; `start` guarantees Claude Code's. Upgrades are deliberate: `refresh` writes the newer version to `node/versions.local.env` in the data folder, which wins over the pin in `versions.env`, and a running project picks it up via **Update** in its ⚙ window's Agents section, or `project update-agent`, which deploys the cached agents into the project's own terminal and every running box live (no recreate; Claude Code's editor extension is reinstalled too), on every project type.
 
 **3. Browser UI**. Choose the master password, once:
 

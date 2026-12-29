@@ -5,7 +5,7 @@ nav_order: 4.5
 ---
 # Install without a checkout
 
-On a machine with [Docker](prerequisites.md), one compose file installs RS from its published images, with no clone of the repository and no Python. The other way is to [run RS from a checkout](install.md).
+On a machine with [Docker](prerequisites.md), one compose file installs RS from its published images, with no clone of the repository and no Python. The images are for 64-bit Intel and AMD machines (amd64) only. The other way is to [run RS from a checkout](install.md).
 
 **1. The file.** Paste it as a stack in Portainer, or save it as `compose.yaml` in an empty folder:
 
@@ -32,7 +32,7 @@ services:
       - {type: bind, source: *data, target: *data, bind: {create_host_path: true}}
 ```
 
-Set `RS_DATA` to an absolute path. A folder that does not exist is made. To open RS from another machine, set `WEBUI_BIND` to this machine's address on that network. The other [settings](install.md) go under `environment:` too.
+Set `RS_DATA` to an absolute path. A folder that does not exist is made. To open RS from another machine, set `WEBUI_BIND` to this machine's address on that network. The other [settings](install.md) go under `environment:` too. A folder outside the data folder that one of them names also needs a line under `volumes:`, with the same path on both sides, such as `- /mnt/disk/rs-cache:/mnt/disk/rs-cache`.
 
 **2. The first start.** Deploy the stack, or run this in the folder:
 
@@ -40,7 +40,7 @@ Set `RS_DATA` to an absolute path. A folder that does not exist is made. To open
 docker compose up -d
 ```
 
-The first start downloads about 2 GB. The browser UI answers when it has finished; `docker logs -f rs-broker` shows how far it is.
+The first start takes about 20 minutes and downloads about 2 GB of images. The browser UI answers when it has finished, though `rs-broker` reads "healthy" before that; `docker logs -f rs-broker` shows how far it is.
 
 **3. The password.** Choose the master password, once:
 
@@ -54,9 +54,10 @@ Then open `https://localhost:7777`, accept the self-signed certificate, and set 
 
 ## Updating
 
-Change the version in the file's `image:` line and deploy it again. When the browser UI is back, press **Update** on each project (⚙ → Project). [After updating RS](after-updating.md) says what an Update does.
+Change the version in the file's `image:` line and deploy it again. This ends the jobs RS is running, such as a create, an Update or a review, so wait until they have finished. When the browser UI is back, press **Pull** on each row under Host → Software that reads "stale — re-pull", then **Update** on each project (⚙ → Project). [After updating RS](after-updating.md) says what an Update does.
 
 ## What is different
 
-- A command that these pages write as `python research.py …` is `docker exec -it rs-broker research …`.
+- A command that these pages write as `python research.py …` is `docker exec -it rs-broker research …`, except after a changed setting: deploy the file again instead of running `start`.
+- `docker exec -it rs-broker research stop` leaves RS's own container running. Stop it too, with `docker stop rs-broker`.
 - There is no certificate from Tailscale: `webui cert-tailscale` needs a checkout.

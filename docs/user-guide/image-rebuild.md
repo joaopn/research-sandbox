@@ -33,9 +33,9 @@ It builds the images, then pulls again each [download](after-updating.md) that i
 
 ```bash
 python research.py images build                      # all 18
-python research.py images build rs-router rs-webui   # only these
+python research.py images build rs-broker rs-router  # only these
 ```
 
-This builds and does nothing else: no container is started, restarted or updated, and no download is renewed. It covers the images Rebuild all leaves out: the router's (`rs-router`), the browser UI's (`rs-webui`), the runner's (`rs-search` and the four beside it) and that of RS's own container (`rs-broker`). It needs no `.env` and no data folder, so it also works on a fresh clone. After it builds `rs-router`, the next `start` can make a new router container, which cuts the open connections of running projects once; after it builds `rs-broker`, the next `start` restarts RS's container.
+This builds and does nothing else: no container is started, restarted or updated, and no download is renewed. It covers the images Rebuild all leaves out: the router's (`rs-router`), the browser UI's (`rs-webui`), the runner's (`rs-search` and the four beside it) and that of RS's own container (`rs-broker`). It needs no `.env` and no data folder, so it also works on a fresh clone. After it builds `rs-broker`, the next `start` restarts RS's container. Build `rs-broker` too when you build an edited `rs-router`, `rs-mcpgw`, `rs-mcp-runner` or `rs-search` image: `start` builds these again from the code in `rs-broker`, so an image built without it is replaced. A changed router gets a new container at that `start`, which cuts the open connections of running projects once.
 
 It uses the versions in `versions.env`. Versions you changed on this installation with **Refresh** are left out, so on an installation with such changes use `start --rebuild` for the images in the table above. `python research.py images list` prints the names; [Images](../architecture/Images.md) says what each is for.

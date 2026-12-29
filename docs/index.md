@@ -107,7 +107,7 @@ python research.py start            # builds the images, starts RS and its web i
 python research.py broker passwd    # sets the master password, once
 ```
 
-Open https://localhost:7777. The [install guide](user-guide/install.md) covers settings and updates.
+Open https://localhost:7777. The [install guide](user-guide/install.md) covers settings and updates. RS can also be [installed without a checkout](user-guide/install-without-checkout.md), from its published images.
 
 ## License
 

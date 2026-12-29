@@ -25,7 +25,7 @@ The programs agents work with (Claude Code, pi, the editor, the Reader) are not 
 | `rs-mcpgw` | The [MCP gateway](MCP-servers.md) | Python on Alpine Linux |
 | `rs-mcp-runner` | MCP servers RS runs from an npm or PyPI package | Python on Debian |
 | `rs-webui` | The [web interface](Browser-and-broker.md) | Python on Debian |
-| `rs-broker` | [RS's own container](Browser-and-broker.md): the `research` commands and the broker, with the whole checkout inside | Python on Debian |
+| `rs-broker` | [RS's own container](Browser-and-broker.md): the `research` commands and the broker, with RS's code and what its images are built from inside | Python on Debian |
 | `rs-search` | The [runner](Runner.md) | `rs-sandbox-dind` |
 | `rs-search-agent` | The agent of a search or a security review | Python on Debian |
 | `rs-search-browser` | The browser of a [search](Search.md) | Python on Debian |
@@ -48,7 +48,7 @@ Each is tagged `latest`. The versions of the programs inside them come from `ver
 
 `research images build` and the build of `rs-broker` read the checkout. Every other step runs in RS's own container and builds from the tree in its image, so a change of the checkout reaches an image only through `research start --rebuild`, which builds `rs-broker` first.
 
-`research images build` only builds. It starts and restarts nothing, and it needs no `.env` and no data folder, so it runs on a fresh clone with only Docker and Python. `research images list` prints the set. An image built on another one of the set needs that one on the machine: name both, or build all. After it builds `rs-router`, the next `research start` can make a new router container, which cuts the open connections of running projects once; after it builds `rs-broker`, the next `research start` restarts RS's own container.
+`research images build` only builds. It starts and restarts nothing, and it needs no `.env` and no data folder, so it runs on a fresh clone with only Docker and Python. `research images list` prints the set. An image built on another one of the set needs that one on the machine: name both, or build all. After it builds `rs-broker`, the next `research start` restarts RS's own container. The images a start builds every time (the table above) are built from the tree in `rs-broker`, so one of them built alone from a changed checkout is replaced: build `rs-broker` too. A changed router gets a new container at that start, which cuts the open connections of running projects once.
 
 It uses the versions the repository ships. A version you changed on this installation with **Refresh** (Host → Software) is used by all the other steps in the table and not by this command. To build with your own versions, use `research start --rebuild`.
 

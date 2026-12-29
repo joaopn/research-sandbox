@@ -26,7 +26,7 @@ flowchart TD
 
 The **webui** runs as the container `rs-webui`, connected to every project's network so it can reach each project container by name. It has no Docker socket. It reads the projects folder read-only for status figures, and sees one broker folder holding the broker's socket and the progress logs meant for display.
 
-**RS's own container** is `rs-broker`. Its image holds the whole tree. It is built from the checkout and described by `compose.yaml` at the root of the repository, or it is a published image in [a compose file of the user's](../user-guide/install-without-checkout.md). It has the machine's Docker socket, the machine's network, the data folder mounted under its own path, and every setting (from `.env`, or from that compose file) as its environment. It starts as root, drops to the operator's user and group ids for good, and only then runs RS's code. It refuses a data folder that belongs to another user.
+**RS's own container** is `rs-broker`. Its image holds RS's code and what RS's images are built from. It is built from the checkout and described by `compose.yaml` at the root of the repository, or it is a published image in [a compose file of the user's](../user-guide/install-without-checkout.md). It has the machine's Docker socket, the machine's network, the data folder mounted under its own path, and every setting (from `.env`, or from that compose file) as its environment. It starts as root, drops to the operator's user and group ids for good, and only then runs RS's code. It refuses a data folder that belongs to another user.
 
 **`research.py`** on the machine, in a checkout, is a small front. It starts and stops `rs-broker`, builds images, and asks Tailscale for a certificate, since these need the machine itself. Every other command it passes on to run in the container.
 
@@ -43,7 +43,7 @@ The **broker** runs in `rs-broker` as the operator's user. It listens on a unix 
 | `research stop` | Stopped last | Stopped | The router and the shared services stop; projects keep running |
 | `research webui stop` | Keeps running | Removed until RS next starts | Keep running |
 
-A start that fails, on a busy web interface port for example, leaves the container running and marked unhealthy. `research start` prints the error and ends with a failure, and the error is the last line of `docker logs rs-broker`.
+A start that fails, on a busy web interface port for example, leaves the container running and marked unhealthy. `research start` prints the error and ends with a failure, and when that start made or restarted the container, the error is also the last line of `docker logs rs-broker`.
 
 ## Reaching the web interface
 
@@ -51,7 +51,7 @@ The webui is published on one host address and port, by default `127.0.0.1:7777`
 
 All traffic is HTTPS. By default the webui generates a self-signed certificate covering `localhost` and the bind address, and regenerates it when the bind changes. A certificate issued by Tailscale can replace it and is never overwritten.
 
-The webui also publishes two port ranges on the same address. The **origin range** (default 10100–10199) gives each web surface inside a project its own port; the **pass-through range** (default 10200–10299) carries raw TCP. Behind a firewall, both ranges must be open.
+The webui also publishes two port ranges on the same address. The **origin range** (default 10100–10199) gives each web surface inside a project its own port; the **pass-through range** (default 10200–10299) carries raw TCP. Behind a firewall, both ranges must be open. Before 0.11 the origin range ended at 10164, so a firewall opened for it needs the rest.
 
 A change in `.env`, to the address, a port or a folder for example, takes effect at the next `research start`, which re-creates the webui with the new values. When the webui cannot use one of them, everything else starts and the command ends with an error that names it.
 
