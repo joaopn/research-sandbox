@@ -1423,9 +1423,10 @@ CREATE_WEBUI_FIELDS = frozenset({
     # The skills of RS's collection that are on: IN-BOX, a list of ids checked
     # against the catalog, each a file set of RS's own.
     "skills",
-    # The agent the doer and the checker run on (the same class; a project
-    # only, never a box).
-    "doer_agent", "checker_agent",
+    # The agent each helper role runs on (the same class; a project only,
+    # never a box): held to the agents that can run the role, and refused in a
+    # project without it.
+    *rscore.HELPER_ROLES,
     # Opt-in rs-fetch (any non-dev workflow): an IN-BOX capability toggle —
     # stages the read-only fetch tool + operator token + wiring INSIDE the
     # container (the project's, on dind); no path, no host port, no mount.
@@ -1512,9 +1513,10 @@ UPDATE_WEBUI_FIELDS = frozenset({
     "pi_model", "pi_thinking", "reset",
     "harness_mode", "doer_model", "checker_model", "pi_doer_model", "pi_doer_thinking",
     "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
-    # The agent the doer and the checker run on (the same class; a project
-    # only, never a box).
-    "doer_agent", "checker_agent",
+    # The agent each helper role runs on (the same class; a project only,
+    # never a box): held to the agents that can run the role, and refused in a
+    # project without it.
+    *rscore.HELPER_ROLES,
     # The ⚙ Extensions status-bar switch (#524): IN-BOX, a plain bool, live on
     # a running project only (update refuses it otherwise).
     "status_bar",

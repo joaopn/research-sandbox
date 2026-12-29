@@ -2829,9 +2829,11 @@ def cmd_workflow_list(args: argparse.Namespace) -> None:
 
 def _add_harness_args(p: argparse.ArgumentParser, what: str) -> None:
     """The working mode and the doer/checker models (dev projects and dev
-    boxes only) and the writing style (any project that receives RS's
-    working-mode files), one flag per rscore.HARNESS_PROJECT_FIELDS entry."""
-    g = p.add_argument_group("working mode and test policy (dev only), writing style")
+    boxes only), the writing style (any project that receives RS's
+    working-mode files) and the agent each helper role runs on
+    (rscore.HELPER_ROLES), one flag per rscore.HARNESS_PROJECT_FIELDS entry."""
+    g = p.add_argument_group("working mode and test policy (dev only), writing style, "
+                             "the agent a role runs on")
     # No `choices`: the modes come from RS's catalog, read only when a mode is
     # set (rscore checks the value), so a broken catalog never breaks the parser.
     g.add_argument("--harness-mode", dest="harness_mode", default="", metavar="MODE",
@@ -2855,12 +2857,11 @@ def _add_harness_args(p: argparse.ArgumentParser, what: str) -> None:
     g.add_argument("--pi-checker-thinking", dest="pi_checker_thinking", default="",
                    choices=("",) + rscore.PI_THINKING_LEVELS, metavar="LEVEL",
                    help="pi thinking level for the checker subagent")
-    g.add_argument("--doer-agent", dest="doer_agent", default="", metavar="AGENT",
-                   help=f"the agent the doer subagent runs on, claude or pi, in a {what} with "
-                        f"both (default: the session's)")
-    g.add_argument("--checker-agent", dest="checker_agent", default="", metavar="AGENT",
-                   help=f"the agent the checker subagent runs on, claude or pi, in a {what} "
-                        f"with both (default: the session's)")
+    for f, role in rscore.HELPER_ROLES.items():
+        g.add_argument(f"--{f.replace('_', '-')}", dest=f, default="", metavar="AGENT",
+                       help=f"the agent the {role.name} runs on, {' or '.join(role.agents)}, "
+                            f"in {rscore.ROLE_KIND_TEXT[role.kind]} with both agents "
+                            f"(default: the session's)")
     # No `choices`, like the mode: the policies come from RS's catalog.
     g.add_argument("--test-policy", dest="test_policy", default="", metavar="POLICY",
                    help="the test policy this project's sessions start on: light or full "

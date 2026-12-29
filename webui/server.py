@@ -2825,8 +2825,9 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       "pi_doer_model", "pi_doer_thinking",
                       "pi_checker_model", "pi_checker_thinking", "test_policy",
                       "style",
-                      # the agent the doer and the checker run on
+                      # the agent each helper role runs on
                       "doer_agent", "checker_agent",
+                      "referee_agent", "editor_agent",
                       # the ⚙ Extensions status-bar switch (#524)
                       "status_bar",
                       # the ⚙ Agents switch for Claude's links to the

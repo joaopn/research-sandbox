@@ -77,6 +77,8 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --doer-agent / --checker-agent <agent>   The agent that runs the doer / the checker of a dev project with both agents:
                            claude or pi (default: the session's own). `project update` takes them too, and
                            `project update --reset doer_agent` goes back to the default
+--referee-agent <agent>    The same choice for the referee of a researcher or lab project with both agents
+--editor-agent <agent>     The same choice for the editor of a lab project with both agents
 --test-policy <policy>     Test policy a dev project starts on: light (default) or full
 --style <style>            Writing style the project's agent starts on: none (default), academic, direct, terse, stop-slop, humanizer or one of your own (`style list`)
 --skills <ids>             The skills of RS's collection the project starts with, comma-separated (`skill list`); "" for none
