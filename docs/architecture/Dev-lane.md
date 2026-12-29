@@ -189,6 +189,8 @@ flowchart LR
 
 A role on the session's own agent is launched as always. For a role on the other agent, the session runs the command `rs-role` in the project's container with the brief; the command starts the chosen agent, has it launch the role as its subagent, and returns the role's report. In pi the command sits behind the usual subagent launch. In Claude Code the role is missing from the subagents, and the working mode tells the session to run the command in the background. Either way the role gets its usual text, tools and instructions, and the model set for it on that agent's tab. Each launch starts fresh and takes no follow-up message.
 
+When the launch of a role with a chosen agent fails, for example at a usage limit or a refused sign-in, the session tells the user the error and asks whether to run the role once on the other agent. On a yes it runs `rs-role --on <agent>`, which gives the role that agent's own definition of it for this one run. The next launch goes to the chosen agent again.
+
 ## Test policy
 
 A second switch, beside the working mode, sets how much testing RS asks of a dev agent. It is chosen at create and changed in the ⚙ window, per project under Agent Settings and per dev box under Agents → Box agents. Inside a session, `/rs-test <policy>` (pi: `/skill:rs-test <policy>`) switches it for that session only.
@@ -281,7 +283,7 @@ The commands are on [Container commands](Container-commands.md).
 
 **A role on the other agent is a real subagent of that agent.** The role gets the same definition, tools and instructions as when a session of that agent launches it, so a doer or checker behaves the same whoever asked for it. The cost is a small extra session of the chosen agent around each launch.
 
-**A role never moves to another agent by itself.** When the chosen agent cannot run the role, the launch fails with the reason and the remedy, and the session passes both on to the user. A silent replacement would hide that the review did not come from the agent the user chose. For the same reason an agent cannot be removed from a project while a role runs on it.
+**A role moves to the other agent only on the user's yes.** When the chosen agent cannot run the role, the launch fails with the reason, and the session asks the user, each time, whether to run that one launch on the other agent. A silent replacement would hide that the review did not come from the agent the user chose. The cost is that work which needs the role waits until the user answers. For the same reason an agent cannot be removed from a project while a role runs on it.
 
 **The choice is a project's, not a box's.** A box carries one agent, so there is nothing to choose there.
 

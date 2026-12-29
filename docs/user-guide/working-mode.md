@@ -29,7 +29,7 @@ In the modes with a review, a review ends on a fixed budget. Each finding is eit
 | Claude Code | Claude Code, also when you talk to pi |
 | pi | pi, also when you talk to Claude Code |
 
-The two choices are independent, and only the roles your working mode uses are shown; the ⚙ window also shows a role that already has a choice, so that you can set it back. A role uses the model set for it under the agent that runs it. That agent must be signed in, so sign in to both. If the role cannot start, for example because its agent is not signed in, the session tells you the error and what to do; the other agent never takes the role over.
+The two choices are independent, and only the roles your working mode uses are shown; the ⚙ window also shows a role that already has a choice, so that you can set it back. A role uses the model set for it under the agent that runs it. That agent must be signed in, so sign in to both. If the role fails, for example because its agent is not signed in or has reached its usage limit, the session tells you the error and asks whether to run the role once on the other agent. Nothing runs there without your yes, and the project's choice stays as it is.
 
 A role on the other agent starts fresh each time: the session cannot send it a follow-up message, so a fix goes to a new launch.
 

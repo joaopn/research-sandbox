@@ -147,7 +147,7 @@ A repository that still has one board per `area:*` label is moved over by its fi
 
 ### rs-role — a role on the chosen agent
 
-`rs-role <doer|checker> <brief file>` runs the role on the agent chosen for it in the project's settings and prints its report. When the role cannot run, it prints the reason and what to do, and exits with an error; it never uses another agent. The session runs it by itself. How it works is on the [Dev lane](Dev-lane.md) page.
+`rs-role <doer|checker> <brief file>` runs the role on the agent chosen for it in the project's settings and prints its report. When the role cannot run, it prints the reason and exits with an error. `rs-role --on <claude|pi> <doer|checker> <brief file>` runs the role once on the named agent instead; the session uses it only after you said yes to that. You type neither command: the session runs them. How it works is on the [Dev lane](Dev-lane.md) page.
 
 ### /rs-test — the test policy
 

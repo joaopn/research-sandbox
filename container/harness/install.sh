@@ -117,10 +117,15 @@
 #     ~/.local/bin/rs-role (rs-role.py, with the choices in it) launches the
 #     role there. Chosen claude: pi's agents/<role>.md is an external command,
 #     rs-role. Chosen pi: Claude Code has no such thing, so its
-#     agents/<role>.md is not written and an earlier one is removed, by name,
-#     and a paragraph on rs-role follows each mode's text that uses the role
-#     (rs-harness.md and the switch skill's modes/<mode>.md). With no choice,
-#     an earlier rs-role is removed, by name.
+#     agents/<role>.md is not written and an earlier one is removed, by name.
+#     The agent that was not chosen keeps its own definition of the role where
+#     only rs-role reads it, for a run there that the user agreed to
+#     (rs-role --on): ~/.claude/rs/role-agents/<role>.json (Claude Code's
+#     --agents), ~/.local/share/pi-agent/rs/role-agents/<role>.md. In a
+#     container with both agents, a paragraph on the launch and on what to do
+#     when it fails follows each mode's text that uses the role (rs-harness.md
+#     and the switch skill's modes/<mode>.md). With no choice, an earlier
+#     rs-role and kept definition are removed, by name.
 #   either (any agent): ~/.claude/rules/rs-harness.md — the standing mode, and
 #     ~/.claude/rules/rs-tests.md — the standing test policy, written for a
 #     policy other than light whatever the mode, ~/.claude/rules/rs-style.md —
@@ -558,9 +563,14 @@ role_agent() {
 DOER_AGENT=$(role_agent RS_HARNESS_DOER_AGENT "${RS_HARNESS_DOER_AGENT:-}")
 CHECKER_AGENT=$(role_agent RS_HARNESS_CHECKER_AGENT "${RS_HARNESS_CHECKER_AGENT:-}")
 RS_ROLE_CMD="$HOME/.local/bin/rs-role"
+# Where rs-role finds an agent's own definition of a role that runs on the other
+# one (MIRROR of rs-role.py's CLAUDE_KEPT_ROLES and PI_KEPT_ROLES).
+CLAUDE_KEPT_ROLES="$HOME/.claude/rs/role-agents"
+PI_KEPT_ROLES="$HOME/.local/share/pi-agent/rs/role-agents"
 
 DOER_DESC="Implements one unit of work from a self-contained brief (shipped by RS)."
 CHECKER_DESC="Reviews a change or a plan read-only - verifies against the code, asserts defects, flags forks (shipped by RS)."
+CHECKER_TOOLS="Read, Grep, Glob"        # Claude Code's
 
 ANALYST_DESC="Carries out one analysis from a self-contained brief, in the background, and reports its result files (shipped by RS)."
 SURVEYOR_DESC="Answers one survey question from the web, in the background, with a written summary and its sources (shipped by RS)."
@@ -767,21 +777,29 @@ skill_collection() {
     set +f
 }
 
-# mode_text FILE — a staged mode's rule body; after it, when the mode uses a
-# role that runs on pi beside Claude Code, how a Claude Code session launches
-# it. What a mode uses is its subagents line (MIRROR of
+# mode_text FILE — a staged mode's rule body; after it, in a container with both
+# agents, when the mode uses a role with a chosen agent, how a session of either
+# agent launches it and what it does when that fails (one text: both agents load
+# the same file). What a mode uses is its subagents line (MIRROR of
 # rscore.harness_subagents_line), which every staged mode's text carries.
 mode_text() {
     cat "$1"
-    [ "$HAS_CLAUDE" = 1 ] || return 0
+    [ "$HAS_CLAUDE:$HAS_PI" = 1:1 ] || return 0
     MT_USES=$(grep "^This mode's subagents: " "$1")
-    MT_ROLES=
+    MT_PI=
+    MT_CLAUDE=
     for role in doer checker; do
-        case "$role:$DOER_AGENT:$CHECKER_AGENT" in doer:pi:*|checker:*:pi) ;; *) continue ;; esac
-        case "$MT_USES" in *"\`$role\`"*) MT_ROLES="$MT_ROLES${MT_ROLES:+ and }\`$role\`" ;; esac
+        case "$MT_USES" in *"\`$role\`"*) ;; *) continue ;; esac
+        case "$role:$DOER_AGENT:$CHECKER_AGENT" in
+            doer:pi:*|checker:*:pi) MT_PI="$MT_PI${MT_PI:+ and }\`$role\`" ;;
+            doer:claude:*|checker:*:claude) MT_CLAUDE="$MT_CLAUDE${MT_CLAUDE:+ and }\`$role\`" ;;
+        esac
     done
-    [ -n "$MT_ROLES" ] || return 0
-    printf '%s\n' '' "**Launching $MT_ROLES: on pi.** The user chose pi for this, whichever agent this session runs on. In pi, launch the subagent as always. In Claude Code there is no subagent of that name: write the brief to a file and run \`rs-role <role> <file>\` as a background command; what it prints is the report. A role launched this way cannot be sent a follow-up message, so a fix goes in a fresh launch. If the command fails, tell the user the error it printed, and do not replace the role with another agent."
+    [ -n "$MT_PI$MT_CLAUDE" ] || return 0
+    [ -z "$MT_PI" ] || printf '%s\n' '' "**Launching $MT_PI: on pi.** The user chose pi for this, whichever agent this session runs on. In pi, launch the subagent as always. In Claude Code there is no subagent of that name: write the brief to a file and run \`rs-role <role> <file>\` as a background command; what it prints is the report."
+    [ -z "$MT_CLAUDE" ] || printf '%s\n' '' "**Launching $MT_CLAUDE: on Claude Code.** The user chose Claude Code for this, whichever agent this session runs on. Launch the subagent as always, in Claude Code and in pi."
+    printf '%s\n' '' "A role that runs on the other agent than this session cannot be sent a follow-up message, so a fix goes in a fresh launch." \
+        '' "**If the launch of a role with a chosen agent fails,** tell the user the error and ask whether to run the role once on the other agent. Only on the user's yes, which covers that one run, write the brief to a file and run \`rs-role --on <agent> <role> <file>\` as a background command, where \`<agent>\` is \`claude\` for a role on pi and \`pi\` for a role on Claude Code; what it prints is the report. Without a yes, never replace the role with another agent or do its work yourself."
 }
 
 # skill DIR — the mode-switch skill (named rs-mode; its folder keeps the name
@@ -1059,16 +1077,33 @@ lean_lines() {
 
 # pi_external ROLE DESC — pi's agent file of a role that runs on Claude Code:
 # an external command, rs-role, which gets the brief on stdin and prints the
-# report. The file has no text of its own, since pi would put it before the
+# report. The role's name is its alias, by which a session launches it as
+# always: pi takes an agent's very name before an alias, so in rs-role's own
+# session pi's definition of the role, kept in PI_KEPT_ROLES, goes first.
+# The file has no text of its own, since pi would put it before the
 # brief. pi runs such a command in the background only. `acceptanceRole:
 # read-only`, for the doer too, only keeps pi from adding its own report form
 # to the brief; it takes no right away.
 pi_external() {
-    printf '%s\n' '---' "name: $1" "description: $2" 'runner:' '  type: external-cli' \
+    printf '%s\n' '---' "name: $1-on-claude" "aliases: $1" "description: $2" 'runner:' '  type: external-cli' \
         "  command: \"$RS_ROLE_CMD\"" "  args: [\"$1\", \"-\"]" '  promptDelivery: stdin' \
         'async: true' "timeoutMs: $PI_ANALYST_TIMEOUT_MS" 'acceptanceRole: read-only' \
         'systemPromptMode: replace' 'inheritProjectContext: false' 'inheritSkills: false' '---' \
         | put "$PI_DIR/agents/$1.md" || FAILED=1
+}
+
+# claude_kept ROLE DESC MODEL TOOLS — Claude Code's own definition of a role
+# that runs on pi, in the form its --agents takes: what its agent file would
+# say (no MODEL or TOOLS: none named).
+claude_kept() {
+    CK_NEW=$(jq -n --arg role "$1" --arg desc "$2" --arg model "$3" --arg tools "$4" \
+        --arg lean "$(lean_lines "$1")" --arg text "$(cat "$SRC/agents/$1.md")" \
+        '{($role): ({description: $desc, prompt: $text}
+            + if $model == "" then {} else {model: $model} end
+            + if $tools == "" then {} else {tools: ($tools | split(", "))} end
+            + if $lean == "" then {} else
+                {omitClaudeMd: true, skills: [$lean | scan("  - (.*)")[0]]} end)}') \
+        && printf '%s\n' "$CK_NEW" | put "$CLAUDE_KEPT_ROLES/$1.json" || FAILED=1
 }
 
 if [ "$HAS_CLAUDE" = 1 ]; then
@@ -1118,7 +1153,9 @@ if [ "$HAS_CLAUDE" = 1 ]; then
     fi
     if [ "$DOER_AGENT" = pi ]; then
         remove "$HOME/.claude/agents/doer.md"
+        claude_kept doer "$DOER_DESC" "$DOER_MODEL" ''
     else
+        remove "$CLAUDE_KEPT_ROLES/doer.json"
         {
             printf '%s\n' '---' 'name: doer' "description: $DOER_DESC"
             [ -z "$DOER_MODEL" ] || printf '%s\n' "model: \"$DOER_MODEL\""
@@ -1129,11 +1166,13 @@ if [ "$HAS_CLAUDE" = 1 ]; then
     fi
     if [ "$CHECKER_AGENT" = pi ]; then
         remove "$HOME/.claude/agents/checker.md"
+        claude_kept checker "$CHECKER_DESC" "$CHECKER_MODEL" "$CHECKER_TOOLS"
     else
+        remove "$CLAUDE_KEPT_ROLES/checker.json"
         {
             printf '%s\n' '---' 'name: checker' "description: $CHECKER_DESC"
             [ -z "$CHECKER_MODEL" ] || printf '%s\n' "model: \"$CHECKER_MODEL\""
-            printf '%s\n' 'tools: Read, Grep, Glob'
+            printf '%s\n' "tools: $CHECKER_TOOLS"
             lean_lines checker
             printf '%s\n' '---' ''
             cat "$SRC/agents/checker.md"
@@ -1231,29 +1270,35 @@ if [ "$HAS_PI" = 1 ]; then
     fi
     if [ "$DOER_AGENT" = claude ]; then
         pi_external doer "$DOER_DESC"
+        PI_ROLE=$PI_KEPT_ROLES/doer.md
     else
-        {
-            printf '%s\n' '---' 'name: doer' "description: $DOER_DESC" 'inheritProjectContext: true' 'acceptanceRole: writer'
-            [ -z "$PI_DOER_MODEL" ] || printf '%s\n' "model: \"$PI_DOER_MODEL\""
-            [ -z "$PI_DOER_THINKING" ] || printf '%s\n' "thinking: \"$PI_DOER_THINKING\""
-            [ -z "$DOER_AGENT" ] || printf '%s\n' "timeoutMs: $PI_ANALYST_TIMEOUT_MS"
-            printf '%s\n' '---' ''
-            cat "$SRC/agents/doer.md"
-        } | put "$PI_DIR/agents/doer.md" || FAILED=1
+        PI_ROLE=$PI_DIR/agents/doer.md
+        remove "$PI_KEPT_ROLES/doer.md"
     fi
+    {
+        printf '%s\n' '---' 'name: doer' "description: $DOER_DESC" 'inheritProjectContext: true' 'acceptanceRole: writer'
+        [ -z "$PI_DOER_MODEL" ] || printf '%s\n' "model: \"$PI_DOER_MODEL\""
+        [ -z "$PI_DOER_THINKING" ] || printf '%s\n' "thinking: \"$PI_DOER_THINKING\""
+        [ -z "$DOER_AGENT" ] || printf '%s\n' "timeoutMs: $PI_ANALYST_TIMEOUT_MS"
+        printf '%s\n' '---' ''
+        cat "$SRC/agents/doer.md"
+    } | put "$PI_ROLE" || FAILED=1
     if [ "$CHECKER_AGENT" = claude ]; then
         pi_external checker "$CHECKER_DESC"
+        PI_ROLE=$PI_KEPT_ROLES/checker.md
     else
-        {
-            printf '%s\n' '---' 'name: checker' "description: $CHECKER_DESC" 'tools: read, grep, find, ls' \
-                'inheritProjectContext: true' 'acceptanceRole: read-only'
-            [ -z "$PI_CHECKER_MODEL" ] || printf '%s\n' "model: \"$PI_CHECKER_MODEL\""
-            [ -z "$PI_CHECKER_THINKING" ] || printf '%s\n' "thinking: \"$PI_CHECKER_THINKING\""
-            [ -z "$CHECKER_AGENT" ] || printf '%s\n' "timeoutMs: $PI_ANALYST_TIMEOUT_MS"
-            printf '%s\n' '---' ''
-            cat "$SRC/agents/checker.md"
-        } | put "$PI_DIR/agents/checker.md" || FAILED=1
+        PI_ROLE=$PI_DIR/agents/checker.md
+        remove "$PI_KEPT_ROLES/checker.md"
     fi
+    {
+        printf '%s\n' '---' 'name: checker' "description: $CHECKER_DESC" 'tools: read, grep, find, ls' \
+            'inheritProjectContext: true' 'acceptanceRole: read-only'
+        [ -z "$PI_CHECKER_MODEL" ] || printf '%s\n' "model: \"$PI_CHECKER_MODEL\""
+        [ -z "$PI_CHECKER_THINKING" ] || printf '%s\n' "thinking: \"$PI_CHECKER_THINKING\""
+        [ -z "$CHECKER_AGENT" ] || printf '%s\n' "timeoutMs: $PI_ANALYST_TIMEOUT_MS"
+        printf '%s\n' '---' ''
+        cat "$SRC/agents/checker.md"
+    } | put "$PI_ROLE" || FAILED=1
     if [ "$SUBAGENTS" = 1 ]; then
         # The analyst runs in the background by default, with pi's longest
         # deadline; it names the project's MCP servers, with pi's default

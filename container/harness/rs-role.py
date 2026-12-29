@@ -7,7 +7,11 @@
 #                       subagents' model in Claude's settings)
 # and then this text.
 #
-#   rs-role <doer|checker> <brief file>     ("-": the brief on stdin)
+#   rs-role [--on <claude|pi>] <doer|checker> <brief file>
+#
+# ("-" as the file: the brief on stdin.) --on runs the role once on the named
+# agent, whatever the project's choice is; the session does that only when the
+# user said so.
 #
 # The role gets what it gets when a session of that agent launches it: its own
 # definition there (text, model, tools), RS's part for the role and the
@@ -29,6 +33,10 @@ import time
 
 AGENT_NAMES = {"claude": "Claude Code", "pi": "pi"}
 PI_HOME = "~/.local/share/pi-agent/agent"      # unless PI_CODING_AGENT_DIR
+# Where the installer keeps each agent's own definition of a role whose chosen
+# agent is the other one: no session of that agent reads these.
+CLAUDE_KEPT_ROLES = "~/.claude/rs/role-agents"          # <role>.json
+PI_KEPT_ROLES = "~/.local/share/pi-agent/rs/role-agents"        # <role>.md
 # Claude Code starts a subagent only from a session, so a small session does
 # nothing but the launch. It runs on this model, unless the role names no model
 # of its own: where Claude's settings carry no subagents' model either, the role
@@ -197,7 +205,7 @@ def run_failed(agent, role, why):
 
 # -- pi ---------------------------------------------------------------------
 
-def run_pi(exe, role, brief, folder):
+def run_pi(exe, role, brief, folder, kept):
     """pi-subagents' own /run command, in a pi session without a screen: it
     launches the subagent with no model in between."""
     message = f"/run {role} {brief}"
@@ -213,8 +221,12 @@ def run_pi(exe, role, brief, folder):
     # this session.
     sessions = os.path.join(os.path.expanduser(os.environ.get("PI_CODING_AGENT_DIR") or PI_HOME),
                             "sessions", "rs-role")
-    proc = start([exe, "--mode", "rpc", "--no-tools", "--session-dir", sessions], folder, subprocess.PIPE,
-                 {**agent_env(), "PI_SUBAGENT_CHILD": "rs-role"})
+    env = {**agent_env(), "PI_SUBAGENT_CHILD": "rs-role"}
+    if kept:
+        # pi's agent file of the role is then this command, which has the role's
+        # name as an alias only; an agent of that very name goes first.
+        env["PI_SUBAGENT_EXTRA_AGENT_DIRS"] = os.path.expanduser(PI_KEPT_ROLES)
+    proc = start([exe, "--mode", "rpc", "--no-tools", "--session-dir", sessions], folder, subprocess.PIPE, env)
 
     def send(command):
         proc.stdin.write(json.dumps(command).encode() + b"\n")
@@ -258,7 +270,7 @@ def pi_report(role, result, proc):
 
 # -- Claude Code ------------------------------------------------------------
 
-def run_claude(exe, role, brief, folder):
+def run_claude(exe, role, brief, folder, kept):
     """A small headless session launches the role once. Hooks put the exact
     brief in and take the report out, so neither passes through its model."""
     with open(os.path.join(folder, LAUNCH), "w", encoding="utf-8") as fh:
@@ -269,7 +281,8 @@ def run_claude(exe, role, brief, folder):
     settings = {"hooks": {"PreToolUse": [{"matcher": "Agent|Task|SendMessage", "hooks": hook}],
                           "SubagentStop": [{"hooks": hook}]}}
     model = ["--model", CLAUDE_LAUNCHER_MODEL] if ROLE_CLAUDE_MODELS[role] else []
-    proc = start([exe, "-p", *model, "--settings", json.dumps(settings),
+    own = ["--agents", os.path.expanduser(f"{CLAUDE_KEPT_ROLES}/{role}.json")] if kept else []
+    proc = start([exe, "-p", *model, *own, "--settings", json.dumps(settings),
                   "--output-format", "stream-json", "--verbose",
                   f'Launch the `{role}` agent once with the Agent tool (description "{role}", prompt '
                   '"brief"); set no model. A hook puts the real brief in. When it returns, answer '
@@ -350,8 +363,9 @@ def read_brief(source):
     return text
 
 
-def run_role(role, source):
-    agent = ROLE_AGENTS[role]
+def run_role(role, source, on):
+    chosen = ROLE_AGENTS[role]
+    agent = on or chosen
     if not agent:
         raise Failed(f"no agent is chosen for the {role} in this project: launch it as a subagent of "
                      "your own session")
@@ -366,7 +380,8 @@ def run_role(role, source):
     report = None
     try:
         on_stop_signals(stopped)
-        report = {"claude": run_claude, "pi": run_pi}[agent](exe, role, brief, folder)
+        report = {"claude": run_claude, "pi": run_pi}[agent](exe, role, brief, folder,
+                                                           kept=chosen not in ("", agent))
     finally:
         on_stop_signals(signal.SIG_IGN)
         if report is None:
@@ -386,11 +401,16 @@ def main(argv):
     if len(argv) == 3 and argv[1] == "--hook":
         hook(argv[2])
         return 0
+    on = None
+    if len(argv) == 5 and argv[1] == "--on" and argv[2] in AGENT_NAMES:
+        on = argv[2]
+        del argv[1:3]
     if len(argv) != 3 or argv[1] not in ROLE_AGENTS:
-        print("usage: rs-role <doer|checker> <brief file>   (- for a brief on stdin)", file=sys.stderr)
+        print("usage: rs-role [--on <claude|pi>] <doer|checker> <brief file>   (- for a brief on stdin)",
+              file=sys.stderr)
         return 2
     try:
-        report = run_role(argv[1], argv[2])
+        report = run_role(argv[1], argv[2], on)
         sys.stdout.buffer.write(report.rstrip("\n").encode("utf-8") + b"\n")
         sys.stdout.buffer.flush()
     except Stopped as e:

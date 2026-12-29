@@ -45,11 +45,13 @@ ships, under the same names in Claude Code and pi:
   quotes the maintainer's go.
 - **Any other runtime** — its general-purpose agent, under whatever name its docs give it.
 
-The user can choose that one of the two runs on the other agent. In pi nothing changes for you.
-In Claude Code a role that runs on pi is missing from your subagents and the command `rs-role` is
-on PATH: write the brief to a file and run `rs-role <role> <file>` as a background command; what
-it prints is the report. If it fails, tell the maintainer the error, and do not replace the role
-with another agent.
+The user can choose which agent runs each of the two; the command `rs-role` is then on PATH. In pi
+you launch them as always. In Claude Code a role that runs on pi is missing from your subagents:
+write the brief to a file and run `rs-role <role> <file>` as a background command; what it prints
+is the report. If the launch of a role with a chosen agent fails, tell the maintainer the error
+and ask whether to run the role once on the other agent. Only on a yes, which covers that one run,
+run `rs-role --on <claude|pi> <role> <file>` the same way, naming the other agent. Without a yes,
+never replace the role with another agent or do its work yourself.
 
 Where no agent by those names exists and there is no `rs-role` (a box inside a research project,
 or a project not updated since RS gained them), use the general-purpose agent in Claude Code or
