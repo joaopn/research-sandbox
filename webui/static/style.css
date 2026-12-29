@@ -522,6 +522,15 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     --config-win-w: 1080px;
     --config-win-h: 720px;
 }
+/* The window's refusals and warnings, each mixed with the text colour until it
+   reads on the window's ground: Nord's red has a contrast of 2.5 there and the
+   amber 2.1 in Light; with these shares 4.4 and 4.3. Set on the window's
+   children, because a property cannot be made from itself. */
+.project-config-box {
+    --config-error-fg: color-mix(in srgb, var(--error-fg) 50%, var(--fg-base));
+    --config-warn-fg: color-mix(in srgb, var(--warn-fg) 60%, var(--fg-base));
+}
+.project-config-box > * { --error-fg: var(--config-error-fg); --warn-fg: var(--config-warn-fg); }
 .float-backdrop .float-box.float-project-config {
     position: fixed;
     box-sizing: border-box;
@@ -574,6 +583,10 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     padding-top: 12px;
     border-top: 1px solid var(--border);
 }
+/* In line with the badges' round ends, as the ✕ (its own padding taken back)
+   is with the pane's edge. */
+.project-config-box .config-exts > .config-section-label { padding-left: 2px; }
+.project-config-box .float-close { margin-right: -6px; }
 .project-config-box .config-ext-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .project-config-box .config-ext {
     display: inline-flex;
@@ -697,7 +710,12 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     border-radius: 4px;
 }
 .project-config-box .config-group input:focus { outline: none; border-color: var(--bg-input-focus-border); }
+.project-config-box .config-group input::placeholder { color: var(--fg-muted); opacity: 1; }
 .project-config-box .config-group .btn { padding: 5px 12px; font-size: 12px; }
+/* Text that reads on its button in the light themes too, whose secondary ground
+   is pale and whose text colour is dark. */
+.project-config-box .btn-secondary { color: var(--fg-base); }
+.project-config-box .btn-small.btn-danger { color: #fff; border-color: transparent; }
 .project-config-box .config-tablist .config-check { break-inside: avoid; }
 .project-config-box .config-egress { margin-bottom: 14px; }
 .project-config-box .config-egress-h { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -714,6 +732,18 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     text-transform: uppercase;
     letter-spacing: 0.5px;
 }
+/* The Allowlist's heading and Blocked recently's, which has the Refresh button
+   beside it, on one line: both as high as that button (24px) and 2px of air. */
+.project-config-box .config-egress :is(.allowlist-view > .allowlist-heading, .blocked-head) {
+    --config-head-h: 26px;
+    display: flex;
+    align-items: center;
+    min-height: var(--config-head-h);
+    margin-bottom: 4px;
+}
+.project-config-box .config-egress .allowlist-row { padding: 3px 0; }
+.project-config-box .config-egress :is(.allowlist-entry, .blocked-noname) { font-size: 12px; }
+.project-config-box .security-card-desc { line-height: 1.35; }
 .project-config-box .config-two { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 28px; }
 .project-config-box .config-fold-field {
     display: grid;
@@ -776,7 +806,8 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     border-top: 1px solid var(--border);
 }
 .project-config-box .config-foot-msg { flex: 1; min-width: 0; color: var(--fg-muted); font-size: 12px; }
-.project-config-box .config-foot-msg.refused { color: var(--error-fg); }
+.project-config-box .config-foot-msg.refused,
+.project-config-box .pt-claim-err { color: var(--error-fg); }
 .project-config-box .config-group:has(+ .config-foot) { padding-bottom: 16px; }
 /* ⚙ → Agents: the agents' chips with Update agents at the end of their line,
    and the working mode, as wide as the table's first two columns. */
@@ -845,10 +876,14 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 }
 .project-config-box .config-pair.pi { --config-half-w: 114px; }
 .project-config-box .config-pair.alone { grid-template-columns: minmax(0, 1fr); }
-.project-config-box .config-group .config-model:not(:placeholder-shown) {
+/* What is typed here is a model's name or a path; the example shown in an empty
+   field is words like any other. */
+.project-config-box .config-group :is(.config-model, .config-folders-input):not(:placeholder-shown) {
     font-family: ui-monospace, Menlo, Consolas, monospace;
     font-size: 12px;
 }
+/* As high as the box's dropdown beside one of them, so the two fields' lines agree. */
+.project-config-box .config-group input.config-folders-input { padding: 7px 8px; }
 .project-config-box .config-inuse {
     display: flex;
     flex-wrap: wrap;
@@ -870,6 +905,8 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 /* The Box agents fold: the box with its Save, then a line per setting, short
    enough (620px, the mock's) that a name is read with its control. */
 .project-config-box .config-fold { margin: 16px 0 0; padding-top: 14px; border-top: 1px solid var(--border); }
+/* With the hint between them hidden, the table's last row already ends in a line. */
+.project-config-box .config-roles + .config-hint[style*="none"] + .config-fold { border-top: none; }
 .project-config-box .config-fold-names { color: var(--fg-muted); font-weight: 400; }
 .project-config-box .config-boxpick {
     display: grid;
@@ -893,7 +930,12 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .project-config-box .config-tick.disabled > input { opacity: 0.5; }
 .project-config-box .research-switch-box { gap: 14px 28px; padding-bottom: 16px; }
 .project-config-box .research-switches { flex-basis: 230px; }
-.project-config-box .research-switch-box .hint { color: var(--fg-muted); }
+.project-config-box .research-switch { margin-bottom: 14px; }
+.project-config-box .research-switch > label { margin-bottom: 6px; font-size: 11px; }
+.project-config-box .research-switch .box-opt-cards { margin-bottom: 0; }
+.project-config-box .research-switch .box-opt-card { padding: 6px 12px; }
+.project-config-box .research-switch-box .hint { color: var(--fg-muted); line-height: 1.35; }
+.project-config-box .research-flow-col .hint { margin-top: 8px; }
 .project-config-box .research-switch-box .research-lock { color: var(--warn-fg); }
 .project-config-box .config-pane > .config-section + .config-section,
 .float-settings .config-pane > .config-section + .config-section { margin-top: 10px; }
@@ -916,10 +958,30 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .project-config-box .config-check input,
 .float-settings .config-check input { cursor: pointer; }
 .project-config-box .config-check.floor { opacity: 0.6; cursor: default; }
+/* The tick beside its label's first line, spaced like the other tickboxes. */
+.project-config-box .mgmt-check { display: flex; align-items: flex-start; gap: 8px; }
+.project-config-box .mgmt-check input { flex: none; margin: 2px 0 0; }
 /* ⚙ → General → Alerts while Settings → General → "Alert me for every project" is on:
    the tick is on, disabled and greyed with its label. */
 .project-config-box .mgmt-check.alerts-all { opacity: 0.6; cursor: default; }
-.project-config-box .config-empty { color: var(--fg-faint); font-size: 12px; }
+.project-config-box .config-empty { color: var(--fg-muted); font-size: 12px; line-height: 1.35; }
+/* The ⓘ as a drawn circle with an i: a computer whose fonts lack the character
+   shows an empty box in its place. */
+.project-config-box .info-icon {
+    --config-info-d: 15px; /* fits the line of the 11px heading it stands in */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--config-info-d);
+    height: var(--config-info-d);
+    box-sizing: border-box;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    color: var(--fg-muted);
+    font-size: 0;
+}
+.project-config-box .info-icon::before { content: "i"; font: italic 600 10px/1 Georgia, serif; }
+.project-config-box .info-icon:is(:hover, :focus) { color: var(--accent, #4a9eff); }
 /* A web-page port's tab address (Ports box): one long unbroken URL in a
    narrow box, so it must wrap anywhere; user-select:all makes one click take it. */
 .project-config-box .config-port-addr {
@@ -2536,10 +2598,6 @@ html.mobile .box-collapse-head { padding: 8px 0; }
     white-space: pre-line;
     margin: 2px 0 6px;
 }
-/* The ⚙ folder fields hold paths. */
-.project-config-box .config-group .config-folders-input {
-    font-family: ui-monospace, Menlo, Consolas, monospace;
-}
 html.mobile .project-config-box .config-group :is(select, input) { font-size: 16px; }
 .project-config-box .config-box-warn { color: var(--warn-fg); }
 .box-settings .mgmt-check {
@@ -4071,7 +4129,7 @@ html.mobile .project-config-box .config-exts {
     margin-top: 6px;
     padding-top: 6px;
 }
-html.mobile .project-config-box .config-exts > .config-section-label { margin-bottom: 0; }
+html.mobile .project-config-box .config-exts > .config-section-label { margin-bottom: 0; padding-left: 0; }
 html.mobile .project-config-box .config-ext-row { flex-wrap: nowrap; overflow-x: auto; padding: 2px; }
 html.mobile .project-config-box .config-ext { flex: 0 0 auto; white-space: nowrap; padding: 5px 11px 5px 10px; }
 html.mobile .project-config-box .config-ext small:not(:empty) { display: inline; margin-left: 4px; }
@@ -4080,7 +4138,8 @@ html.mobile .project-config-box .config-ext-ask { grid-column: 1 / -1; margin-to
 html.mobile .project-config-box .config-fold-field.box { grid-template-columns: minmax(0, 1fr) auto; }
 html.mobile .project-config-box .config-fold-field.box > select { grid-column: 1 / -1; }
 /* A phone's fields are 16px: a wider second column, and a model over the whole line. */
-html.mobile .project-config-box .config-group .config-model:not(:placeholder-shown) { font-size: 16px; }
+html.mobile .project-config-box .config-group :is(.config-model, .config-folders-input):not(:placeholder-shown) { font-size: 16px; }
+html.mobile .project-config-box .config-group select { padding: 6px 4px; }
 html.mobile .project-config-box .config-pair { --config-half-w: 104px; }
 html.mobile .project-config-box .config-pair.pi { --config-half-w: 126px; }
 html.mobile .project-config-box .config-cell:has(> .config-pair) { grid-template-columns: minmax(0, 1fr); gap: 3px; }

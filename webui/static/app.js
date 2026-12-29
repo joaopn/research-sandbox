@@ -24589,7 +24589,7 @@ function researchSwitchApply(name, { payload, lines }, running) {
         project: name,
         confirmLabel: "Apply",
         body: [
-            el("ul", {}, lines.map((t) => el("li", {}, [t]))),
+            el("ul", { class: "mgmt-origin-list" }, lines.map((t) => el("li", {}, [t]))),
             el("p", {}, [running ? "New sessions use it."
                                  : "The project takes it at its next start."]),
         ],
@@ -25135,7 +25135,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
             project: name,
             confirmLabel: "Apply",
             body: [
-                el("ul", {}, c.lines.map((t) => el("li", {}, [t]))),
+                el("ul", { class: "mgmt-origin-list" }, c.lines.map((t) => el("li", {}, [t]))),
                 el("p", {}, [d.running ? "New sessions use it."
                     : c.removed.length ? "The project is updated now and runs afterwards."
                     : "The project takes it at its next start."]),
@@ -25326,7 +25326,7 @@ function agentSettingsPage(name, d, unsaved) {
             project: name,
             confirmLabel: "Apply",
             body: [
-                el("ul", {}, todo.flatMap((s) => s.lines).map((t) => el("li", {}, [t]))),
+                el("ul", { class: "mgmt-origin-list" }, todo.flatMap((s) => s.lines).map((t) => el("li", {}, [t]))),
                 el("p", {}, [d.running ? "New sessions use it." : "The project takes it at its next start."]),
                 unsavedElsewhere(unsaved, "Agent Settings"),
             ],
@@ -25665,7 +25665,7 @@ async function mgmtAgentsUpdateDialog(name, deployed) {
         project: name,
         confirmLabel: "Update",
         body: [
-            versions.length ? el("ul", {}, versions)
+            versions.length ? el("ul", { class: "mgmt-origin-list" }, versions)
                 : el("p", {}, ["The versions could not be read."]),
             el("p", {}, ["Restart running sessions to use them."]),
         ],
