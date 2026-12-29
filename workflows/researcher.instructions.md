@@ -86,12 +86,11 @@ An analyst gets only its brief, not this conversation or the memory. A brief car
 - that it reports the command that reproduces its result (the one you will stage with `--rerun`), and that command's rules: it writes its outputs only into the folder `$RS_RERUN_OUT`, and its evidence files are byte-identical whenever the result is the same.
 
 To launch analysts in parallel:
-- **Claude Code:** several `Agent` calls with `subagent_type: analyst` in one turn. They run in the background; each one's result arrives when it ends.
-- **pi:** one `subagent` call per step with `agent: analyst`; launch the next in the following step. Each runs in the background and its result arrives on its own.
+- **Claude Code, when `analyst` is missing from your subagents** (the PI chose pi to run the analysts): write each brief to a file of its own and run `rs-role analyst <file>` as a background command, several at once when the analyses are independent; what it prints is the analyst's answer.
+- **Claude Code otherwise:** several `Agent` calls with `subagent_type: analyst` in one turn. They run in the background; each one's result arrives when it ends.
+- **pi:** one `subagent` call per step with `agent: analyst` and the brief as its `task`; launch the next in the following step. Each runs in the background and its result arrives on its own.
 
-The PI can choose which agent runs the analysts; the command `rs-role` is then on PATH. In pi you launch them as above. In Claude Code an analyst that runs on pi is missing from your subagents: write each brief to a file of its own and run `rs-role analyst <file>` as a background command, several at once when the analyses are independent; what it prints is the analyst's answer.
-
-If the launch of an analyst with a chosen agent fails, tell the PI the error and ask whether to run it once on the other agent. Only on a yes, which covers that one run, run `rs-role --on <claude|pi> analyst <file>` the same way, naming the other agent. Without a yes, never replace the analyst with another agent or do its work yourself.
+The PI can choose which agent runs the analysts; the command `rs-role` is then on PATH. If the launch of an analyst with a chosen agent fails, tell the PI the error and ask whether to run it once on the other agent. Only on a yes, which covers that one run, write its brief to a file and run `rs-role --on <claude|pi> analyst <file>` (in Claude Code as a background command; in pi leave out the bash tool's `timeout`, which would end the role), naming the other agent. Without a yes, never replace the analyst with another agent or do its work yourself.
 
 Go on with the PI meanwhile. An analyst's results are files in its results folder, with its full write-up in `writeup.md` there. Its reply is only a summary: what it found, its files, its reproduce command, its dead ends and surprises one line each, and a last line `Results: <folder>`. When one ends:
 - Journal each dead end and surprise its summary lists: `rs-memory note "<headline>" --kind dead-end` or `--kind surprise`, with `--body` for the why.
@@ -117,7 +116,7 @@ A run that takes long (a build, a fit of hours): start it in the background with
 
 ## The web
 
-Look up a single fact (a function's signature, a dataset's page) yourself. A survey ("what is the latest on X") goes to the `surveyor` under Claude Code: an `Agent` call with `subagent_type: surveyor`; it runs in the background and answers with a summary and its sources. Under pi there is a `surveyor` only when the PI chose Claude Code to run it: launch it with one `subagent` call with `agent: surveyor`, and it answers the same way. Without it, tell the PI that pi has no survey helper, and offer a quick lookup instead. If a survey fails, tell the PI the error; no other agent can run one, and you do not do the survey yourself.
+Look up a single fact (a function's signature, a dataset's page) yourself. A survey ("what is the latest on X") goes to the `surveyor` under Claude Code: an `Agent` call with `subagent_type: surveyor`; it runs in the background and answers with a summary and its sources. Under pi there is a `surveyor` only when the PI chose Claude Code to run it: launch it with one `subagent` call with `agent: surveyor` and the brief as its `task`, and it answers the same way. Without it, tell the PI that pi has no survey helper, and offer a quick lookup instead. If a survey fails, tell the PI the error; no other agent can run one, and you do not do the survey yourself.
 
 <!-- rs-part: all -->
 

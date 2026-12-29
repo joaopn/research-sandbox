@@ -50,8 +50,9 @@ you launch them as always. In Claude Code a role that runs on pi is missing from
 write the brief to a file and run `rs-role <role> <file>` as a background command; what it prints
 is the report. If the launch of a role with a chosen agent fails, tell the maintainer the error
 and ask whether to run the role once on the other agent. Only on a yes, which covers that one run,
-run `rs-role --on <claude|pi> <role> <file>` the same way, naming the other agent. Without a yes,
-never replace the role with another agent or do its work yourself.
+write the brief to a file and run `rs-role --on <claude|pi> <role> <file>` (in Claude Code as a
+background command; in pi leave out the bash tool's `timeout`, which would end the role), naming
+the other agent. Without a yes, never replace the role with another agent or do its work yourself.
 
 Where no agent by those names exists and there is no `rs-role` (a box inside a research project,
 or a project not updated since RS gained them), use the general-purpose agent in Claude Code or

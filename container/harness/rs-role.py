@@ -78,6 +78,10 @@ class Failed(Exception):
     """The role gave no report; the text says why and what the user can do."""
 
 
+class BadCall(Failed):
+    """No agent was started: the fault is in the call or in what it hands over."""
+
+
 class Stopped(BaseException):
     """A signal, or a closed stdout."""
 
@@ -210,8 +214,8 @@ def launching_session(role):
     claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
     pi = os.environ.get("PI_SUBAGENT_PARENT_SESSION") or os.environ.get("PI_SESSION_ID")
     if bool(claude) == bool(pi):
-        raise Failed(f"cannot tell which session launches the {role}, so its work could not be recorded: "
-                     "ask a session of Claude Code or pi to launch it")
+        raise BadCall(f"cannot tell which session launches the {role}, so its work could not be recorded: "
+                      "ask a session of Claude Code or pi to launch it")
     return f"claude:{claude}" if claude else f"pi:{pi}"
 
 
@@ -244,11 +248,7 @@ def run_pi(exe, role, brief, folder, kept):
     # RS's records: the sidebar's activity, and a lab project's sessions
     # (rs-track.ts knows it by this very value).
     # --no-tools is this session's only (the role has its own): a notice about
-    # the run can wake its model, which must not act on the role's work. pi
-    # launches a role that names MCP servers, as the analyst does, only from a
-    # session that offers their tools, so there it keeps those and no other.
-    names_mcp = role == "analyst"
-    tools = ["--tools", "mcp__*"] if names_mcp else ["--no-tools"]
+    # the run can wake its model, which must not act on the role's work.
     # A session folder of its own among pi's: the role's log is kept and its use
     # counted like any other's, and the user's next `pi -c` does not continue
     # this session.
@@ -259,7 +259,7 @@ def run_pi(exe, role, brief, folder, kept):
         # pi's agent file of the role is then this command, which has the role's
         # name as an alias only; an agent of that very name goes first.
         env["PI_SUBAGENT_EXTRA_AGENT_DIRS"] = os.path.expanduser(PI_KEPT_ROLES)
-    proc = start([exe, "--mode", "rpc", *tools, "--session-dir", sessions], folder, subprocess.PIPE, env)
+    proc = start([exe, "--mode", "rpc", "--no-tools", "--session-dir", sessions], folder, subprocess.PIPE, env)
 
     def send(command):
         proc.stdin.write(json.dumps(command).encode() + b"\n")
@@ -274,12 +274,6 @@ def run_pi(exe, role, brief, folder, kept):
         if e.get("type") == "response" and e.get("id") == "models":
             if not (e.get("data") or {}).get("models"):
                 raise not_signed_in("pi", role)
-            if names_mcp:
-                # pi's list of its MCP servers comes once each has connected or failed.
-                send({"id": "mcp", "type": "prompt", "message": "/mcp"})
-            else:
-                send({"id": "run", "type": "prompt", "message": message})
-        elif e.get("type") == "response" and e.get("id") == "mcp":
             send({"id": "run", "type": "prompt", "message": message})
         elif e.get("type") == "response" and e.get("id") == "run":
             if not e.get("success") or not launches:
@@ -296,7 +290,11 @@ def run_pi(exe, role, brief, folder, kept):
                 if not result["details"].get("asyncDir"):
                     raise run_failed("pi", role, result["content"][0]["text"])
                 status = os.path.join(result["details"]["asyncDir"], "status.json")
-        elif m.get("customType") == "subagent-notify" and status:
+        elif status and (m.get("customType") == "subagent-notify"
+                         or m.get("customType") == "subagent-incremental-child-notify"
+                         and m["details"]["outcome"] != "completed"):
+            # The run's end. A role that failed is told of twice, first by the
+            # second of these; each wakes this session's model.
             return pi_report(role, status, proc)
     raise run_failed("pi", role, f"pi ended before the report. {last_error(folder)}")
 
@@ -304,11 +302,11 @@ def run_pi(exe, role, brief, folder, kept):
 def pi_report(role, status, proc):
     with open(status, encoding="utf-8") as fh:
         run = json.load(fh)
+    end(proc)       # before the notice gives its model a turn
     flow = run["workflow"]
     if run["state"] != "complete":
         # The role's own error is its last step in the trace.
         raise run_failed("pi", role, (flow.get("trace") or [{}])[-1].get("error") or run.get("error"))
-    end(proc)
     return flow["value"]["results"][0].get("finalOutput")
 
 
@@ -390,6 +388,18 @@ def decide(e, folder):
 
 # -- the command ------------------------------------------------------------
 
+def next_step(role):
+    """What the session that ran this command does when the role's chosen agent
+    could not run it: the rule of its instructions (mode_text in install.sh, the
+    researcher's and the lab's text), in the same words, where it reads it."""
+    # Only a session of the other agent comes here: one of the chosen agent has
+    # the role as its own subagent.
+    other, how = {"claude": ("pi", "with the same brief; leave out the bash tool's `timeout`, which would end the role"),
+                  "pi": ("claude", "as a background command with the same brief")}[ROLE_AGENTS[role]]
+    return (f"Tell the user this error and ask whether to run the {role} once on {AGENT_NAMES[other]}; only on "
+            f"the user's yes, run `rs-role --on {other} {role} <file>` {how}.")
+
+
 def read_brief(source):
     try:
         if source == "-":
@@ -400,11 +410,11 @@ def read_brief(source):
             with open(source, "rb") as fh:
                 text = fh.read().decode("utf-8")
     except OSError as e:
-        raise Failed(f"cannot read the brief {source}: {e.strerror}")
+        raise BadCall(f"cannot read the brief {source}: {e.strerror}")
     except UnicodeDecodeError:
-        raise Failed(f"the brief {source} is not UTF-8 text")
+        raise BadCall(f"the brief {source} is not UTF-8 text")
     if not text.strip():
-        raise Failed("the brief is empty")
+        raise BadCall("the brief is empty")
     return text
 
 
@@ -412,11 +422,11 @@ def run_role(role, source, on):
     chosen = ROLE_AGENTS[role]
     agent = on or chosen
     if not agent:
-        raise Failed(f"no agent is chosen for the {role} in this project: launch it as a subagent of "
-                     "your own session")
+        raise BadCall(f"no agent is chosen for the {role} in this project: launch it as a subagent of "
+                      "your own session")
     if (role, agent) == ("surveyor", "pi"):
         # pi would find rs-role's own file for the role, and run it on Claude Code.
-        raise Failed("pi has no surveyor: it runs on Claude Code only")
+        raise BadCall("pi has no surveyor: it runs on Claude Code only")
     if TRACKING:
         os.environ[TRACK_FOR] = f"{launching_session(role)}:{role}"
     brief = read_brief(source)
@@ -465,11 +475,12 @@ def main(argv):
         sys.stdout.buffer.flush()
     except Stopped as e:
         return 128 + e.args[0]
-    except Failed as e:
-        print(f"rs-role: {e}", file=sys.stderr)
-        return 1
     except Exception as e:
-        print(f"rs-role: the {argv[1]} gave no report, unexpected error: {e!r}", file=sys.stderr)
+        print(f"rs-role: {e}" if isinstance(e, Failed) else
+              f"rs-role: the {argv[1]} gave no report, unexpected error: {e!r}", file=sys.stderr)
+        # pi has no surveyor to offer.
+        if not on and argv[1] != "surveyor" and not isinstance(e, BadCall):
+            print(next_step(argv[1]), file=sys.stderr)
         return 1
     return 0
 
