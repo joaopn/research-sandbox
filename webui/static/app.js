@@ -19069,10 +19069,8 @@ async function fillImportChoices(select) {
 // companion, lab): tickboxes in the New Project window; the project's ⚙ window has
 // them under the same names with a shorter line (AGENT_BLOCKS).
 const BLOCK_WEB_LABEL = "Block the agent's own web search";
-const BLOCK_WEB_HINT = "Ticked: Claude Code's own web search and page fetch are off, "
-    + "in its sessions and in every subagent, and the web goes through the search service. "
-    + "Git, package installs and the shell work as before. pi has no web tools of its "
-    + "own, so for pi only the instructions change.";
+const BLOCK_WEB_HINT = "Ticked: the agent's own web search and page fetch are off, "
+    + "in its sessions and in every subagent, and the web goes through the search service.";
 const BLOCK_WEB_NO_SEARCH = "Search is switched off: switch it on under Services → "
     + "Search to use this.";
 const BLOCK_HANDMADE_LABEL = "Block handmade subagents";
@@ -24687,7 +24685,7 @@ const AGENT_CHOICE_SHORT = {
 // it goes in (AGENT_SETTINGS_STEPS), its name and its line.
 const AGENT_BLOCKS = [
     { field: "block_own_web", step: "limits", label: BLOCK_WEB_LABEL,
-      what: "Claude Code's own web search and page fetch are off; the web goes through the " +
+      what: "The agent's own web search and page fetch are off; the web goes through the " +
             "search service." },
     { field: "block_handmade_subagents", step: "limits", label: BLOCK_HANDMADE_LABEL,
       what: "Only RS's and the built-in ones run, not the ones you wrote." },

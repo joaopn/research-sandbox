@@ -3172,8 +3172,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "on)")
     c.add_argument("--block-own-web", dest="block_own_web",
                    action=argparse.BooleanOptionalAction, default=None,
-                   help="a dev, researcher, companion or lab project: turn off Claude "
-                        "Code's own web search and page fetch, for the session and every "
+                   help="a dev, researcher, companion or lab project: turn off the "
+                        "agent's own web search and page fetch, for the session and every "
                         "subagent, so the web goes through the search service (unset = on "
                         "when search is switched on, off when it is not; refused on "
                         "while it is not)")
@@ -3407,7 +3407,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "(`research settings allowlist`)")
     u.add_argument("--block-own-web", dest="block_own_web",
                    action=argparse.BooleanOptionalAction, default=None,
-                   help="a dev, researcher, companion or lab project: turn Claude Code's "
+                   help="a dev, researcher, companion or lab project: turn the agent's "
                         "own web search and page fetch off or back on (unset = leave "
                         "unchanged; turning them off needs search switched on; on its "
                         "own, with --block-handmade-subagents)")
