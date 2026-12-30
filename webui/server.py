@@ -901,7 +901,7 @@ async def broker_models_handler(request: web.Request) -> web.Response:
     `defaults` the verbs fall back to, the browser and the CLI cannot diverge.
     SameSite=Strict cookie is the CSRF defense for this read (mirrors
     /broker/workflows)."""
-    status, body = await _relay(request, "models")
+    status, body = await _relay(request, "models", {"contexts": request.query.get("contexts") == "1"})
     return web.json_response(body, status=status)
 
 

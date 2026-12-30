@@ -94,7 +94,13 @@ def view(record, current=None):
                    and ("context_aliases" in current or "claude:" + k not in pending)}
         values = {**validate(current.get("contexts", record.get("contexts", {}))),
                   **canonical(pending, aliases)}
+        defaults = {}
+        for key, n in current.get("context_defaults", {}).items():
+            agent, _, model = key.partition(":")
+            if agent in MODEL and MODEL[agent].fullmatch(model) and type(n) is int and 0 < n <= 2**53 - 1:
+                defaults[key] = n
         return {"contexts": values, "context_aliases": aliases,
+                "context_defaults": defaults,
                 "context_tiers": {k: v for k, v in tiers.items()
                                   if MODEL["pi"].fullmatch(k) and isinstance(v, list)
                                   and len(v) == 3 and all(type(x) in (float, int)
@@ -171,11 +177,26 @@ def _resolve(alias, timeout):
                        env={"HOME": "/", "PATH": "/usr/bin:/bin",
                             "ANTHROPIC_API_KEY": "offline", "ANTHROPIC_BASE_URL": "http://127.0.0.1:1",
                             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}, capture_output=True)
+    full = window = None
     for line in p.stdout.splitlines():
-        row = json.loads(line)
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
         if row.get("subtype") == "init" and MODEL["claude"].fullmatch(row["model"]):
-            return row["model"].removesuffix("[1m]")
-    raise ValueError
+            full = row["model"].removesuffix("[1m]")
+        if row.get("type") == "result" and not row.get("is_error") and isinstance(row.get("result"), str):
+            # Older releases print '1m tokens (default for this model)',
+            # newer ones 'auto (400k tokens)'. Ignore the actual threshold.
+            match = re.match(r"Auto-compact window for [^\n:]+: (?:auto \()?([0-9]+)([km]?) tokens\b",
+                             row["result"], re.I)
+            if match:
+                window = int(match[1]) * {"": 1, "k": 1000, "m": 1000000}[match[2].lower()]
+    if not full:
+        raise ValueError
+    return full, window
 
 
 def _claude(data, changes, timeout):
@@ -184,8 +205,13 @@ def _claude(data, changes, timeout):
         raise ValueError
     # On a live read, match alias and full-id rows even before the first
     # override. A write needs only the requested aliases and tier fallbacks.
-    aliases = {a: _resolve(a, timeout) for a in TIERS
-               if not changes or a in changes or "autoCompactWindow" in entries.get(a, {})}
+    aliases, defaults = {}, {}
+    for a in TIERS:
+        if not changes or a in changes or "autoCompactWindow" in entries.get(a, {}):
+            full, window = _resolve(a, timeout)
+            aliases[a] = full
+            if window:
+                defaults["claude:" + full] = window
     for name, n in changes.items():
         key = aliases.get(name, name)
         if n is None:
@@ -199,7 +225,7 @@ def _claude(data, changes, timeout):
     for a, full in aliases.items():
         if a in values and full not in values:
             values[full] = values[a]
-    return values, aliases
+    return values, aliases, defaults
 
 
 def _pi(data, changes):
@@ -243,7 +269,7 @@ def _inside(agent, limit, timeout, changes, pair):
     if agent == "pi":
         values = _pi(data, edits)
     else:
-        values, out["context_aliases"] = _claude(data, edits, timeout)
+        values, out["context_aliases"], out["context_defaults"] = _claude(data, edits, timeout)
         env = data.get("env", {})
         out["claude"] = {"model": data.get("model"), "effortLevel": data.get("effortLevel"),
                          "env": {k: env[k] for k in ("ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL") if k in env},
@@ -262,7 +288,11 @@ def _inside(agent, limit, timeout, changes, pair):
         out["pi"] = {k: settings.get(k) for k in ("defaultProvider", "defaultModel", "defaultThinkingLevel")}
         if not changes:
             try:
-                out["context_tiers"] = _prices(_load(pi / "models-store.json", limit, optional=True))
+                store = _load(pi / "models-store.json", limit, optional=True)
+                out["context_defaults"] = {f"pi:{p}/{m['id']}": m["contextWindow"]
+                                           for p, provider in store.items() for m in provider.get("models", [])
+                                           if type(m.get("contextWindow")) is int}
+                out["context_tiers"] = _prices(store)
             except (OSError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError, RecursionError):
                 pass  # The catalogue is optional; the UI has a generic warning.
     if edits:
@@ -271,4 +301,8 @@ def _inside(agent, limit, timeout, changes, pair):
 
 
 if __name__ == "__main__":
-    print(json.dumps(_inside(*json.loads(sys.argv[1])), allow_nan=False))
+    if sys.argv[1] == "defaults":
+        _, aliases, defaults = _claude({}, {}, int(sys.argv[2]))
+        print(json.dumps({"context_aliases": aliases, "context_defaults": defaults}))
+    else:
+        print(json.dumps(_inside(*json.loads(sys.argv[1])), allow_nan=False))

@@ -11508,7 +11508,7 @@ function piCatalog() {
 
 // Only a list choice or a previously saved ID supplies a value, never the filter text.
 let piPickerSeq = 0;
-function piChoicePicker(kind, label = kind, onChange = () => {}) {
+function piChoicePicker(kind, label = kind, onChange = () => {}, display) {
     const listId = `pi-choices-${++piPickerSeq}`;
     const input = el("input", { type: "text", class: "searchsvc-input searchsvc-input-wide",
         autocomplete: "off", spellcheck: "false", placeholder: `Find a ${kind}…`,
@@ -11520,7 +11520,7 @@ function piChoicePicker(kind, label = kind, onChange = () => {}) {
     const text = (p) => `${p.name} (${p.id})`;
     const set = (id) => {
         selected = choices.find((p) => p.id === id);
-        input.value = selected ? text(selected) : id || "";
+        input.value = id && display ? display(id) : selected ? text(selected) : id || "";
         if (id && !selected) selected = { id }; // saved, no longer in pi's catalog
     };
     const close = () => {
@@ -11582,8 +11582,8 @@ function piChoicePicker(kind, label = kind, onChange = () => {}) {
     };
 }
 
-function piModelPicker(label, onChange) {
-    const picker = piChoicePicker("model", label, onChange);
+function piModelPicker(label, onChange, display) {
+    const picker = piChoicePicker("model", label, onChange, display);
     let provider, providers;
     const refresh = () => {
         const models = providers?.find((p) => p.id === provider)?.models || [];
@@ -18284,6 +18284,129 @@ async function ensureModelCatalog() {
     } catch (e) { return null; }
 }
 
+function modelCell(caption, control) {
+    return el("div", { class: "model-cell" }, [el("span", { class: "model-cap" }, [caption]), control]);
+}
+
+// A draft belongs to the container, not to the row that happens to show it.
+// The downloaded catalogues fill placeholders only, never the saved model keys.
+let claudeWindowsRead;
+function contextFields(data = {}, changed = () => {}) {
+    const saved = data.contexts || {};
+    const edits = new Map(), rows = [];
+    const defaults = new Map(Object.entries(data.context_defaults || {}));
+    const warning = el("div", { class: "context-warning", role: "status" });
+    let enabled = () => true;
+    const loadDefaults = (agent) => {
+        if (agent === "pi") {
+            piCatalog().then(({ body }) => {
+                for (const p of body.result?.providers || []) for (const m of p.models) {
+                    const key = `pi:${p.id}/${m.id}`;
+                    if (!defaults.has(key) && m.contextWindow) defaults.set(key, m.contextWindow);
+                }
+                paint();
+            });
+        } else if (!data.running || !Object.keys(data.context_aliases || {}).length) {
+            claudeWindowsRead ||= searchGet("/broker/models?contexts=1").finally(() => { claudeWindowsRead = null; });
+            claudeWindowsRead.then(({ body }) => {
+                const report = body.result || {};
+                for (const [key, n] of Object.entries(report.context_defaults || {})) defaults.set(key, n);
+                for (const [alias, full] of Object.entries(report.context_aliases || {})) {
+                    defaults.set("claude:" + alias, defaults.get("claude:" + full));
+                }
+                paint();
+            });
+        }
+    };
+    const model = (agent, role) => {
+        const row = rows.find((r) => r.agent === agent && r.role === role);
+        // An incomplete filter is neither a model nor a request to inherit.
+        if (row && agent === "pi" && row.control.problem()) return "";
+        const own = row && (agent === "pi" ? row.control.value() : row.control.value.trim());
+        if (own || role === "agent" || (agent === "claude" && ["editor", "referee"].includes(role))) return own || "";
+        return model(agent, role === "checker" ? "doer" : "agent");
+    };
+    const paintRow = (r) => {
+        const m = model(r.agent, r.role);
+        const id = r.agent === "claude" ? m.replace(/\[1m\]$/i, "") : m;
+        r.key = r.agent + ":" + (Object.hasOwn(data.context_aliases || {}, id) ? data.context_aliases[id] : id);
+        r.input.disabled = (r.agent === "pi" ? r.control.node : r.control).disabled || !id;
+        const v = edits.has(r.key) ? edits.get(r.key) : String(saved[r.key] ?? "");
+        const n = defaults.get(r.key) ?? defaults.get(`${r.agent}:${id}`);
+        r.input.placeholder = n ? n.toLocaleString("en-US") : "Default";
+        const display = document.activeElement === r.input || !v || error(r.key, v)
+            ? v : Number(v).toLocaleString("en-US");
+        if (r.input.value !== display) r.input.value = display;
+    };
+    const paint = () => {
+        rows.forEach(paintRow);
+        let text = "";
+        for (const { agent, key, input } of rows) {
+            if (!enabled(agent) || !input.value) continue;
+            const m = key.slice(agent.length + 1);
+            const tier = agent === "pi" && data.context_tiers?.[m];
+            if (tier && Number(edits.get(key) ?? saved[key]) > tier[0]) {
+                text = `${m}: above ${tier[0].toLocaleString("en-US")} input tokens, the whole request costs ${tier[1]}× for input and ${tier[2]}× for output.`;
+                break;
+            }
+            text = "Longer conversations can cost more.";
+        }
+        warning.textContent = text;
+        // A model switch can leave a bad edit with no field showing it.
+        for (const [key, value] of edits) {
+            if (!enabled(key.split(":")[0]) || !error(key, value)) continue;
+            warning.textContent = error(key, value) + " ";
+            warning.appendChild(el("button", { type: "button", class: "config-link",
+                onclick: () => { edits.delete(key); paint(); changed(); } }, ["Discard edit"]));
+            break;
+        }
+    };
+    const field = (agent, role, control) => {
+        const input = el("input", { type: "text", inputmode: "numeric", placeholder: "Default",
+            autocomplete: "off", class: "model-context", "aria-label": `${agent} ${role} Context (tokens)`,
+            title: "Context in tokens. Clear to reset this model." });
+        if (!rows.some((r) => r.agent === agent)) loadDefaults(agent);
+        const r = { agent, role, control, input };
+        rows.push(r);
+        if (agent === "claude") {
+            control.addEventListener("input", paint);
+            control.addEventListener("change", paint);
+        }
+        input.onfocus = () => { paintRow(r); input.select(); };
+        input.onblur = () => paintRow(r);
+        input.oninput = () => {
+            if (input.value === String(saved[r.key] ?? "")) edits.delete(r.key);
+            else edits.set(r.key, input.value);
+            paint();
+            changed();
+        };
+        paint();
+        return modelCell("Context", input);
+    };
+    const put = (out) => {
+        for (const [key, value] of edits) {
+            if (enabled(key.split(":")[0])) (out.contexts ??= {})[key] = value ? Number(value) : null;
+        }
+        return !!out.contexts;
+    };
+    const error = (key, value) => {
+        if (!value) return "";
+        if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1)
+            return `Enter a positive whole number of tokens for ${key}.`;
+        if (key.startsWith("claude:") && Number(value) < 100000) return `${key} needs at least 100,000 tokens.`;
+        return "";
+    };
+    const invalid = (agent, role) => rows.some((r) => r.agent === agent && r.role === role && error(r.key, edits.get(r.key)));
+    const problem = () => {
+        for (const [key, value] of edits) {
+            const message = error(key, value);
+            if (message && enabled(key.split(":")[0])) return message;
+        }
+        return "";
+    };
+    return { field, paint, put, problem, model, invalid, warning, setEnabled: (fn) => { enabled = fn; paint(); } };
+}
+
 /**
  * A model+effort picker for one container type. Model and effort sit on ONE line
  * (`.model-row`), which is what makes the same control usable in both places it
@@ -18300,70 +18423,6 @@ async function ensureModelCatalog() {
  *          `node` = the `.field`-wrapped form (labelled); `row` = the bare
  *          one-line control, for callers that supply their own caption.
  */
-// A draft belongs to the container, not to the row that happens to show it.
-function contextFields(data = {}, changed = () => {}) {
-    const saved = data.contexts || {};
-    const edits = new Map(), rows = [];
-    const model = (agent, role) => {
-        const row = rows.find((r) => r.agent === agent && r.role === role);
-        // An incomplete filter is neither a model nor a request to inherit.
-        if (row && agent === "pi" && row.control.problem()) return "";
-        const own = row && (agent === "pi" ? row.control.value() : row.control.value.trim());
-        if (own || role === "agent" || (agent === "claude" && ["editor", "referee"].includes(role))) return own || "";
-        return model(agent, role === "checker" ? "doer" : "agent");
-    };
-    const paint = () => rows.forEach((r) => {
-        const m = model(r.agent, r.role);
-        const id = r.agent === "claude" ? m.replace(/\[1m\]$/i, "") : m;
-        r.key = r.agent + ":" + (Object.hasOwn(data.context_aliases || {}, id) ? data.context_aliases[id] : id);
-        r.input.disabled = (r.agent === "pi" ? r.control.node : r.control).disabled || !id;
-        const v = edits.has(r.key) ? edits.get(r.key) : String(saved[r.key] ?? "");
-        if (r.input.value !== v) r.input.value = v;
-        const tier = r.agent === "pi" && data.context_tiers?.[m];
-        r.warn.textContent = !v ? "" : tier && Number(v) > tier[0]
-            ? `Above ${tier[0].toLocaleString("en-US")} input tokens, API rates for the whole request are ${tier[1]}× for input and ${tier[2]}× for output.`
-            : "Longer conversations can cost more.";
-    });
-    const field = (agent, role, control, compact = false) => {
-        const input = el("input", { type: "text", inputmode: "numeric", placeholder: "Default",
-            autocomplete: "off", class: "model-context", "aria-label": `${agent} ${role} Context (tokens)`,
-            title: "Context in tokens. Clear to reset this model." });
-        const warn = el("span", { class: "context-warning" });
-        const r = { agent, role, control, input, warn };
-        rows.push(r);
-        if (agent === "claude") {
-            control.addEventListener("input", paint);
-            control.addEventListener("change", paint);
-        }
-        input.oninput = () => {
-            if (input.value === String(saved[r.key] ?? "")) edits.delete(r.key);
-            else edits.set(r.key, input.value);
-            paint();
-            changed();
-        };
-        paint();
-        return [compact ? input : el("div", { class: "model-cell" }, [
-            el("span", { class: "model-cap" }, ["Context"]), input]), warn];
-    };
-    const put = (out, enabled = () => true) => {
-        for (const [key, value] of edits) {
-            if (enabled(key.split(":")[0])) (out.contexts ??= {})[key] = value ? Number(value) : null;
-        }
-        return !!out.contexts;
-    };
-    const problem = (enabled = () => true) => {
-        for (const [key, value] of edits) {
-            const agent = key.split(":")[0];
-            if (!enabled(agent) || !value) continue;
-            if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1)
-                return `Enter a positive whole number of tokens for ${key}.`;
-            if (agent === "claude" && Number(value) < 100000) return "Claude Code needs at least 100,000 tokens.";
-        }
-        return "";
-    };
-    return { field, paint, put, problem };
-}
-
 function modelPicker(cat, ctype, title, hint, contexts) {
     const dflt = (cat.defaults && cat.defaults[ctype]) || { model: "", effort: "" };
     const modelSel = el("select", {});
@@ -18415,13 +18474,8 @@ function modelPicker(cat, ctype, title, hint, contexts) {
     // the width:100% bleed is `.field input, .field textarea`, which does not
     // match a select, and there is no `.field select` rule.)
     const row = el("div", { class: "model-row" }, [
-        el("div", { class: "model-cell" }, [
-            el("span", { class: "model-cap" }, ["model"]), modelSel,
-        ]),
-        el("div", { class: "model-cell" }, [
-            el("span", { class: "model-cap" }, ["effort"]), effortSel,
-        ]),
-        ...(contexts ? contexts.field("claude", ["supervisor", "box"].includes(ctype) ? "agent" : ctype, modelSel) : []),
+        modelCell("Model", modelSel), modelCell("Effort", effortSel),
+        contexts ? contexts.field("claude", ["supervisor", "box"].includes(ctype) ? "agent" : ctype, modelSel) : null,
     ]);
 
     return {
@@ -19183,8 +19237,8 @@ function harnessClaudeRows(cat, contexts) {
     const row = (title, sel) => el("div", { class: "field" }, [
         el("label", {}, [title]),
         el("div", { class: "model-row" }, [
-            el("div", { class: "model-cell" }, [el("span", { class: "model-cap" }, ["model"]), sel]),
-            ...contexts.field("claude", title.toLowerCase(), sel),
+            modelCell("Model", sel),
+            contexts.field("claude", title.toLowerCase(), sel),
         ]),
     ]);
     const doerRow = row("Doer", doerS);
@@ -19221,12 +19275,13 @@ function harnessClaudeRows(cat, contexts) {
 // Clearing the provider leaves the role on its default; a filter is not a reset.
 function piRoleModel(label, empty, saved = "", onChange = () => {}) {
     let providers = [];
-    const model = piModelPicker(`${label} model`, onChange);
+    const model = piModelPicker(`${label} model`, onChange, (id) => id.slice(id.indexOf("/") + 1));
     const provider = piChoicePicker("provider", `${label} provider`, (id) => {
         model.setProvider(id, model.value(), providers);
         onChange();
-    });
-    const node = el("fieldset", { class: "pi-role-model" }, [provider.wrap, model.wrap]);
+    }, (id) => id);
+    const node = el("fieldset", { class: "pi-role-model" }, [
+        modelCell("Provider", provider.wrap), modelCell("Model", model.wrap)]);
     const set = (full) => {
         const id = full.split("/", 1)[0];
         provider.reset(providers, id);
@@ -19241,7 +19296,7 @@ function piRoleModel(label, empty, saved = "", onChange = () => {}) {
         }
         providers = body.result.providers;
         set(model.value());
-        provider.input.placeholder = `Provider (empty: ${empty})`;
+        provider.input.placeholder = empty;
     });
     const problem = () => {
         if (!provider.value() && provider.input.value) return `Choose a provider for ${label} from the list.`;
@@ -19261,13 +19316,7 @@ function piCreateRole(contexts, id, hint) {
         ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
     ]);
     const row = el("div", { class: "model-row agent-pi-row" }, [
-        el("div", { class: "model-cell agent-pi-model" }, [
-            el("span", { class: "model-cap" }, ["provider and model"]), model.node,
-        ]),
-        el("div", { class: "model-cell" }, [
-            el("span", { class: "model-cap" }, ["thinking"]), thinking,
-        ]),
-        ...contexts.field("pi", id, model),
+        model.node, modelCell("Thinking", thinking), contexts.field("pi", id, model),
     ]);
     const node = el("div", { class: "field" }, [
         el("label", {}, [title]), row,
@@ -19686,6 +19735,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         return { name, cb, card };
     });
     const agentOn = (name) => agentChecks.some((c) => c.name === name && c.cb.checked);
+    contexts.setEnabled(agentOn);
 
     const piRows = [];
     if (stagedAgents.includes("pi")) {
@@ -19909,6 +19959,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                               table: RESEARCH_SWITCH_TABLES[isLab ? "lab" : "researcher"],
                               lab: isLab }) : null;
     const syncAgents = () => {
+        contexts.paint();
         agentChecks.forEach((c) => c.card.classList.toggle("selected", c.cb.checked));
         const on = stagedAgents.filter((n) => agentOn(n) && agentPanels[n]);
         if (!on.includes(activeAgentTab)) activeAgentTab = on[0] || "";
@@ -19977,6 +20028,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
         ...(roleAgents && !isDev ? [roleAgents.node] : []),
         agentTabsRow,
         agentPanelsWrap,
+        contexts.warning,
     ], "agents-section");
     syncAgents();
     // The model halves of the payload, by agent: Claude's pairs only while
@@ -19984,7 +20036,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // values only while pi is on and only when set (empty = pi's own pick).
     const agentModelPayload = () => {
         const out = agentOn("claude") ? modelPayload() : {};
-        contexts.put(out, agentOn);
+        contexts.put(out);
         // The blocks on Claude's links to the Anthropic account and on auto
         // mode, while Claude is on (in CREATE_WEBUI_FIELDS and
         // DEV_PROJECT_WEBUI_FIELDS).
@@ -20450,7 +20502,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     return inAgentSettings(bad);
                 }
             }
-            const contextError = contexts.problem(agentOn);
+            const contextError = contexts.problem();
             if (contextError) return inAgentSettings(contextError);
             if (repos && !repoI.value.trim()) return "Enter the repository's address.";
             if (repos && !refI.value.trim()) return "Enter a branch.";
@@ -21182,7 +21234,7 @@ async function mgmtBoxAddDialog(project) {
     const piAgent = projectAgents.includes("pi") ? piCreateRole(contexts, "agent") : null;
     const selected = (a) => agentS.value === a;
     const putBoxModels = (payload) => {
-        contexts.put(payload, selected);
+        contexts.put(payload);
         if (selected("pi")) piAgent.addTo(payload);
     };
     const boxModelP = boxCat
@@ -21199,6 +21251,7 @@ async function mgmtBoxAddDialog(project) {
     const boxModelRow = boxModelP ? boxModelP.row : null;
     const agentModelOn = () => !!boxModelP && agentS.value === "claude";
     const syncAgentModel = () => {
+        contexts.paint();
         if (piAgent) piAgent.row.style.display = selected("pi") ? "" : "none";
         if (boxModelRow) boxModelRow.style.display = agentModelOn() ? "" : "none";
     };
@@ -21259,6 +21312,7 @@ async function mgmtBoxAddDialog(project) {
         el("option", { value: "none" }, ["none (blank box)"]),
         ...projectAgents.map((a) => el("option", { value: a }, [a])),
     ]);
+    contexts.setEnabled(selected);
     const agentSpecs = [
         { value: "none", label: "None" },
         ...projectAgents.map((a) => ({ value: a, label: a })),
@@ -21737,6 +21791,7 @@ async function mgmtBoxAddDialog(project) {
                 boxLinksGroup,
                 boxAutoGroup,
                 boxHarnessGroup,
+                contexts.warning,
                 boxStyleGroup,
                 el("div", { class: "box-opt-group" }, [
                     el("div", { class: "box-opt-caption" }, ["MCP tools"]),
@@ -21800,7 +21855,7 @@ async function mgmtBoxAddDialog(project) {
                 return "A dev box needs a branch for the agent to work from.";
             }
             if (selected("pi") && piAgent.problem()) return piAgent.problem();
-            const contextError = contexts.problem(selected);
+            const contextError = contexts.problem();
             if (contextError) return contextError;
             if (boxHarnessOn() && agentS.value === "pi"
                     && harnessModeRoles(boxHarnessSwitch.value()).length) {
@@ -25019,7 +25074,7 @@ function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange, context
     const typed = !!spec.free;
     const saved = { model: rec.model || "", half: rec.half || "" };
     const touched = { model: false, half: false };
-    const wrap = el("div", { class: "config-pair" + (claude ? "" : " pi") });
+    const wrap = el("div", { class: "config-pair" });
     let level = saved.half;
     const pi = claude ? null : piRoleModel(label, spec.empty, saved.model, () => picked());
     let modelC;
@@ -25079,7 +25134,11 @@ function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange, context
     };
     if (typed) modelC.oninput = picked; else if (claude) modelC.onchange = picked;
     paint();
-    wrap.append(modelC, ...(halfS ? [halfS] : []), ...contexts.field(agent, role, pi || modelC, true));
+    const modelFields = pi ? modelC : modelCell("Model", modelC);
+    modelFields.classList.add("config-model-fields");
+    wrap.appendChild(modelFields);
+    if (halfS) wrap.appendChild(modelCell(claude ? "Effort" : "Thinking", halfS));
+    wrap.appendChild(contexts.field(agent, role, pi || modelC));
     if (!halfS) wrap.classList.add("alone");
     const value = () => ({ model: model(), half: halfS ? halfS.value : "" });
     const start = value();
@@ -25092,7 +25151,7 @@ function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange, context
             paint();
             onChange();
         },
-        disable: (on) => { off = on; paint(); contexts.paint(); },
+        disable: (on) => { off = on; paint(); },
         changed: () => {
             const now = value();
             return ["model", "half"].filter((k) => (k === "model" && pi?.problem()) || now[k] !==
@@ -25142,6 +25201,50 @@ function postProjectUpdate(name, payload) {
 const projectStoppedHint = (d) => (d.running ? null : el("div", { class: "config-hint" },
     ["The project is stopped: a change applies at its next start."]));
 
+// Keep the controls mounted: changing roles never changes the draft, even
+// while a provider or model search is unfinished.
+function roleEditor(rows, contexts, shown, agents, lab = false) {
+    let selected;
+    const panels = rows.map((x) => {
+        const summary = el("small", { class: "config-plain" });
+        const button = el("button", { type: "button", onclick: () => { selected = x; paint(); } }, [
+            el("strong", {}, [x.r.title]), summary]);
+        const runs = x.runs ? el("div", { class: "config-inline" }, ["Runs on", x.runs]) : null;
+        const panel = el("div", { class: "config-editor" }, [
+            el("div", { class: "config-role" }, [el("div", {}, [
+                el("strong", {}, [x.r.title]),
+                el("div", { class: "config-plain" }, [lab && x.r.labWhat || x.r.what])]), runs]),
+            ...Object.values(x.cells)]);
+        return { x, panel, button, summary, runs };
+    });
+    const list = el("div", { class: "config-roles" }, [
+        el("div", { class: "config-role-list" }, panels.map((p) => p.button)), ...panels.map((p) => p.panel)]);
+    const node = el("div", {}, [list, el("div", { class: "config-hint" }, [
+        "Context is shared by roles using the same model. Clear it to restore the default."]), contexts.warning]);
+    const paint = () => {
+        const active = agents();
+        if (!selected || !shown(selected)) selected = rows.find(shown);
+        node.style.display = selected ? "" : "none";
+        list.classList.toggle("one", active.length === 1);
+        for (const { x, panel, button, summary, runs } of panels) {
+            button.style.display = shown(x) ? "" : "none";
+            button.setAttribute("aria-pressed", String(x === selected));
+            panel.style.display = x === selected ? "" : "none";
+            if (runs) runs.style.display = active.length > 1 ? "" : "none";
+            summary.textContent = active.length > 1
+                ? x.runs ? AGENTS_BOX_LABELS[x.runs.value] || "Same as session" : "The one you start"
+                : active.length && contexts.model(active[0], x.r.id).split("/").pop() || "Default";
+            button.classList.toggle("invalid", active.some((a) => x.pairs[a]?.problem() || contexts.invalid(a, x.r.id)));
+        }
+    };
+    return { node, paint };
+}
+
+function agentCell(agent, pair) {
+    return el("div", { class: "config-cell " + agent }, [
+        el("strong", {}, [AGENTS_BOX_LABELS[agent]]), pair.node]);
+}
+
 // ---- the Agents page ----
 
 function agentsPage(name, d, cat, staged, unsaved) {
@@ -25167,8 +25270,8 @@ function agentsPage(name, d, cat, staged, unsaved) {
         return { a, btn, mark };
     });
 
-    // ---- the table ----
     const contexts = contextFields(d, () => sync());
+    contexts.setEnabled((a) => on.has(a));
     const roles = agentRolesOf({ research, lab, dev: !!d.dev });
     const savedPair = (r, a) => {
         const half = a === "claude" ? "effort" : "thinking";
@@ -25180,15 +25283,8 @@ function agentsPage(name, d, cat, staged, unsaved) {
     const notes = [];
     const rows = roles.map((r) => {
         const pairs = {}, cells = {};
-        const cell = (caption, kids, idle) => el("div", { class: "config-cell" + (idle ? " idle" : "") },
-            [el("span", { class: "config-cellcap" }, [caption]), ...kids]);
-        const words = (text) => el("div", { class: "config-plain" }, [text]);
         for (const a of offered) {
-            if (!r[a]) {
-                cells[a] = cell(AGENTS_BOX_LABELS[a],
-                                [words(`${AGENTS_BOX_LABELS[a]} has no ${r.title.toLowerCase()}`)], true);
-                continue;
-            }
+            if (!r[a]) continue;
             const init = r.id === "agent" ? d[a] || {} : null;
             pairs[a] = agentPair({ contexts, role: r.id,
                 agent: a, label: a === "pi" ? `pi's ${r.title}` : `Claude Code's ${r.title}`,
@@ -25196,7 +25292,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
                 live: init && { model: init.model || "", half: init.effort || init.thinking || "" },
                 onChange: () => sync(),
             });
-            cells[a] = cell(AGENTS_BOX_LABELS[a], [pairs[a].node]);
+            cells[a] = agentCell(a, pairs[a]);
             if (init) {
                 if (a === "claude" && modelFixed) pairs[a].disable(true);
                 notes.push(agentCellNotes(a, init, pairs[a], a === "claude" && modelFixed,
@@ -25209,13 +25305,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
             runs = configSelect(`${r.title} runs on`, () => sync());
             fillSelect(runs, runsOnChoices(r), harness[r.runs] || "");
         }
-        const runsCell = cell("Runs on", [runs || words("the one you start")], !runs);
-        const node = el("div", { class: "config-role-row" }, [
-            el("div", { class: "config-role" }, [
-                el("b", {}, [r.title]),
-                el("span", { class: "config-plain" }, [lab && r.labWhat || r.what])]),
-            runsCell, ...offered.map((a) => cells[a])]);
-        return { r, pairs, cells, runs, runsCell, node };
+        return { r, pairs, cells, runs };
     });
     const both = () => AGENTS_BOX_ORDER.every((a) => on.has(a));
     // A role of the working mode, or one with an agent of its own saved: an
@@ -25223,18 +25313,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
     const shown = (row) => (row.r.type !== "dev" || harnessModeRoles(mode.value()).includes(row.r.id)
                             || (both() && !!harness[row.r.runs]))
         && offered.some((a) => on.has(a) && row.pairs[a]);
-    const heads = Object.fromEntries(offered.map((a) => [a, el("span", {}, [
-        AGENTS_BOX_LABELS[a] + (a === "claude" ? ": model, effort, context" : ": provider/model, thinking, context")])]));
-    const runsHead = el("span", {}, ["Runs on"]);
-    const helpersHead = el("div", { class: "config-role-sect" }, ["Helpers"]);
-    const table = el("div", { class: "config-roles" }, [
-        el("div", { class: "config-role-row head" }, [el("span", {}, ["Role"]), runsHead,
-                                                       ...offered.map((a) => heads[a])]),
-        research ? el("div", { class: "config-role-sect" }, ["Sessions you talk to"]) : null,
-        ...rows.filter((x) => !x.r.helper).map((x) => x.node),
-        helpersHead,
-        ...rows.filter((x) => x.r.helper).map((x) => x.node),
-    ]);
+    const editor = roleEditor(rows, contexts, shown, () => [...on], lab);
     const signedIn = el("div", { class: "config-hint" },
                         ["A helper needs the agent it runs on to be signed in."]);
     const show = (node, yes) => { node.style.display = yes ? "" : "none"; };
@@ -25248,7 +25327,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
         const next = AGENTS_BOX_ORDER.filter((a) => on.has(a));
         const added = next.filter((a) => !local.includes(a));
         const removed = local.filter((a) => !next.includes(a));
-        if (contexts.put(update.payload, (a) => on.has(a))) lines.push("Change the context windows.");
+        if (contexts.put(update.payload)) lines.push("Change the context windows.");
         if (added.length || removed.length) update.payload.agents = next;
         added.forEach((a) => lines.push(`Add ${AGENTS_BOX_LABELS[a]}.`));
         removed.forEach((a) => lines.push(`Remove ${AGENTS_BOX_LABELS[a]}` +
@@ -25276,7 +25355,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
     };
     // Why the page cannot be applied as it is, or "".
     const problem = ({ payload, added }) => {
-        const contextError = contexts.problem((a) => on.has(a));
+        const contextError = contexts.problem();
         if (contextError) return contextError;
         const visible = rows.filter(shown);
         for (const a of AGENTS_BOX_ORDER.filter((x) => on.has(x))) {
@@ -25321,7 +25400,6 @@ function agentsPage(name, d, cat, staged, unsaved) {
         });
     });
     const sync = () => {
-        contexts.paint();
         chipWarn.textContent = d.contexts_unread ? "Could not read the context windows. Check the agent settings."
             : d.contexts_pending ? "Some context changes are waiting for the next start." : "";
         const two = both();
@@ -25330,23 +25408,19 @@ function agentsPage(name, d, cat, staged, unsaved) {
             btn.setAttribute("aria-pressed", String(on.has(a)));
             mark.textContent = on.has(a) ? "✓" : "+";
         });
-        show(table, on.size > 0);
-        table.classList.toggle("one", !two);
-        show(runsHead, two);
-        offered.forEach((a) => show(heads[a], on.has(a)));
         rows.forEach((x) => {
-            show(x.node, shown(x));
-            show(x.runsCell, two);
             const runsOn = two && x.runs ? x.runs.value : "";
             offered.forEach((a) => {
+                if (!x.pairs[a]) return;
                 show(x.cells[a], on.has(a));
-                if (!x.runs || !x.pairs[a]) return;
+                if (!x.runs) return;
                 const off = !!runsOn && runsOn !== a;
                 x.cells[a].classList.toggle("off", off);
                 x.pairs[a].disable(off);
             });
         });
-        show(helpersHead, rows.some((x) => x.r.helper && shown(x)));
+        contexts.paint();
+        editor.paint();
         show(signedIn, two && rows.some((x) => x.runs && x.runs.value && shown(x)));
         notes.forEach((n) => n.paint());
         bar.paint(changes().lines.length);
@@ -25380,12 +25454,12 @@ function agentsPage(name, d, cat, staged, unsaved) {
     upd.onclick = () => mgmtAgentsUpdateDialog(name, deployed);
 
     const body = el("section", { class: "config-group" }, [
-        el("div", { class: "config-agents-top" }, [...chips.map((c) => c.btn), upd]),
+        el("div", { class: "config-agents-top" }, [...chips.map((c) => c.btn), upd,
+            mode ? el("div", { class: "config-inline" }, [mode.title, mode.control]) : null]),
         isDind ? null : el("div", { class: "config-hint" },
                            ["This project's agents are fixed when it is created."]),
         chipWarn,
-        mode ? el("div", { class: "config-agents-mode" }, [agentChoiceNode(mode)]) : null,
-        table,
+        editor.node,
         signedIn,
         projectStoppedHint(d),
         boxAgentsFold(name, d, cat, unsaved),
@@ -25642,8 +25716,8 @@ function boxAgentsFold(name, d, cat, unsaved) {
     }
     const boxes = Array.isArray(d.boxes) ? d.boxes : [];
     if (!boxes.length) return null;
-    const saveBtn = el("button", { type: "button", class: "btn btn-secondary" }, ["Save"]);
-    const status = el("div", { class: "config-plain", role: "status" });
+    const saveBtn = el("button", { type: "button", class: "btn" }, ["Save"]);
+    const status = el("div", { class: "config-foot-msg", role: "status" });
     const rowsWrap = el("div", { class: "config-box-agents" });
     // Each box's controls, made once: another box's changes stay while one is shown.
     const kept = new Map();
@@ -25711,10 +25785,14 @@ function boxAgentsFold(name, d, cat, unsaved) {
             say("Couldn't save: connection failed.");
         }
     };
-    return collapsibleBox(
+    const fold = collapsibleBox(
         el("span", {}, ["Box agents ", el("span", { class: "config-fold-names" },
                                           [boxes.map((b) => b.name).join(", ")])]),
-        [el("div", { class: "config-boxpick" }, [sel, saveBtn, status]), rowsWrap], "", "config-fold");
+        [el("div", { class: "config-boxpick" }, [
+            el("button", { type: "button", class: "config-link", onclick: () => setCollapsibleOpen(fold, false) },
+               ["‹ Agents"]), sel]), rowsWrap, el("div", { class: "config-box-foot" }, [status, saveBtn])],
+        "config-box-view", "config-fold");
+    return fold;
 }
 
 // One box's controls, from what was read of it. changes(): how many, what a
@@ -25724,41 +25802,41 @@ function boxAgentsFold(name, d, cat, unsaved) {
 function boxAgentControls(b, cat, onChange) {
     const h = b.harness || {};
     const nodes = [];
-    const row = (label, ...kids) => {
-        const node = el("div", { class: "config-lrow" }, [el("span", {}, [label]), el("div", {}, kids)]);
-        nodes.push(node);
-        return node;
-    };
     const roles = [];
     let agent = null, mode = null, policy = null;
-    const showRoles = () => roles.forEach((x) => {
-        x.node.style.display = harnessModeRoles(mode.value()).includes(x.r.id) ? "" : "none";
-    });
-    const contexts = contextFields(b, onChange);
-    const sync = () => { contexts.paint(); showRoles(); onChange(); };
+    const contexts = contextFields(b, () => sync());
+    const sync = () => { contexts.paint(); editor.paint(); onChange(); };
     const init = b[b.agent] || {};
-    const spec = AGENT_ROLES.find((r) => r.id === "agent")[b.agent];
+    const main = AGENT_ROLES.find((r) => r.id === "agent");
+    const spec = main[b.agent];
     agent = agentPair({ agent: b.agent, label: AGENTS_BOX_LABELS[b.agent], cat, onChange: sync,
                         contexts, role: "agent", spec: b.agent === "pi" ? spec : { ...spec, model: "model", half: "effort" },
                         rec: { model: init.model, half: init.effort || init.thinking } });
-    row("Agent", agent.node, init.unrecognised || b.contexts_unread ? el("div", { class: "config-hint" },
-        ["Could not read all the box's agent settings."]) : null);
+    const prefs = el("div", { class: "config-agents-top" });
+    const addChoice = (c) => prefs.appendChild(el("div", { class: "config-inline" }, [c.title, c.control]));
     if (b.mode_editable) {
         mode = agentChoice("mode", h.harness_mode || "none", sync);
         policy = agentChoice("policy", h.test_policy || TEST_POLICY_DEFAULT, sync);
-        row(mode.title, mode.control);
-        row(policy.title, policy.control);
+        addChoice(mode);
+        addChoice(policy);
         for (const r of AGENT_ROLES.filter((x) => x.type === "dev")) {
             const spec = r[b.agent];
             if (!spec) continue;
             const pair = agentPair({ agent: b.agent, spec, cat, onChange: sync, contexts, role: r.id,
                                      label: (b.agent === "pi" ? "pi's " : "Claude Code's ") + r.title,
                                      rec: { model: h[spec.model], half: h[spec.half] } });
-            roles.push({ r, pair, node: row(r.title, pair.node) });
+            roles.push({ r, pair });
         }
     }
     const style = agentChoice("style", h.style || STYLE_DEFAULT, sync);
-    row(style.title, style.control);
+    addChoice(style);
+    nodes.push(prefs);
+    const editor = roleEditor([{ r: main, pair: agent }, ...roles].map(({ r, pair }) => ({
+        r, pairs: { [b.agent]: pair }, cells: { [b.agent]: agentCell(b.agent, pair) },
+    })), contexts, ({ r }) => r.id === "agent" || harnessModeRoles(mode.value()).includes(r.id), () => [b.agent]);
+    nodes.push(editor.node);
+    if (init.unrecognised || b.contexts_unread) nodes.push(el("div", { class: "config-hint" }, [
+        "Could not read all the box's agent settings."]));
     // Two blocks per Claude Code box (the read carries them only there; a box
     // of a project not updated since the second came has only the first).
     const blocks = AGENT_BLOCKS.filter((k) => k.read && b.agent === "claude" && b[k.read]).map((k) => {
@@ -25767,7 +25845,8 @@ function boxAgentControls(b, cat, onChange) {
                                 claudeBlockNotes(k.read, b[k.read], b.running, "box"), sync);
         return { k, tick, saved: b[k.read].blocked !== false };
     });
-    if (blocks.length) row("Block", el("div", { class: "config-ticks" }, blocks.map((x) => x.tick.node)));
+    if (blocks.length) nodes.push(el("div", { class: "config-lrow" }, [el("span", {}, ["Block"]),
+        el("div", { class: "config-ticks" }, blocks.map((x) => x.tick.node))]));
     const inMode = () => roles.filter((x) => harnessModeRoles(mode.value()).includes(x.r.id));
     const changes = () => {
         const update = { payload: {}, reset: [] };
@@ -25823,7 +25902,7 @@ function boxAgentControls(b, cat, onChange) {
             },
         };
     };
-    showRoles();
+    editor.paint();
     return { nodes, agent, changes, problem: () => contexts.problem() || [agent, ...inMode().map((x) => x.pair)]
         .map((p) => (p ? p.problem() : "")).find(Boolean) || "" };
 }

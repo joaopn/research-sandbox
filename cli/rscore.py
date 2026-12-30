@@ -26382,6 +26382,8 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
                                          AGENT_SETTINGS_EXEC_TIMEOUT_S)
         if isinstance(result.get("contexts"), dict):
             live["contexts"].update(result["contexts"])
+        if isinstance(result.get("context_defaults"), dict):
+            live.setdefault("context_defaults", {}).update(result["context_defaults"])
         live[agent] = result.get(agent)
         if agent == "claude":
             live["context_aliases"] = result.get("context_aliases", {})
@@ -33048,6 +33050,26 @@ def _require_account(harness: str, provider: str, kind: str) -> None:
         raise ValidationError(str(e)) from None
     if credential is None:
         raise ValidationError(accounts.MISSING.format(label=accounts.label(harness, provider)))
+
+
+def claude_context_defaults() -> dict:
+    """Ask only the downloaded release, with neither a project nor a sign-in."""
+    if not dist_present("claude"):
+        return {}
+    dist = agent_dist_path("claude") / "local"
+    try:
+        result = run(["docker", "run", "--rm", "--pull", "never", "--network", "none",
+                      "--user", "research", "-e", "HOME=/home/research", "--mount",
+                      f"type=bind,src={dist},dst=/home/research/.local,readonly",
+                      "--entrypoint", "/opt/conda/bin/python", MINIMAL_BASE_IMAGE,
+                      "-I", "-c", Path(context_windows.__file__).read_text(), "defaults",
+                      str(AGENT_SETTINGS_EXEC_TIMEOUT_S)], capture_output=True,
+                     timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S)
+        if not result.returncode:
+            return context_windows.view({}, json.loads(result.stdout))
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
+        pass
+    return {}
 
 
 def account_providers(deadline: float | None = None) -> dict:

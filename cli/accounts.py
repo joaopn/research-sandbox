@@ -111,7 +111,8 @@ PI_PROVIDERS = """
 const runtime = await ModelRuntime.create({allowModelNetwork: false});
 console.log(JSON.stringify(runtime.getProviders().map(({id, name, auth}) => ({
     id, name, api: Boolean(auth?.apiKey?.login), login: Boolean(auth?.oauth),
-    models: runtime.getModels(id).map(({id, name}) => ({id, name}))
+    models: runtime.getModels(id).map(({id, name, contextWindow}) => ({id, name,
+        ...(Number.isSafeInteger(contextWindow) && contextWindow > 0 ? {contextWindow} : {})}))
 }))));
 """
 
@@ -125,8 +126,10 @@ def pi_providers(raw: str) -> list[dict]:
     if not isinstance(rows, list) or not rows or not all(
             isinstance(p, dict) and set(p) == {"id", "name", "api", "login", "models"}
             and isinstance(p["models"], list) and all(
-                isinstance(m, dict) and set(m) == {"id", "name"}
-                and all(isinstance(v, str) and v for v in m.values()) for m in p["models"])
+                isinstance(m, dict) and set(m) <= {"id", "name", "contextWindow"}
+                and all(isinstance(m.get(k), str) and m[k] for k in ("id", "name"))
+                and ("contextWindow" not in m or (type(m["contextWindow"]) is int
+                     and 0 < m["contextWindow"] <= 2**53 - 1)) for m in p["models"])
             and identity_problem("pi", p["id"]) is None
             and isinstance(p["name"], str) and p["name"]
             and isinstance(p["api"], bool) and isinstance(p["login"], bool)

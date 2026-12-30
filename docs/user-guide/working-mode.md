@@ -21,7 +21,7 @@ In every mode but None, the agent builds what you asked. Its plan opens with you
 
 In the modes with a review, a review ends on a fixed budget. Each finding is either blocking, something you would hit (wrong behaviour, a broken promise, a missed caller, a security or data-loss risk, a test that passes without proving what it says, work the plan you approved did not show you, which is removed before commit), or minor, everything else. Blocking findings are fixed and the fixes are checked once more. Where the mode checks the plan, it is checked once, and again only for parts the first check did not see; a change is reviewed once, plus one check of its fixes, for each unit, and a change built in several units gets one more review of the whole, with its fixes checked the same way. Whatever is still blocking after that comes to you with the plan or the change, and the change waits uncommitted for your answer; minor findings are fixed when the fix is trivial, or listed for you.
 
-**Runs on** — which agent runs the Doer and the Checker. In a dev project that carries both Claude Code and pi, each of the two roles has its own choice: under the working mode in the New Project window, and in the role's row in the project's ⚙ → Agents:
+**Runs on** — which agent runs the Doer and the Checker. In a dev project that carries both Claude Code and pi, each of the two roles has its own choice: under the working mode in the New Project window, and by selecting the role in the project's ⚙ → Agents:
 
 | Choice | Who runs the role |
 |---|---|
@@ -35,7 +35,7 @@ A role on the other agent starts fresh each time: the session cannot send it a f
 
 Pi or Claude Code cannot be removed from the project while a role runs on it; set that role back to "same as the session" first. Boxes have no such choice, because a box carries one agent.
 
-A researcher or lab project that carries both agents has the same choice for its helpers: the Analyst, the Surveyor, the Referee and, in a lab project, the Editor. It is under **Agent settings** in the New Project window, and in the helper's row in the project's ⚙ → Agents. The Surveyor can be set to Claude Code only: pi has none of its own, and this choice gives a pi session one (a project that blocks the agent's own web search has no surveyor).
+A researcher or lab project that carries both agents has the same choice for its helpers: the Analyst, the Surveyor, the Referee and, in a lab project, the Editor. It is under **Agent settings** in the New Project window, and by selecting the helper in the project's ⚙ → Agents. The Surveyor can be set to Claude Code only: pi has none of its own, and this choice gives a pi session one (a project that blocks the agent's own web search has no surveyor).
 
 **Doer and Checker under pi.** In a dev project or dev box, choose a provider, then one of its models and a thinking level for each role the mode uses. Clear the provider to inherit: the Checker takes the Doer's model and the Doer takes the Agent's.
 

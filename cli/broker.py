@@ -327,7 +327,7 @@ def _verb_status(args: dict, _progress=None) -> dict:
     return dataclasses.asdict(rscore.status(req))    # may die() → SystemExit
 
 
-def _verb_models(_args: dict, _progress=None) -> dict:
+def _verb_models(args: dict, _progress=None) -> dict:
     """The agent model catalog + the merged per-container-type defaults, for the
     webui's model pickers (create dialog, the per-project config box, the box
     window, the dev card). The webui cannot read `models/` itself — the directory
@@ -341,6 +341,8 @@ def _verb_models(_args: dict, _progress=None) -> dict:
     which dispatch does NOT catch (only Validation/Harness/SystemExit) and would
     escape into socketserver as a TRUNCATED reply — so map it to ValidationError
     here for a clean envelope (the _verb_workflows discipline)."""
+    if args.get("contexts") is True:
+        return rscore.claude_context_defaults()
     try:
         return model_catalog.payload()
     except model_catalog.ModelCatalogError as e:

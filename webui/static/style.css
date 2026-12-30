@@ -793,6 +793,7 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 /* A section with an Apply bar (app.js configApplyBar): the bar stays at the
    bottom of the pane while the section scrolls under it. */
 .project-config-box .config-apply-page { min-height: 100%; display: flex; flex-direction: column; }
+.project-config-box .config-box-foot,
 .project-config-box .config-foot {
     position: sticky;
     bottom: 0;
@@ -809,8 +810,7 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .project-config-box .config-foot-msg.refused,
 .project-config-box .pt-claim-err { color: var(--error-fg); }
 .project-config-box .config-group:has(+ .config-foot) { padding-bottom: 16px; }
-/* ⚙ → Agents: the agents' chips with Update agents at the end of their line,
-   and the working mode, as wide as the table's first two columns. */
+/* ⚙ → Agents: project and box role editors. */
 .project-config-box .config-agents-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .project-config-box .config-agents-update { margin-left: auto; }
 .project-config-box .config-chip {
@@ -825,55 +825,84 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .project-config-box .config-chip-mark { width: 12px; color: var(--fg-accent); font-weight: 700; }
 .project-config-box .config-warnline { margin-top: 6px; color: var(--warn-fg); font-size: 12px; }
 .project-config-box .config-warnline:empty { display: none; }
-.project-config-box .config-agents-mode { max-width: 354px; margin-top: 14px; }
+.project-config-box .config-inline {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+    min-width: 0;
+    color: var(--fg-muted);
+    font-size: 12px;
+}
+.project-config-box .config-group .config-inline select { width: auto; }
 .project-config-box .config-cap { display: block; margin-bottom: 4px; color: var(--fg-muted); font-size: 12px; }
 .project-config-box .config-plain { display: block; color: var(--fg-muted); font-size: 12px; line-height: 1.35; }
 .project-config-box .config-plain.config-box-warn { color: var(--warn-fg); }
 .project-config-box .config-group select:disabled,
 .project-config-box .config-group input:disabled { cursor: default; }
-/* Role, Runs on, Claude Code and pi. Claude has 90px for its model;
-   pi's searchable provider and model use its full column. */
 .project-config-box .config-roles {
-    --config-role-cols: 170px 178px 288px minmax(0, 1fr);
-    margin-top: 14px;
-}
-.project-config-box .config-roles.one { --config-role-cols: 220px minmax(0, 1fr); }
-.project-config-box .config-role-row {
     display: grid;
-    grid-template-columns: var(--config-role-cols);
-    gap: 4px 14px;
-    align-items: center;
-    padding: 7px 0;
-    border-bottom: 1px solid var(--border);
+    grid-template-columns: 188px minmax(0, 1fr);
+    margin: 16px 0 12px;
+    min-height: 350px;
+    background: color-mix(in srgb, var(--bg-base) 50%, var(--bg-card));
+    border: 1px solid var(--border);
+    border-radius: 7px;
 }
-.project-config-box .config-role-row.head {
-    padding: 0 0 6px;
-    border-bottom-color: var(--border-strong);
-    color: var(--fg-muted);
-    font-size: 12px;
+.project-config-box .config-role-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 9px;
+    border-right: 1px solid var(--border);
 }
-.project-config-box .config-role-sect {
-    padding: 12px 0 4px;
-    border-bottom: 1px solid var(--border);
-    color: var(--fg-muted);
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
+.project-config-box .config-role-list button {
+    display: grid;
+    gap: 5px;
+    padding: 13px 12px;
+    font: inherit;
+    text-align: left;
+    color: inherit;
+    background: none;
+    border: 0;
+    border-radius: 4px;
+    cursor: pointer;
+    overflow-wrap: anywhere;
 }
-.project-config-box .config-role > b { display: block; font-weight: 600; }
-.project-config-box .config-cell { min-width: 0; }
-.project-config-box .config-cell.off > .config-pair { opacity: 0.38; }
-.project-config-box .config-cellcap { display: none; }
-/* Claude's model beside its effort; pi's picker above thinking and context. */
+.project-config-box .config-role-list button:hover { background: var(--bg-card); }
+.project-config-box .config-role-list button[aria-pressed=true] {
+    background: color-mix(in srgb, var(--fg-accent) 15%, transparent);
+    color: var(--fg-accent);
+    box-shadow: inset 2px 0 var(--fg-accent);
+}
+.project-config-box .config-role-list .invalid strong::after { content: " !"; color: var(--error-fg); }
+.project-config-box .config-editor { padding: 21px; }
+.project-config-box .config-role { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.project-config-box .config-role strong { display: block; font-size: 16px; margin-bottom: 5px; }
+.project-config-box .config-cell { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--border); }
+.project-config-box .config-cell.off { opacity: 0.45; }
+.project-config-box .config-cell > strong::before {
+    display: inline-block;
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-right: 7px;
+    background: #efad84;
+}
+.project-config-box .config-cell.pi > strong::before { background: #91baff; }
 .project-config-box .config-pair {
-    --config-half-w: 90px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) var(--config-half-w) 96px;
-    gap: 6px;
+    grid-template-columns: minmax(0, 1fr) 104px 112px;
+    gap: 8px;
+    margin-top: 12px;
 }
-.project-config-box .config-pair.pi,
-.project-config-box .config-pair.alone { grid-template-columns: minmax(0, 1fr) 96px; }
-.project-config-box .config-pair.pi > .pi-role-model { grid-column: 1 / -1; }
+.project-config-box .config-pair.alone { grid-template-columns: minmax(0, 1fr) 112px; }
+.project-config-box .config-roles.one .config-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 8px; }
+.project-config-box .config-roles.one .config-pair:not(.alone) > .config-model-fields { grid-column: 1 / -1; }
+.project-config-box .config-pair .model-cell { min-width: 0; gap: 5px; }
+.project-config-box .config-pair .model-cap { font-size: 12px; }
+.project-config-box .config-pair :is(select, input) { height: 33px; }
 /* What is typed here is a model's name or a path; the example shown in an empty
    field is words like any other. */
 .project-config-box .config-group :is(.config-model, .config-folders-input):not(:placeholder-shown) {
@@ -900,19 +929,17 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     text-decoration: underline;
     cursor: pointer;
 }
-/* The Box agents fold: the box with its Save, then a line per setting, short
-   enough (620px, the mock's) that a name is read with its control. */
+/* The box has its own Save. Keep the project mounted while it is away. */
 .project-config-box .config-fold { margin: 16px 0 0; padding-top: 14px; border-top: 1px solid var(--border); }
-/* With the hint between them hidden, the table's last row already ends in a line. */
-.project-config-box .config-roles + .config-hint[style*="none"] + .config-fold { border-top: none; }
 .project-config-box .config-fold-names { color: var(--fg-muted); font-weight: 400; }
-.project-config-box .config-boxpick {
-    display: grid;
-    grid-template-columns: minmax(0, 260px) auto minmax(0, 1fr);
-    gap: 8px;
-    align-items: center;
-}
-.project-config-box .config-box-agents { display: grid; gap: 12px; max-width: 620px; margin-top: 12px; }
+.project-config-box .config-group:has(> .config-box-view.open) > :not(.config-box-view),
+.project-config-box .config-group:has(> .config-box-view.open) + .config-foot,
+.project-config-box .config-box-view.open > .box-collapse-head { display: none; }
+.project-config-box .config-box-view.open { padding: 0; margin: 0; border: 0; }
+.project-config-box .config-boxpick { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
+.project-config-box .config-boxpick .config-link { white-space: nowrap; }
+.project-config-box .config-group .config-boxpick select { width: auto; }
+.project-config-box .config-box-agents { margin-bottom: 16px; }
 .project-config-box .config-lrow {
     display: grid;
     grid-template-columns: 116px minmax(0, 1fr);
@@ -1039,35 +1066,29 @@ html.mobile .project-rail .rail-separator { cursor: default; }
     .project-config-box .config-action { grid-template-columns: 150px minmax(0, 1fr); }
     .project-config-box .config-wire-row { grid-template-columns: 170px minmax(0, 1fr); }
 }
-/* Four columns need 170 + 178 + 288 + 342px plus three 14px gaps. */
-@container (max-width: 1020px) {
-    .project-config-box .config-roles,
-    .project-config-box .config-roles.one { --config-role-cols: minmax(0, 1fr); }
-    .project-config-box .config-role-row { gap: 8px; padding: 12px 0; }
-    .project-config-box .config-role-row.head,
-    .project-config-box .config-cell.idle,
-    .project-config-box .config-cell.off { display: none; }
-    .project-config-box .config-cell {
-        display: grid;
-        grid-template-columns: 84px minmax(0, 1fr);
-        gap: 4px 10px;
-        align-items: center;
+@container (max-width: 780px) {
+    .project-config-box .config-roles { grid-template-columns: 155px minmax(0, 1fr); }
+    .project-config-box .config-editor { padding: 15px; }
+    .project-config-box .config-pair:not(.alone) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .project-config-box .config-pair:not(.alone) > .config-model-fields { grid-column: 1 / -1; }
+}
+@container (max-width: 660px) {
+    .project-config-box .config-roles { display: block; min-height: 0; }
+    .project-config-box .config-role-list {
+        flex-direction: row;
+        flex-wrap: wrap;
+        padding: 6px;
+        border: 0;
+        border-bottom: 1px solid var(--border);
     }
-    .project-config-box .config-cell-notes { grid-column: 2; }
-    .project-config-box .config-cellcap { display: block; color: var(--fg-muted); font-size: 12px; }
+    .project-config-box .config-role-list button { flex: 1 0 auto; padding: 7px; text-align: center; }
+    .project-config-box .config-role-list small { display: none; }
+    .project-config-box .config-editor { padding: 12px; }
+    .project-config-box .config-cell { margin-top: 12px; padding-top: 12px; }
+    .project-config-box .config-agents-update { margin-left: 0; }
 }
-/* Allow the triple the full pane once its label would crowd the model. */
 @container (max-width: 468px) {
-    .project-config-box .config-lrow,
-    .project-config-box .config-cell:has(> .config-pair) { grid-template-columns: minmax(0, 1fr); }
-    .project-config-box .config-cell:has(> .config-pair) > .config-cell-notes { grid-column: 1; }
-}
-/* On narrow panes keep the model above its level and context. */
-@container (max-width: 380px) {
-    .project-config-box .config-boxpick { grid-template-columns: minmax(0, 1fr) auto; }
-    .project-config-box .config-boxpick > .config-plain { grid-column: 1 / -1; }
-    .project-config-box .config-pair:not(.alone) { grid-template-columns: minmax(0, 1fr) 96px; }
-    .project-config-box .config-pair:not(.alone) > :is(.config-model, select:first-child) { grid-column: 1 / -1; }
+    .project-config-box .config-lrow { grid-template-columns: minmax(0, 1fr); }
 }
 
 .project-rail .project.up .status-dot { background: var(--status-up); }
@@ -2660,17 +2681,22 @@ html.mobile .project-config-box .config-group :is(select, input) { font-size: 16
     border-radius: 4px;
 }
 .model-row select:disabled { opacity: 0.55; }
-/* Seven monospace digits at 16px plus the field's padding and border. */
-.model-row:has(.model-context) { display: grid; grid-template-columns: minmax(0, 1fr) auto 96px; }
+.model-row:has(.model-context) { display: grid; grid-template-columns: minmax(0, 1fr) auto 112px; }
 .model-row:has(.model-context) > .model-cell:has(.model-context) { grid-column: -2; }
-html.mobile .model-row:has(.model-context) { grid-template-columns: minmax(0, 1fr) 96px; }
-html.mobile .model-row:has(.model-context) > .model-cell:first-child:has(+ .model-cell + .model-cell) { grid-column: 1 / -1; }
-.box-agent-row > .agent-pi-row:has(.model-context) { flex: 1 1 100%; min-width: 0; }
+html.mobile .model-row:has(.model-context) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.mobile .model-row:has(.model-context) > :first-child:has(+ .model-cell + .model-cell) { grid-column: 1 / -1; }
+.box-agent-row > .model-row:has(.model-context) { flex: 1 1 100%; min-width: 0; }
 .model-row:has(.model-context) .model-cell { min-width: 0; }
 .model-row:has(.model-context) select { max-width: 100%; }
-.model-row input.model-context, .config-pair input.model-context { min-width: 0; width: 100%; }
-.context-warning { grid-column: 1 / -1; color: var(--warn-fg); font-size: 12px; }
+.model-row input.model-context, .config-pair input.model-context {
+    min-width: 0;
+    width: 100%;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+.context-warning { margin-top: 8px; color: var(--warn-fg); font-size: 12px; overflow-wrap: anywhere; }
 .context-warning:empty { display: none; }
+.context-warning::before { content: "ⓘ "; }
 
 /* Create dialog — the agents (I33): a row of badges beside the project name
    that turn agents on and off, and in the folded Agent settings box one tab per
@@ -2699,10 +2725,8 @@ html.mobile .model-row:has(.model-context) > .model-cell:first-child:has(+ .mode
     border-bottom-color: var(--accent, #4a9eff);
 }
 .agent-tab-panel > .field:last-child { margin-bottom: 0; }
-/* Give pi's provider and model lists the spare width in creation dialogs. */
-.agent-pi-row { align-items: flex-end; }
-.agent-pi-model { flex: 1 1 260px; min-width: 0; }
-.pi-role-model { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+/* Keep both searchable fields under one disabled state. */
+.pi-role-model { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .pi-role-model .pi-picker input { width: 100%; }
 /* Above the sticky Apply bar, even for the last role. */
 .pi-role-model .pi-choices { z-index: 3; }
@@ -4172,9 +4196,6 @@ html.mobile .project-config-box .config-fold-field.box > select { grid-column: 1
 /* A phone's fields are 16px: a wider second column, and a model over the whole line. */
 html.mobile .project-config-box .config-group :is(.config-model, .config-folders-input):not(:placeholder-shown) { font-size: 16px; }
 html.mobile .project-config-box .config-group select { padding: 6px 4px; }
-html.mobile .project-config-box .config-pair { --config-half-w: 104px; }
-html.mobile .project-config-box .config-cell:has(> .config-pair) { grid-template-columns: minmax(0, 1fr); gap: 3px; }
-html.mobile .project-config-box .config-cell:has(> .config-pair) > .config-cell-notes { grid-column: 1; }
 html.mobile .float-settings .config-tabs {
     flex: 0 0 auto;
     flex-direction: row;
