@@ -3217,8 +3217,9 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
 .accounts-row, .accounts-earlier { overflow-wrap: anywhere; }
 .accounts-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
 .accounts-earlier { font-size: 13px; }
-.accounts-provider { position: relative; }
-.accounts-providers {
+.pi-picker { position: relative; max-width: 100%; }
+.pi-choices {
+    overflow-wrap: anywhere;
     position: absolute;
     z-index: 1;
     width: 100%;
@@ -3229,9 +3230,9 @@ html.mobile .dev-repos-table .dev-repos-opt { display: none; }
     border: 1px solid var(--border);
     font-size: 13px;
 }
-.accounts-providers [role="option"] { padding: 6px 8px; cursor: pointer; }
-.accounts-providers [role="option"]:hover,
-.accounts-providers [aria-selected="true"] { background: var(--bg-input-focus-border); color: var(--bg-active); }
+.pi-choices [role="option"] { padding: 6px 8px; cursor: pointer; }
+.pi-choices [role="option"]:hover,
+.pi-choices [aria-selected="true"] { background: var(--bg-input-focus-border); color: var(--bg-active); }
 /* Services → Search: its bar and the searcher form.
    Self-scoped classes only (no bare input rule — the .field-bleed
    discipline); the form's captions reuse the model picker's cells. */

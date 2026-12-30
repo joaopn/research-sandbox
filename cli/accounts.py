@@ -106,11 +106,12 @@ class ListDamaged(AccountError):
     pass
 
 
-# Only the SDK's public provider metadata, independent of signed-in models.
+# Only public catalog metadata, independent of signed-in models.
 PI_PROVIDERS = """
 const runtime = await ModelRuntime.create({allowModelNetwork: false});
 console.log(JSON.stringify(runtime.getProviders().map(({id, name, auth}) => ({
-    id, name, api: Boolean(auth?.apiKey?.login), login: Boolean(auth?.oauth)
+    id, name, api: Boolean(auth?.apiKey?.login), login: Boolean(auth?.oauth),
+    models: runtime.getModels(id).map(({id, name}) => ({id, name}))
 }))));
 """
 
@@ -122,7 +123,10 @@ def pi_providers(raw: str) -> list[dict]:
     except (ValueError, RecursionError):
         rows = None
     if not isinstance(rows, list) or not rows or not all(
-            isinstance(p, dict) and set(p) == {"id", "name", "api", "login"}
+            isinstance(p, dict) and set(p) == {"id", "name", "api", "login", "models"}
+            and isinstance(p["models"], list) and all(
+                isinstance(m, dict) and set(m) == {"id", "name"}
+                and all(isinstance(v, str) and v for v in m.values()) for m in p["models"])
             and identity_problem("pi", p["id"]) is None
             and isinstance(p["name"], str) and p["name"]
             and isinstance(p["api"], bool) and isinstance(p["login"], bool)

@@ -32974,7 +32974,7 @@ def _require_account(harness: str, provider: str, kind: str) -> None:
 
 
 def account_providers(deadline: float | None = None) -> dict:
-    """Ask the runner's pi download directly, even with the runner off.
+    """Read providers and their models from pi, even with the runner off.
     Only the distribution is mounted. Import the SDK, not the launcher that
     loads agent settings and extensions."""
     dist = agent_dist_path("pi") / "local/share/pi-agent"

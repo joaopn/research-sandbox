@@ -19,7 +19,7 @@ Projects and boxes do not use these accounts. Their agents are signed in inside 
 
 The provider is the part of a pi model before the first `/`. The label is the account's name on every page, in every message and in the terminal.
 
-RS reads the providers and their sign-in methods from its pi download, without network access. **API key** lists providers that accept a key. **Account** lists only sign-ins the runner supports: OpenAI Codex. A key is one line of letters, digits and `. _ ~ + / = -`. Anything else is refused, because pi would run a key that starts with `!` as a command.
+RS reads providers, sign-in methods and models from its pi download, without network access. **API key** lists providers that accept a key. **Account** lists only sign-ins the runner supports: OpenAI Codex. A key is one line of letters, digits and `. _ ~ + / = -`. Anything else is refused, because pi would run a key that starts with `!` as a command.
 
 ## What uses them
 
@@ -41,7 +41,7 @@ Each service names one account, with a model and an effort (Claude Code) or a th
 | Security review | **Reviewer**, at the top of Services → Security review |
 | Searches | **Searcher**, under Services → Search → Settings |
 
-The account decides which agent runs. For an account of pi's, the model must be one of its provider.
+The account decides which agent runs. For pi, Test, Search and Security review offer only models of the account's provider. A saved model stays selected even if a later pi download no longer lists it.
 
 When the chosen account is not there, no review or search starts. The refusal names the account and says to add it under Services → Accounts. Searches and reviews also need the runner on.
 
@@ -63,7 +63,7 @@ Each account has a row:
 
 The runner makes the test, so Test needs it on. Its outcome goes into the runner's log, without the token, the key or what the model said.
 
-For a sign-in the page shows a link and a code. The operator approves the code at OpenAI. The page checks the attempt with the runner until it finishes or the operator cancels. Only an authenticated check can complete the sign-in. Signing in, removing a sign-in and testing any account need the runner on.
+For a sign-in the page shows a link and a code with a copy button. The operator approves the code at OpenAI. The page checks the attempt with the runner until it finishes or the operator cancels. Only an authenticated check can complete the sign-in. Signing in, removing a sign-in and testing any account need the runner on.
 
 `research accounts list | set | login | at-once | resume | remove | test | delete-earlier` does the same from the host ([CLI reference](../user-guide/cli-reference.md#accounts-services--accounts)).
 

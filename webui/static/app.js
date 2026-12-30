@@ -7765,6 +7765,7 @@ function paintReviewer(view, box, s, accounts, note) {
     const apply = el("button", { class: "btn-small" }, ["Apply"]);
     apply.onclick = async () => {
         if (apply.disabled) return undefined;
+        if (!picker.valid(said)) return;
         apply.disabled = true;
         said.textContent = "";
         const { status, body } = await mcpPost("/broker/dev/reviewer", picker.value());
@@ -11365,17 +11366,16 @@ function accountRow(view, a, max, flash) {
         say(searchSavedText("The account is ready again.", r));
     };
 
-    const model = a.harness === "pi" ? el("input", {
-        type: "text", class: "searchsvc-input searchsvc-input-wide", spellcheck: "false",
-        placeholder: `${a.provider}/<model>`, "aria-label": `model for the test of ${a.label}`,
-    }) : null;
+    const model = a.harness === "pi" ? piModelPicker(`model for the test of ${a.label}`) : null;
+    if (model) model.setProvider(a.provider);
     const test = el("button", { class: "btn-small" }, ["Test"]);
     test.onclick = async () => {
+        if (model && !model.value()) return say("Choose a model from the list.", "bad");
         test.disabled = true;
         if (login) replace.disabled = true;
         say("Testing the sign-in…");
         const r = await accountPost(view, "test",
-            model ? { id: a.id, model: model.value.trim() } : { id: a.id }, say);
+            model ? { id: a.id, model: model.value() } : { id: a.id }, say);
         test.disabled = false;
         if (login) replace.disabled = false;
         if (!r) return;
@@ -11419,14 +11419,14 @@ function accountRow(view, a, max, flash) {
         stateEl,
         resume,
         accountAtOnce(view, a, max),
-        el("div", { class: "accounts-act" }, [model, test]),
+        el("div", { class: "accounts-act" }, [model?.wrap, test]),
         el("div", { class: "accounts-act" }, [secret, replace]),
         remove,
         line,
     ]) };
 }
 
-// Fill the empty model fields (`fields`: [id, input] of pi's accounts) with the
+// Fill the empty model fields (`fields`: [id, picker] of pi's accounts) with the
 // model the review runs on, else the one searches run on, where that is on this
 // account. A read that fails leaves them empty.
 async function accountsPrefillModels(fields) {
@@ -11435,13 +11435,13 @@ async function accountsPrefillModels(fields) {
         ["/broker/search", (r) => (r.settings && r.settings.searcher) || {}],
     ];
     for (const [path, pick] of reads) {
-        const empty = fields.filter(([, input]) => input.isConnected && !input.value);
+        const empty = fields.filter(([, picker]) => picker.input.isConnected && !picker.input.value);
         if (!empty.length) return;
         const { status, body } = await searchGet(path);
         if (status !== 200 || !body.ok || !body.result) continue;
         const { account, model } = pick(body.result);
-        for (const [id, input] of empty) {
-            if (!input.value && id === account) input.value = model;
+        for (const [id, picker] of empty) {
+            if (!picker.input.value && id === account) picker.set(model);
         }
     }
 }
@@ -11485,8 +11485,11 @@ async function accountLogin(view, provider, line, say, controls) {
             if (!accountsShowing(line) || cancel.disabled) continue;
             if (r.state === "pending" && shown !== r.code) {
                 shown = r.code;
+                const copy = devCopyBtn(shown);
+                copy.title = "Copy code";
+                copy.setAttribute("aria-label", copy.title);
                 line.replaceChildren(el("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" },
-                    ["Go to OpenAI"]), " and enter ", el("code", {}, [shown]), " ", cancel);
+                    ["Go to OpenAI"]), " and enter ", el("code", {}, [shown]), " ", copy, " ", cancel);
             }
             await opSleep(ACCOUNT_LOGIN_POLL_MS);
         }
@@ -11496,14 +11499,29 @@ async function accountLogin(view, provider, line, say, controls) {
     }
 }
 
-// The text filters the list; only a choice from that list supplies an ID.
-function piProviderPicker() {
+// Share one offline catalog read across the pickers built together, not across refreshes.
+let piCatalogRead;
+function piCatalog() {
+    return piCatalogRead ||= searchGet("/broker/accounts/providers").finally(() => { piCatalogRead = null; });
+}
+
+// Only a list choice or a previously saved ID supplies a value, never the filter text.
+let piPickerSeq = 0;
+function piChoicePicker(kind, label = kind, onChange = () => {}) {
+    const listId = `pi-choices-${++piPickerSeq}`;
     const input = el("input", { type: "text", class: "searchsvc-input searchsvc-input-wide",
-        autocomplete: "off", spellcheck: "false", placeholder: "Find a provider…",
-        "aria-label": "provider", role: "combobox", "aria-autocomplete": "list",
-        "aria-controls": "pi-providers", "aria-expanded": "false" });
-    const list = el("div", { id: "pi-providers", role: "listbox", class: "accounts-providers" });
+        autocomplete: "off", spellcheck: "false", placeholder: `Find a ${kind}…`,
+        "aria-label": label, role: "combobox", "aria-autocomplete": "list",
+        "aria-controls": listId, "aria-expanded": "false" });
+    const list = el("div", { id: listId, role: "listbox", class: "pi-choices" });
+    const wrap = el("div", { class: "pi-picker" }, [input, list]);
     let choices = [], selected, active;
+    const text = (p) => `${p.name} (${p.id})`;
+    const set = (id) => {
+        selected = choices.find((p) => p.id === id);
+        input.value = selected ? text(selected) : id || "";
+        if (id && !selected) selected = { id }; // saved, no longer in pi's catalog
+    };
     const close = () => {
         list.hidden = true;
         input.setAttribute("aria-expanded", "false");
@@ -11522,11 +11540,10 @@ function piProviderPicker() {
         let current;
         list.replaceChildren();
         for (const p of choices) {
-            const label = `${p.name} (${p.id})`;
-            if (!label.toLowerCase().includes(query)) continue;
-            const option = el("div", { role: "option", id: `pi-provider-${p.id}` }, [label]);
+            if (!text(p).toLowerCase().includes(query)) continue;
+            const option = el("div", { role: "option", id: `${listId}-${list.childElementCount}` }, [text(p)]);
             option.onmousedown = (e) => e.preventDefault(); // keep focus on the input
-            option.onclick = () => { selected = p; input.value = label; input.select(); close(); };
+            option.onclick = () => { set(p.id); input.select(); close(); onChange(p.id); };
             if (p === selected) current = option;
             list.appendChild(option);
         }
@@ -11535,13 +11552,13 @@ function piProviderPicker() {
         highlight(current || list.firstElementChild);
         if (!active) {
             input.removeAttribute("aria-activedescendant");
-            list.textContent = "No matching providers.";
+            list.textContent = `No matching ${kind}s.`;
         }
     };
     input.onfocus = () => { input.select(); open(); };
     input.onclick = () => { if (list.hidden) open(); };
     input.onblur = close;
-    input.oninput = () => { selected = null; open(); };
+    input.oninput = () => { selected = null; open(); onChange(""); };
     input.onkeydown = (e) => {
         if (e.key === "Escape") close();
         else if (e.key === "Enter" && !list.hidden && active) active.click();
@@ -11554,16 +11571,40 @@ function piProviderPicker() {
     };
     close();
     return {
-        input, cell: searchCell("provider", el("div", { class: "accounts-provider" }, [input, list])),
-        value: () => selected?.id,
-        reset(providers) {
+        input, wrap, set, value: () => selected?.id || "",
+        reset(items, saved = "") {
             close();
-            choices = providers;
-            selected = null;
-            input.value = "";
+            choices = items;
+            set(saved);
             input.disabled = !choices.length;
         },
     };
+}
+
+function piModelPicker(label, onChange) {
+    const picker = piChoicePicker("model", label, onChange);
+    let provider, providers;
+    const refresh = () => {
+        const models = providers?.find((p) => p.id === provider)?.models || [];
+        picker.reset(models.map((m) => ({ name: m.name, id: `${provider}/${m.id}` })), picker.value());
+        picker.input.placeholder = !provider ? "Choose a provider first" : !providers ? "Loading models…"
+            : models.length ? "Find a model…" : "No models available";
+    };
+    picker.setProvider = async (id, saved = "", catalog = providers) => {
+        providers = catalog;
+        provider = id;
+        picker.set(id && saved.startsWith(id + "/") ? saved : "");
+        refresh();
+        if (!id || providers) return;
+        const { status, body } = await piCatalog();
+        if (status === 200 && body.ok && body.result) {
+            providers = body.result.providers;
+            refresh();
+        } else {
+            picker.input.placeholder = status === 200 ? mgmtErrText(body) : "Could not load models";
+        }
+    };
+    return picker;
 }
 
 // Add: the harness (Claude Code only while it has no account), method and provider.
@@ -11572,7 +11613,8 @@ function accountsAddSection(view, accounts) {
         Object.entries(SEARCH_AGENT_NAMES)
             .filter(([id]) => id !== "claude" || !accounts.some((a) => a.harness === "claude"))
             .map(([id, name]) => el("option", { value: id }, [name])));
-    const provider = piProviderPicker();
+    const provider = piChoicePicker("provider");
+    const providerCell = searchCell("provider", provider.wrap);
     const secret = accountSecretInput("token or API key");
     const secretCell = searchCell("token or API key", secret);
     const tokenHint = el("div", { class: "mgmt-settings-hint" }, [ACCOUNTS_TOKEN_HINT]);
@@ -11587,7 +11629,7 @@ function accountsAddSection(view, accounts) {
     const signingIn = () => agentS.value === "pi" && login.checked;
     const showAgent = async () => {
         const pi = agentS.value === "pi";
-        method.style.display = provider.cell.style.display = pi ? "" : "none";
+        method.style.display = providerCell.style.display = pi ? "" : "none";
         tokenHint.style.display = pi ? "none" : "";
         secretCell.style.display = signingIn() ? "none" : "";
         secret.placeholder = `paste the ${ACCOUNT_SECRET[agentS.value]}`;
@@ -11601,7 +11643,7 @@ function accountsAddSection(view, accounts) {
             say("Loading providers…");
             if (loading) return;
             loading = true;
-            const { status, body } = await searchGet("/broker/accounts/providers");
+            const { status, body } = await piCatalog();
             loading = false;
             if (!accountsShowing(line) || agentS.value !== "pi") return;
             if (status === 401) return renderMgmtLogin(view, view.__rsRender || renderAccountsInto);
@@ -11643,7 +11685,7 @@ function accountsAddSection(view, accounts) {
     return el("div", { class: "mgmt-infra" }, [
         el("h3", { class: "mgmt-infra-title" }, ["Add an account"]),
         el("div", { class: "mgmt-row mgmt-infra-row searchsvc-form" }, [
-            searchCell("agent", agentS), method, provider.cell, secretCell, add, line,
+            searchCell("agent", agentS), method, providerCell, secretCell, add, line,
         ]),
         tokenHint,
     ]);
@@ -11686,7 +11728,7 @@ function renderAccountsScreen(view, r) {
     ]));
     view.appendChild(accountsAddSection(view, r.accounts));
     accountsPrefillModels(rows.map((x, i) => [r.accounts[i].id, x.model])
-        .filter(([, input]) => input));
+        .filter(([, picker]) => picker));
 }
 
 async function renderAccountsInto(view) {
@@ -12306,15 +12348,15 @@ function servicesTabButton(label, tab) {
 
 // What a service's runs sign in with and run on, the same on Security review
 // and on Search's settings: an account of the one list, then for Claude Code a
-// model and its effort, for pi a model as text and its thinking level.
+// model and its effort, for pi a provider's model and its thinking level.
 //   accounts      what GET /broker/accounts gives, or null when it was not read
 //   cfg           {models, efforts}: what Claude Code offers
 //   saved         {account, label, model, effort}: the setting now. An account
 //                 that is not on the list stays to choose while it has its label
 //   claudeStart   {model, effort} shown for Claude Code while the setting is not on it
 //   piHint        (provider) => the line shown under a choice of pi
-// Returns {cells, note, hint, value}: the form's controls, what is to say of the
-// list, that line, and {account, model, effort} as a save sends them.
+// Returns {cells, note, hint, valid, value}: the controls, account list note,
+// provider hint, validation and {account, model, effort} as a save sends them.
 function accountPicker(accounts, cfg, saved, claudeStart, piHint) {
     const listed = accounts && !accounts.error;
     const choices = (accounts ? accounts.accounts : []).map((a) => ({
@@ -12345,16 +12387,14 @@ function accountPicker(accounts, cfg, saved, claudeStart, piHint) {
         models: cfg.models || [], efforts: cfg.efforts || [],
         defaults: { run: onClaude ? saved : claudeStart },
     }, "run", "", "");
-    const piModel = el("input", { type: "text", class: "searchsvc-input searchsvc-input-wide",
-                                  autocomplete: "off", spellcheck: "false", "aria-label": "model",
-                                  placeholder: "provider/model, e.g. openrouter/z-ai/glm-5.3" });
+    const piModel = piModelPicker();
     const piThinking = el("select", { "aria-label": "thinking level" }, [
         el("option", { value: "" }, ["pi's default"]),
         ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
     ]);
     piThinking.value = onClaude ? "" : saved.effort;
     const piRow = el("div", { class: "model-row agent-pi-row" }, [
-        searchCell("model", piModel), searchCell("thinking", piThinking),
+        searchCell("model", piModel.wrap), searchCell("thinking", piThinking),
     ]);
     const hint = el("div", { class: "mgmt-settings-hint" }, []);
     const show = () => {
@@ -12362,8 +12402,8 @@ function accountPicker(accounts, cfg, saved, claudeStart, piHint) {
         claude.row.style.display = harness === "claude" ? "" : "none";
         piRow.style.display = harness === "pi" ? "" : "none";
         hint.textContent = harness === "pi" ? piHint(provider) : "";
-        if (harness === "pi" && !piModel.value.startsWith(provider + "/")) {
-            piModel.value = saved.model.startsWith(provider + "/") ? saved.model : provider + "/";
+        if (harness === "pi" && !piModel.value().startsWith(provider + "/")) {
+            piModel.setProvider(provider, saved.model);
         }
     };
     accountS.onchange = show;
@@ -12374,10 +12414,15 @@ function accountPicker(accounts, cfg, saved, claudeStart, piHint) {
             !accounts ? "The list of accounts could not be read."
                 : accounts.error || (accounts.accounts.length ? "" : "No account has been added yet.")]),
         hint,
+        valid: (error) => {
+            if (chosen().harness !== "pi" || piModel.value()) return true;
+            error.textContent = "Choose a model from the list.";
+            return false;
+        },
         value: () => ({
             account: chosen().id,
             ...(chosen().harness === "pi"
-                ? { model: piModel.value.trim(), effort: piThinking.value } : claude.value()),
+                ? { model: piModel.value(), effort: piThinking.value } : claude.value()),
         }),
     };
 }
@@ -13382,6 +13427,7 @@ function searchSearcherSection(view, a, cfg, cfgErr, flash, accounts) {
                 return;
             }
         }
+        if (!picker.valid(errEl)) return;
         errEl.textContent = "";
         const fields = {
             name: name.value.trim(), ...picker.value(),

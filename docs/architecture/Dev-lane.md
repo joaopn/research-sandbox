@@ -100,7 +100,7 @@ Reviews run on one [account](Accounts.md), with a model and an effort or thinkin
 
 | | Claude Code | pi |
 |---|---|---|
-| Model | Picked from RS's list, with an effort | Any `provider/model`, with a thinking level |
+| Model | Picked from RS's list, with an effort | Picked from the account provider's models in pi, with a thinking level |
 | Signs in with | The account `claude code (OAUTH)` | The model provider's `pi/<provider> (API)` account or `pi/openai-codex (LOGIN)` |
 | Reads the diff | With its file-reading tools | In its message, whole. It has no tools |
 

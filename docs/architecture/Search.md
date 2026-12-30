@@ -195,8 +195,8 @@ Every search signs in with one [account](Accounts.md), whichever project asked. 
 | Account | The searcher runs on | Model | Where the questions and the pages searches read go |
 |---|---|---|---|
 | `claude code (OAUTH)` (the default) | Claude Code | Picked from RS's list, with an effort | Anthropic |
-| `pi/<provider> (API)` | pi | One of that provider's, written `provider/model` (for example `openrouter/z-ai/glm-5.3`), with a thinking level | That provider |
-| `pi/openai-codex (LOGIN)` | pi | `openai-codex/model`, with a thinking level | OpenAI |
+| `pi/<provider> (API)` | pi | Picked from the provider's models in pi, with a thinking level | That provider |
+| `pi/openai-codex (LOGIN)` | pi | Picked from pi's OpenAI Codex models, with a thinking level | OpenAI |
 
 When the account is not there, or its token or key cannot be used, Settings says **Searches cannot start** with the reason, and a search fails with it. When the provider refuses the token, key or sign-in, the searches waiting on the account fail too; when the account's limit is reached, they wait until it ends ([the state of an account](Accounts.md#the-queue-and-the-state-of-an-account)). No other account takes its place. What the service holds, and what one search agent gets, is on [Accounts](Accounts.md#where-credentials-are-kept-and-where-they-go).
 

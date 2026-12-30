@@ -27,7 +27,7 @@ The left rail lists your projects, with New Project, Services, Host and Settings
   The **Reviewer** at the top is one choice for the whole machine: an **account**, with a model. Claude Code is the default. The line above it says what is in use, and why when no review can start. **Apply** makes your choice the reviewer from the next review on. The **Accounts** button opens the page where accounts are added.
 
   - `claude code (OAUTH)` runs reviews on Claude Code, with a model and effort from the lists.
-  - `pi/<provider> (API)` or `pi/openai-codex (LOGIN)` runs them on pi, with a model of that provider written `provider/model`, for example `openrouter/z-ai/glm-5.3`, and a thinking level.
+  - `pi/<provider> (API)` or `pi/openai-codex (LOGIN)` runs them on pi, with a model you choose from that provider's list and a thinking level.
 
   With pi, the diff under review is sent to that provider, private code included. The whole diff has to fit the model: a model with a small context fails on a large one. A review that cannot run on the chosen account fails and says why; it never runs on another one instead.
 
@@ -69,7 +69,7 @@ The left rail lists your projects, with New Project, Services, Host and Settings
 
   - **Claude Code** (`claude code (OAUTH)`, one account): open a terminal tab of any project, run `claude setup-token` there, signed in to the Claude account the reviews and searches should use, and paste what it prints.
   - **pi**: choose **API key** or **Account**. Type part of a provider name or ID to narrow the list from your pi download, then click a match or use the arrow keys and Enter. For **API key**, paste the key and click **Add**. You can keep one key per provider.
-  - **Account** supports OpenAI Codex. Turn on the runner, choose OpenAI Codex and click **Sign in**. Open the link, enter the code there and approve the request. Keep Accounts open until the account appears. Use **Cancel** to stop. Removing this sign-in also needs the runner on.
+  - **Account** supports OpenAI Codex. Turn on the runner, choose OpenAI Codex and click **Sign in**. Click 📋 to copy the code, open the link, paste the code there and approve the request. Keep Accounts open until the account appears. Use **Cancel** to stop. Removing this sign-in also needs the runner on.
 
   Each account's row shows its state:
 
@@ -82,7 +82,7 @@ The left rail lists your projects, with New Project, Services, Host and Settings
 
   **runs at once** is how many searches and reviews together run on the account at the same time, from 1 to 32 (2 for a new account); the rest wait their turn.
 
-  **Test** makes one tiny model call on the account; the runner makes it, so it has to be on. For pi, name the model to call. **Replace** stores a new token or key, and **Remove** deletes the account: reviews and searches that use it cannot start until it is added again. The page never shows a stored token or key.
+  **Test** makes one tiny model call on the account; the runner makes it, so it has to be on. For pi, pick a model from the account's provider. Here, in Search → Settings and in Security review, type part of a model name or ID, then click a match or use the arrow keys and Enter. **Replace** stores a new token or key, and **Remove** deletes the account: reviews and searches that use it cannot start until it is added again. The page never shows a stored token or key.
 
   After an update from an RS without accounts, the page also names the files that still hold the older tokens and keys. RS does not read them; **Delete these files** removes them. See [Accounts](../architecture/Accounts.md).
 - **Runner.** Services → Runner is where you turn on the service that searches and security reviews run on. The first **Turn on** prepares its images and takes minutes. When **Stealth browser** is on in Search → Settings and not downloaded yet, **Turn on**, **Update** and **Restart** also download it, about 1.3 GB, and say so before they start.
