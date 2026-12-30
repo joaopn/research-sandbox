@@ -17,7 +17,7 @@ claude, byobu, git, ping). They are auth-free (run
 here — it is the project-wide router policy (a sandbox-dind project defaults to
 ``locked``: 80/443 + DNS to the configured resolvers, no ICMP, RFC1918 blocked — usable but contained).
 
-Self-contained by necessity (only this file is staged), so the
+Staged alongside context_windows, so the
 box-pool bounds + extensions.json shape are duplicated here. Stdlib only; shells
 out to the ``docker`` CLI (static-IP pinning is awkward through docker-py).
 """
@@ -25,6 +25,7 @@ out to the ``docker`` CLI (static-IP pinning is awkward through docker-py).
 from __future__ import annotations
 
 import argparse
+import context_windows
 import contextlib
 import datetime
 import json
@@ -2072,6 +2073,8 @@ def _warning_text(name: str, w: dict) -> str:
     """Human line for one warning, on stderr. The host builds its own wording
     from the structured form, except for `start`, which prints none: a project's
     start shows these lines in the browser."""
+    if w.get("kind") == "context":
+        return f"warning: box {name!r}: could not apply the agent settings. Check the settings and save again."
     if w.get("kind") == "browser":
         why = _BROWSER_REASON_TEXT.get(w.get("reason"), "it cannot run trusted")
         return (f"warning: box {name!r} starts with a restricted browser ({why})")
@@ -2641,7 +2644,54 @@ def _box_model_ops(new: dict, old: "dict | None" = None,
             BOX_CLAUDE_SETTINGS_JQ]
 
 
-def _write_box_model_detached(cname: str, ops: list[str], status_bar: bool = False,
+def _box_edits(args, agent):
+    try:
+        changes = context_windows.validate(context_windows.parse(args.context), [agent])
+    except ValueError as exc:
+        die(str(exc))
+    for key in ("pi_model", "pi_thinking"):
+        value = getattr(args, key)
+        if value is not None and (agent != "pi" or (value and not _HARNESS_SHAPES[
+                key.replace("pi_", "pi_doer_")].fullmatch(value))):
+            die("Choose a provider/model and a valid thinking level for a pi box.")
+    return changes
+
+
+def _pi_defaults(entry, fields):
+    pair = {}
+    if "pi_model" in fields:
+        p, _, m = (entry.get("pi_model") or "").partition("/")
+        pair.update(defaultProvider=p, defaultModel=m)
+    if "pi_thinking" in fields:
+        pair["defaultThinkingLevel"] = entry.get("pi_thinking") or ""
+    return pair
+
+
+def _apply_box_context(name, cname, entry, fresh=False):
+    edits = dict(entry.get("contexts", {})) if fresh else {}
+    edits.update(entry.get("contexts_pending", {}))
+    fields = ([f for f in ("pi_model", "pi_thinking") if entry.get(f)] if fresh
+              else entry.get("pi_pending", []))
+    if not edits and not fields:
+        return []
+    ready = _docker("exec", "-u", "worker", cname, "sh", "-c",
+                    f"test -e /home/worker/.rs-role && test ! -e {BOX_MODEL_PENDING}")
+    if ready.returncode:
+        return [{"kind": "context"}]
+    result = context_windows.execute(cname, "worker", entry["agent"], BOX_AGENT_SETTINGS_MAX_BYTES,
+                                     BOX_AGENT_SETTINGS_EXEC_TIMEOUT_S, edits, _pi_defaults(entry, fields))
+    if result.get("contexts_unread"):
+        return [{"kind": "context"}]
+    if edits or entry.get("pi_pending") or entry.get("contexts_pending"):
+        entries = load()
+        context_windows.applied(entries[name], result, edits)
+        entries[name].pop("contexts_pending", None)
+        entries[name].pop("pi_pending", None)
+        save(entries)
+    return []
+
+
+def _write_box_model(cname: str, ops: list[str], status_bar: bool = False, wait: bool = False,
                               activity: bool = False,
                               claude_blocks: "tuple[BoxClaudeSwitch, ...]" = (),
                               harness_env: "list[str] | None" = None) -> None:
@@ -2668,8 +2718,10 @@ def _write_box_model_detached(cname: str, ops: list[str], status_bar: bool = Fal
     blocks = "".join(f"( set -- on claude; {sw.script} ) >/dev/null 2>&1; "
                      for sw in claude_blocks)
     suite = f"sh {HARNESS_INSTALLER}; " if harness_env else ""
-    r = _docker("exec", "-d", "-u", "worker", "-e", "HOME=/home/worker", *(harness_env or ()),
-                cname, "sh", "-c",
+    # A context write follows this merge synchronously. Bound its wait by the
+    # same boot budget as the user check; ordinary runs remain detached.
+    r = _docker("exec", *([] if wait else ["-d"]), "-u", "worker", "-e", "HOME=/home/worker",
+                *(harness_env or ()), cname, *(["timeout", str(BOX_USER_WAIT_S)] if wait else []), "sh", "-c",
                 f"touch {BOX_MODEL_PENDING}; "
                 # one-second poll: the boot copy takes seconds; finer buys nothing
                 "until [ -e /home/worker/.rs-role ] && [ -f \"$1\" ]; do sleep 1; done; "
@@ -3199,12 +3251,12 @@ def _harness_installer_env(name: str, agent: str, model: str) -> list[str]:
     staged wiring, which can change while the box runs (the host then runs the
     installer again); and the box's Agent model, which can change while it runs too and
     so is never in the container's environment, where a difference re-runs the
-    box (_harness_env_pairs). RS records no Agent model for a pi box."""
+    box (_harness_env_pairs)."""
     servers = _box_rule_servers(name)
     search = [n for n in HARNESS_SEARCH_SERVERS if n in servers]
     return ["-e", f"RS_HARNESS_AGENTS={' '.join(_box_carried_agents())}",
             "-e", f"RS_HARNESS_AGENT_MODEL={model if agent == 'claude' else ''}",
-            "-e", "RS_HARNESS_PI_AGENT_MODEL=",
+            "-e", f"RS_HARNESS_PI_AGENT_MODEL={model if agent == 'pi' else ''}",
             *(["-e", f"RS_HARNESS_SEARCH_SERVERS={' '.join(search)}"] if search else []),
             *(["-e", "RS_HARNESS_ALDINE=1"] if ALDINE_SERVER in servers else [])]
 
@@ -3217,7 +3269,7 @@ def _install_harness_now(name: str, cname: str, entry: dict) -> str:
         return "ok"
     r = _docker("exec", "-u", "worker", "-e", "HOME=/home/worker",
                 *_harness_installer_env(name, entry.get("agent", "none"),
-                                        entry.get("model") or ""),
+                                        entry.get("pi_model") or entry.get("model") or ""),
                 cname, "sh", "-c",
                 '[ -e /home/worker/.rs-role ] || { echo RS_BOX_BOOTING; exit 0; }\n'
                 f'[ ! -e {BOX_MODEL_PENDING} ] || {{ echo RS_BOX_BOOTING; exit 0; }}\n'
@@ -3342,6 +3394,7 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
              dev: dict | None = None, dev_subnet: str = "", branch: str = "",
              loopback_ports: list[dict] | None = None,
              model: str = "", effort: str = "", fetch: bool = False,
+             settings: dict | None = None,
              node: bool = False, folders: list[str] | None = None,
              history: dict | None = None,
              web: dict | None = None, share: bool = False,
@@ -3509,13 +3562,8 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
                       f"{name!r}; it runs without fetch until a restart after "
                       f"the project wiring is staged", file=sys.stderr)
         dev_env = []
-    # Agent model + effort (STAGE_MODEL_SELECT). Fixed at `docker run` — a plain
-    # `docker restart` does NOT re-evaluate env — so _rerun_box re-applies them
-    # from the stored entry on every restart / project-container recreate.
-    # The pair is claude's (ANTHROPIC_MODEL / CLAUDE_CODE_EFFORT_LEVEL); an
-    # non-claude agent's box carries no RS-side model (the PI picks in-app).
-    # The pair now lives in the box agent's own settings file (written after
-    # the boot, below) — never the environment, which outranks the file.
+    # Startup preferences live in the agent's own files (written after
+    # boot below), never the environment, which outranks the file.
     model_env: list[str] = []
     # The working mode and doer/checker models (from the STORED entry: env is
     # fixed at run). Set values only, so a box without them runs byte-identical;
@@ -3663,7 +3711,9 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     # every run, because a re-run box starts from a fresh home; from here rather
     # than from the box image, so it reaches boxes whose project has not been
     # restarted since a rebuild.
-    harness_env = (_harness_installer_env(name, agent, model)
+    settings = settings or {}
+    starting_model = settings.get("pi_model", "") if agent == "pi" else model
+    harness_env = (_harness_installer_env(name, agent, starting_model)
                    if agent_mount and os.path.isfile(HARNESS_INSTALLER) else None)
     # RS's status bar (#524): the files into every agent box at every run (a
     # later Enable needs them), so a fix reaches boxes at their next run.
@@ -3686,8 +3736,11 @@ def _run_box(name: str, ip: str, *, browser: bool = False, agent: str = "none",
     # The activity recorder's hooks (#560) into every agent box whose files are
     # staged, at every run (the home is fresh).
     if agent_mount and (model_ops or status_bar or staged or blocks or harness_env):
-        _write_box_model_detached(cname, model_ops, status_bar=status_bar, activity=staged,
-                                  claude_blocks=blocks, harness_env=harness_env)
+        wait = bool(settings.get("contexts") or settings.get("contexts_pending")
+                    or settings.get("pi_model") or settings.get("pi_thinking"))
+        _write_box_model(cname, model_ops, wait=wait, status_bar=status_bar, activity=staged,
+                         claude_blocks=blocks, harness_env=harness_env)
+        bar_warnings += _apply_box_context(name, cname, settings, fresh=True)
     # F3 Slice 2b: launch the in-box loopback forwarders for the freshly-run box.
     _launch_box_forwarders(cname, lp_list)
     # The box's home is fresh: give its agents their wired MCP servers back.
@@ -3830,7 +3883,7 @@ def _rerun_box(name: str, entry: dict) -> list[dict]:
              # From the STORED entry, not re-derived: env is fixed at docker run,
              # so a restart (and the project-container-recreate relaunch loop, which
              # lands here) must re-apply the box's own pair or it evaporates.
-             model=entry.get("model") or "",
+             settings=entry, model=entry.get("model") or "",
              effort=entry.get("effort") or "",
              # The working mode and doer/checker models, re-applied from the
              # STORED entry like the model pair (env is fixed at docker run).
@@ -3986,12 +4039,13 @@ def cmd_create(args: argparse.Namespace) -> None:
     if agent != "none" and agent not in carried:
         die(f"this project carries {', '.join(carried)} — add {agent!r} to the "
             f"project first")
+    edits = _box_edits(args, agent)
     # The model pair is claude's: refuse an explicit pair on any OTHER agent
     # rather than record one the box would silently ignore. An agent-less box
     # keeps accepting one (base behaviour; _run_box drops it where no claude
     # runs). LOCKSTEP with rscore.BoxAddRequest.from_kwargs's predicate.
     if agent not in ("claude", "none") and ((args.model or "").strip() or (args.effort or "").strip()):
-        die(f"a model applies to a claude box; agent {agent!r} picks its model in-app")
+        die("A Claude model or effort needs a Claude box.")
     # The blocks on links to the Anthropic account and on auto mode are
     # Claude's: allowing either on any other box is refused rather than recorded
     # for nothing.
@@ -4121,6 +4175,10 @@ def cmd_create(args: argparse.Namespace) -> None:
              "preset": args.preset, "browser": browser, "agent": agent,
              "editor": editor,
              "model": model, "effort": effort}
+    if edits:
+        entry["contexts"] = {k: v for k, v in edits.items() if v is not None}
+    if agent == "pi":
+        entry.update(pi_model=args.pi_model or "", pi_thinking=args.pi_thinking or "")
     if harness:
         entry["harness"] = harness
     if editor:
@@ -4198,7 +4256,7 @@ def cmd_create(args: argparse.Namespace) -> None:
                         clone_ref=ref, clone_setup=setup,
                         preset_setup=preset_setup, dev=dev_info,
                         dev_subnet=dev_subnet, branch=branch, model=model,
-                        effort=effort, fetch=fetch, node=node, folders=folders,
+                        settings=entry, effort=effort, fetch=fetch, node=node, folders=folders,
                         history=history, loopback_ports=loopback_ports,
                         web=web, share=share, harness=harness or None,
                         paper_check=_preset_paper_check(preset),
@@ -4478,6 +4536,7 @@ def cmd_start(args: argparse.Namespace) -> None:
                     if isinstance(entries.get(args.name), dict):
                         entries[args.name].pop(sw.pending_key, None)
                         save(entries)
+        _print_warnings(args.name, _apply_box_context(args.name, cname, entry))
         # A model changed while parked: the home was kept, so write it now —
         # only the halves that changed, and cleared only once written.
         pend = entry.get("model_pending")
@@ -4799,6 +4858,13 @@ def cmd_settings(args: argparse.Namespace) -> None:
     # the box's file may differ (a /model pick); an unnamed group keeps the
     # record's. Absent: every group (a hand call names everything it passes).
     write = None if args.write is None else {w for w in args.write.split(",") if w}
+    if write is None and (args.context or args.pi_model is not None or args.pi_thinking is not None):
+        write = {f for f in ("model", "effort", "pi_model", "pi_thinking") if getattr(args, f) is not None}
+        if args.status_bar is not None:
+            write.add("status-bar")
+        write.update(sw.group for sw in BOX_CLAUDE_SWITCHES if getattr(args, sw.field) is not None)
+        if any(getattr(args, f) is not None for f in HARNESS_ENV):
+            write.add("harness")
     named = (lambda g: True) if write is None else (lambda g: g in write)
     model = (args.model or "").strip() if named("model") else (entry.get("model") or "")
     effort = (args.effort or "").strip() if named("effort") else (entry.get("effort") or "")
@@ -4834,10 +4900,17 @@ def cmd_settings(args: argparse.Namespace) -> None:
     if agent != "claude":
         for sw in switches:
             die(CLAUDE_SWITCH_NOT_CLAUDE.format(what=sw.what))
-    if not harness_changed and not halves and bar is None and not switches:
+    edits = _box_edits(args, agent)
+    pi_fields = [f for f in ("pi_model", "pi_thinking") if named(f) and getattr(args, f) is not None]
+    if not harness_changed and not halves and bar is None and not switches and not edits and not pi_fields:
         print(json.dumps({"name": args.name, "changed": False, "restarted": False,
                           "warnings": []}))
         return
+    if edits:
+        context_windows.merge(entry, edits)
+    if pi_fields:
+        entry.update({f: getattr(args, f) for f in pi_fields})
+        entry["pi_pending"] = sorted(set(entry.get("pi_pending", [])) | set(pi_fields))
     entry["model"], entry["effort"] = model, effort
     if bar is not None:
         entry["status_bar"] = bar       # a re-run below lays it into the fresh home
@@ -4929,6 +5002,10 @@ def cmd_settings(args: argparse.Namespace) -> None:
             entry[sw.pending_key] = True
         entries[args.name] = entry
         save(entries)
+    if running and not restarted and (edits or pi_fields):
+        warnings += _apply_box_context(args.name, cname, entry)
+        if "pi_model" in pi_fields and _install_harness_now(args.name, cname, entry) != "ok":
+            warnings.append({"kind": "model", "reason": "failed"})
     out = {"name": args.name, "changed": True, "restarted": restarted, "warnings": warnings}
     if bar is not None:
         out["status_bar"] = states
@@ -4941,7 +5018,7 @@ def cmd_settings(args: argparse.Namespace) -> None:
 def cmd_agents(args: argparse.Namespace) -> None:
     """Every box that runs an agent, for the host's ⚙ read: the entry's agent
     settings, whether it runs, and — for a running Claude box — its settings
-    file (capped raw text) and the two container variables that outrank it, so
+    model fields and the two container variables that outrank them, so
     the host shows what the box runs. One call, each exec bounded."""
     _require_dind_project()
     rows = []
@@ -4970,43 +5047,37 @@ def cmd_agents(args: argparse.Namespace) -> None:
                     env[k] = v
         except ValueError:
             pass
-        text = None
         bar = None
         switch_states: "dict[str, str | None]" = {sw.key: None for sw in BOX_CLAUDE_SWITCHES}
         if running:
-            # ONE exec per running box (the host bounds this call at two per
-            # box): the status bar's state in each agent, then — for a Claude
-            # box — each switch's state and its settings file, each after a
-            # marker line.
-            read = ('[ "$3" = claude ] || exit 0; '
-                    + "".join(f'echo {sw.marker}; ( set -- read claude; {sw.script} ); '
-                              for sw in BOX_CLAUDE_SWITCHES) +
-                    'echo RS_SETTINGS_TEXT; '
-                    '[ -f "$1" ] && head -c "$2" "$1" 2>/dev/null')
+            # The status bar and switches share an exec. The model read
+            # below returns only the agent fields the panel shows.
+            read = "".join(f'echo {sw.marker}; ( set -- read claude; {sw.script} ); '
+                           for sw in BOX_CLAUDE_SWITCHES) if agent == "claude" else ""
             try:
                 r = subprocess.run(["docker", "exec", "-u", "worker", "-e", "HOME=/home/worker",
                                     cname, "sh", "-c",
                                     f'( set -- read {" ".join(BOX_STATUS_BAR_AGENTS)}; '
-                                    f'{BOX_STATUS_BAR_SCRIPT} ); {read}', "sh",
-                                    BOX_CLAUDE_SETTINGS, str(BOX_AGENT_SETTINGS_MAX_BYTES + 1),
-                                    agent],
+                                    f'{BOX_STATUS_BAR_SCRIPT} ); {read}', "sh"],
                                    capture_output=True, text=True,
                                    timeout=BOX_AGENT_SETTINGS_EXEC_TIMEOUT_S)
-                head, sep, body = (r.stdout or "").partition("RS_SETTINGS_TEXT\n")
+                head = r.stdout or ""
                 for sw in reversed(BOX_CLAUDE_SWITCHES):
                     head, found, state_out = head.partition(f"{sw.marker}\n")
                     if found:
                         switch_states[sw.key] = _parse_box_claude_switch(state_out)
                 bar = _parse_box_status_bar(head, list(BOX_STATUS_BAR_AGENTS))
-                if sep and r.returncode == 0 and len(body) <= BOX_AGENT_SETTINGS_MAX_BYTES:
-                    text = body
             except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
-                text = None
+                pass
+        current = (context_windows.execute(cname, "worker", agent, BOX_AGENT_SETTINGS_MAX_BYTES,
+                                           BOX_AGENT_SETTINGS_EXEC_TIMEOUT_S) if running else {})
         rows.append({"name": name, "agent": agent, "dev": bool(e.get("dev")),
+                     **context_windows.view(e, current),
+                     "pi": current.get("pi", _pi_defaults(e, ["pi_model", "pi_thinking"])),
                      "running": running, "model": e.get("model") or "",
                      "effort": e.get("effort") or "",
                      "harness": e.get("harness") if isinstance(e.get("harness"), dict) else {},
-                     "settings": text, "env": env,
+                     "claude": current.get("claude"), "env": env,
                      # RS's status bar: the record, and each agent's state when running
                      "status_bar": _entry_status_bar(e),
                      "status_bar_pending": bool(e.get("status_bar_pending")),
@@ -5365,6 +5436,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="override the preset's agent default; any agent cp's the "
                         "project's whole agent set in (still auth-free — sign in "
                         "inside: `claude` + /login, or `pi` + /login with an API key)")
+    context_windows.add_argument(c)
+    c.add_argument("--pi-model", help="pi's starting provider/model")
+    c.add_argument("--pi-thinking", help="pi's starting thinking level")
     c.add_argument("--model", default="",
                    help="agent model for this box (default: the project's box "
                         "default, set at project create)")
@@ -5525,8 +5599,11 @@ def build_parser() -> argparse.ArgumentParser:
                                          "effort, working mode, test policy, writing "
                                          "style) with the values given")
     st_.add_argument("name")
-    st_.add_argument("--model", default="", help="the Claude model (empty: Claude's own default)")
-    st_.add_argument("--effort", default="", help="the Claude effort (empty: Claude's default)")
+    st_.add_argument("--model", help="the Claude model (empty: Claude's own default)")
+    st_.add_argument("--effort", help="the Claude effort (empty: Claude's default)")
+    context_windows.add_argument(st_)
+    st_.add_argument("--pi-model", help="pi's starting provider/model (empty: reset)")
+    st_.add_argument("--pi-thinking", help="pi's starting thinking level (empty: reset)")
     st_.add_argument("--write", default=None,
                      help="the groups written (model,effort,harness,status-bar,"
                           "account-links,auto-mode); the others keep the box's record "
@@ -5546,7 +5623,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="with --status-bar on a running box: only these agents "
                           "(comma-separated; an agent just added)")
     for f in HARNESS_ENV:
-        st_.add_argument(f"--{f.replace('_', '-')}", dest=f, default="")
+        st_.add_argument(f"--{f.replace('_', '-')}", dest=f)
     st_.set_defaults(func=cmd_settings)
     ag = sub.add_parser("agents", help="every agent box with its settings (JSON)")
     ag.set_defaults(func=cmd_agents)

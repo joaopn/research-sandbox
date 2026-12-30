@@ -89,6 +89,7 @@ import mcp_run  # noqa: E402  (MCP servers RS runs from an image: names, file, a
 import paths  # noqa: E402  (where RS keeps its own files; stdlib only)
 import places  # noqa: E402  (where the services' containers keep theirs; stdlib only)
 import mcp_paste  # noqa: E402  (a pasted MCP configuration → drafts of the Add form)
+import context_windows
 import model_catalog  # noqa: E402  (agent model/effort catalog + per-type defaults; HOST-side only — never staged/baked into a container, see _read_models)
 import extension  # noqa: E402
 import workflow  # noqa: E402  (manifest store catalog; from_kwargs resolves --workflow)
@@ -489,6 +490,9 @@ def _box_folder_warnings(raw: Any, box: Any) -> list[str]:
     for w in raw:
         if not isinstance(w, dict):
             continue
+        if w.get("kind") == "context":
+            out.append(f"{who}: could not apply the agent settings. Check the settings and save again.")
+            continue
         if w.get("kind") == "browser":
             why = (_BOX_BROWSER_REASONS.get(w.get("reason"))
                    if isinstance(w.get("reason"), str) else None) \
@@ -787,6 +791,7 @@ def _is_old_box_tool(r: "subprocess.CompletedProcess") -> bool:
          and any(o in err for o in ("--folders", "--set", "--history-user",
                                     "--history-repo", "--share", "--no-share",
                                     "--trusted-browser", "--status-bar", "--no-status-bar",
+                                    "--context", "--pi-model", "--pi-thinking",
                                     "--block-account-links", "--no-block-account-links",
                                     "--block-auto-mode", "--no-block-auto-mode",
                                     *(f"--{f.replace('_', '-')}" for f in HARNESS_FIELDS))))
@@ -1467,6 +1472,7 @@ class CreateRequest:
     # among them (see PI_MODEL_RE for why the model is free text).
     pi_model: str = ""
     pi_thinking: str = ""
+    contexts: dict = field(default_factory=dict)
     # A researcher project's referee and helper roles (the New
     # Project window's rows beside Agent): Claude's pairs resolved here like
     # user_*, frozen into models.referee/analyst/surveyor instead of the
@@ -1982,6 +1988,7 @@ class CreateRequest:
             fetch=fetch,
             user_model=sup_m, user_effort=sup_e,
             pi_model=pi_model, pi_thinking=pi_thinking,
+            contexts=_contexts(kw.get("contexts"), agents),
             **helper_pairs,
             **editor_pairs,
             **switches,
@@ -3666,6 +3673,13 @@ def _harness_settings_env(values: dict[str, str]) -> list[str]:
     return args
 
 
+def _contexts(raw, agents=context_windows.MODEL):
+    try:
+        return context_windows.validate({} if raw is None else raw, agents)
+    except ValueError as e:
+        raise ValidationError(str(e)) from e
+
+
 def _validated_pi_pair(model: Any, thinking: Any, *,
                        agents: "Sequence[str]") -> tuple[str, str]:
     """Shape-check pi's starting model + thinking level. Refused unless pi is
@@ -3804,6 +3818,7 @@ class UpdateRequest:
     # names), because "" cannot say it on this request.
     pi_model: str = ""
     pi_thinking: str = ""
+    contexts: dict = field(default_factory=dict)
     harness_mode: str = ""
     doer_model: str = ""
     checker_model: str = ""
@@ -4036,6 +4051,7 @@ class UpdateRequest:
             disable=_as_tuple(kw.get("disable")),
             agents=agents,
             pi_model=pi_model, pi_thinking=pi_thinking,
+            contexts=_contexts(kw.get("contexts")),
             **pi_roles,
             reset=tuple(reset),
             status_bar=_status_bar_arg(kw.get("status_bar")),
@@ -4327,6 +4343,9 @@ class BoxAddRequest:
     # box carries its OWN pair rather than inheriting the user agent's — that is
     # what makes a future mixed-agent box (a different agent framework from its
     # parent) expressible at all.
+    contexts: dict = field(default_factory=dict)
+    pi_model: str = ""
+    pi_thinking: str = ""
     model: str = ""
     effort: str = ""
     # Opt-in rs-fetch surface: stage the read-only fetch tool + operator token
@@ -4470,9 +4489,7 @@ class BoxAddRequest:
         # explicit-name check is the whole rule. LOCKSTEP with rs_sandbox's
         # `cmd_create` predicate.
         if agent not in (None, DEFAULT_AGENT, "none") and (_model or _effort):
-            raise ValidationError(
-                f"a model applies to a {DEFAULT_AGENT} box; agent {agent!r} picks "
-                f"its model in-app")
+            raise ValidationError("A Claude model or effort needs a Claude box.")
         # The working mode and doer/checker models: shape here; the pairs follow
         # the box's ONE agent (a defaulted agent is only ever claude or none, so
         # an unset agent can take Claude's pair; box_add re-checks the
@@ -4485,6 +4502,8 @@ class BoxAddRequest:
         if any(harness.values()) and agent == "none":
             raise ValidationError("a box without an agent has no working mode, test policy "
                                   "or writing style")
+        pi_model, pi_thinking = _validated_pi_pair(
+            kw.get("pi_model"), kw.get("pi_thinking"), agents=[agent])
         # Allowing the links or auto mode is Claude's alone: refused on an
         # explicitly non-Claude box (a defaulted agent is re-checked in box_add).
         blocks = {sw.field: _claude_switch_arg(sw, kw.get(sw.field), default=True)
@@ -4499,6 +4518,8 @@ class BoxAddRequest:
             mcps=tuple(raw_mcps), repo=(kw.get("repo") or "").strip(),
             ref=(kw.get("ref") or "").strip(), setup=(kw.get("setup") or ""),
             branch=branch, model=_model, effort=_effort,
+            contexts=_contexts(kw.get("contexts"), [agent or DEFAULT_AGENT]),
+            pi_model=pi_model, pi_thinking=pi_thinking,
             fetch=bool(kw.get("fetch", False)),
             folders=_coerce_box_folders(kw.get("folders")),
             history=_coerce_history_flag(kw.get("history")),
@@ -4537,6 +4558,9 @@ class BoxSettingsRequest:
     Shape only here; box_settings checks them against the box."""
     project: str
     name: str
+    contexts: dict = field(default_factory=dict)
+    pi_model: str = ""
+    pi_thinking: str = ""
     model: str = ""
     effort: str = ""
     harness_mode: str = ""
@@ -4592,7 +4616,9 @@ class BoxSettingsRequest:
         if (isinstance(raw_style, str) and raw_style.strip() == STYLE_DEFAULT
                 and "style" not in reset):
             reset.append("style")
-        allowed = ("model", "effort", *HARNESS_FIELDS)
+        vals["pi_model"], vals["pi_thinking"] = _validated_pi_pair(
+            kw.get("pi_model"), kw.get("pi_thinking"), agents=["pi"])
+        allowed = ("model", "effort", "pi_model", "pi_thinking", *HARNESS_FIELDS)
         for r in reset:
             if r not in allowed:
                 raise ValidationError(f"{r!r} cannot be reset (resettable: {', '.join(allowed)})")
@@ -4603,7 +4629,7 @@ class BoxSettingsRequest:
                    status_bar=_status_bar_arg(kw.get("status_bar")),
                    **{sw.field: _claude_switch_arg(sw, kw.get(sw.field))
                       for sw in CLAUDE_SWITCHES},
-                   **vals, **harness)
+                   contexts=_contexts(kw.get("contexts")), **vals, **harness)
 
 
 @dataclass(frozen=True)
@@ -6153,6 +6179,9 @@ class DevBoxProvisionRequest:
     agent: str | None = None                    # claude | none | None (preset default)
     editor: bool = False
     branch: str = ""                            # base branch ("" ⇒ the repo's default)
+    contexts: dict = field(default_factory=dict)
+    pi_model: str = ""
+    pi_thinking: str = ""
     model: str = ""                             # agent model for the box ("" ⇒ project's box default)
     effort: str = ""
     share: bool | None = None                   # share files with the project (None ⇒ the dev type's default: off)
@@ -6209,7 +6238,8 @@ class DevBoxProvisionRequest:
             project=kw.get("project"), name=name, preset="dev",
             agent=kw.get("agent"), editor=kw.get("editor"), repo=repo,
             branch=kw.get("branch"),
-            model=kw.get("model"), effort=kw.get("effort"),
+            model=kw.get("model"), effort=kw.get("effort"), contexts=kw.get("contexts"),
+            pi_model=kw.get("pi_model"), pi_thinking=kw.get("pi_thinking"),
             share=kw.get("share"), mcps=kw.get("mcps"),
             status_bar=kw.get("status_bar"),
             block_account_links=kw.get("block_account_links"),
@@ -6218,7 +6248,8 @@ class DevBoxProvisionRequest:
         return cls(project=box.project, url=url, repo=repo,
                    pat=(pat or "").strip(), name=box.name, agent=box.agent,
                    editor=box.editor, branch=box.branch,
-                   model=box.model, effort=box.effort, share=box.share,
+                   model=box.model, effort=box.effort, share=box.share, contexts=box.contexts,
+                   pi_model=box.pi_model, pi_thinking=box.pi_thinking,
                    mcps=box.mcps,
                    status_bar=box.status_bar,
                    block_account_links=box.block_account_links,
@@ -6281,6 +6312,7 @@ class DevProjectProvisionRequest:
     # the same CreateRequest delegation (pi must be among the agents).
     pi_model: str = ""
     pi_thinking: str = ""
+    contexts: dict = field(default_factory=dict)
     # The working mode and the doer/checker models (HARNESS_FIELDS), validated
     # by the same CreateRequest delegation.
     harness_mode: str = ""
@@ -6366,7 +6398,7 @@ class DevProjectProvisionRequest:
             user_model=kw.get("user_model"),
             user_effort=kw.get("user_effort"),
             pi_model=kw.get("pi_model"),
-            pi_thinking=kw.get("pi_thinking"),
+            pi_thinking=kw.get("pi_thinking"), contexts=kw.get("contexts"),
             **{f: kw.get(f) for f in HARNESS_PROJECT_FIELDS},
             agents=raw_agents, status_bar=kw.get("status_bar"),
             block_account_links=kw.get("block_account_links"),
@@ -6380,7 +6412,7 @@ class DevProjectProvisionRequest:
                    enable=enable, disable=disable,
                    user_model=cr.user_model,
                    user_effort=cr.user_effort,
-                   pi_model=cr.pi_model, pi_thinking=cr.pi_thinking,
+                   pi_model=cr.pi_model, pi_thinking=cr.pi_thinking, contexts=cr.contexts,
                    **{f: getattr(cr, f) for f in HARNESS_PROJECT_FIELDS},
                    agents=None if raw_agents is None else cr.agents,
                    mount=mount, status_bar=cr.status_bar,
@@ -7086,6 +7118,8 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
         m, t = getattr(req, f"pi_{role}_model"), getattr(req, f"pi_{role}_thinking")
         if m or t:
             pi_models[role] = {"model": m, "thinking": t}
+    if req.contexts:
+        context_windows.merge(marker, req.contexts)
     if pi_models:
         marker["pi_models"] = pi_models
     # The working mode, the doer/checker models and the agent each helper role
@@ -7499,6 +7533,7 @@ def create(req: CreateRequest, cfg: "Config" | None = None,
     # next Update.
     if is_docker and deployed_agents:
         if _wait_for_home_restore(container_name):
+            _apply_contexts(container_name, workspace_path, deployed_agents, progress)
             _status_bar_warnings(_apply_status_bar(project, container_name, workspace_path,
                                                    deployed_agents, progress=progress),
                                  progress)
@@ -14928,23 +14963,20 @@ def _stage_rs_sandbox(container: str) -> None:
     """Stage the rs-sandbox box-management CLI into a RUNNING dind project container
     at /usr/local/bin/rs-sandbox (STAGE_SANDBOX_DIND_AGENT). It is no longer baked
     into the image — the box harness is a standing dind utility (STAGE_DIND_UNIFY):
-    delivered at create and recreate (the image carries no copy). A single
-    stdlib file: stream it over `docker exec -i` stdin into `cat`, owned root +
+    delivered at create and recreate (the image carries no copy). Two
+    stdlib files: stream them over `docker exec -i` stdin into `cat`, owned root +
     chmod 755 (it lives in /usr/local/bin and is run by the research user) —
     exactly what the old `COPY … /usr/local/bin/rs-sandbox` bake produced, just
     at runtime."""
-    src = Path(__file__).resolve().parent / "rs_sandbox.py"
-    if not src.is_file():
-        die("this RS installation is missing its box tool; cannot stage the box harness")
-    install = ("cat > /usr/local/bin/rs-sandbox && chmod 755 /usr/local/bin/rs-sandbox")
-    proc = subprocess.Popen(
-        ["docker", "exec", "-i", "-u", "0", container, "sh", "-c", install],
-        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    _, err = proc.communicate(input=src.read_bytes())
-    if proc.returncode != 0:
-        detail = (err.decode(errors="replace") if err else "").strip()
-        die(f"staging rs-sandbox into {container} failed: "
-            f"{detail or 'cat returned non-zero'}")
+    for filename, target in (("context_windows.py", "context_windows.py"), ("rs_sandbox.py", "rs-sandbox")):
+        src = Path(__file__).with_name(filename)
+        if not src.is_file():
+            die("this RS installation is missing its box tool; cannot stage the box harness")
+        install = 'cat > "$1" && chmod 755 "$1"'
+        proc = subprocess.run(["docker", "exec", "-i", "-u", "0", container, "sh", "-c", install,
+                               "sh", f"/usr/local/bin/{target}"], input=src.read_bytes(), capture_output=True)
+        if proc.returncode:
+            die(f"staging the box tool into {container} failed")
 
 
 def _checked_upstream_version(value, agent: str, what: str) -> str:
@@ -17215,6 +17247,7 @@ def _for_containers(op: str, target: str | None) -> None:
 # (code-server / byobu live in the shared base, so changes there are a base
 # rebuild, not a file-copy.)
 _SANDBOX_DIND_FILE_MAP: list[tuple[str, str, bool]] = [
+    ("cli/context_windows.py",         "/usr/local/bin/context_windows.py", False),
     ("cli/rs_sandbox.py",              "/usr/local/bin/rs-sandbox", True),
     ("container/project/inner-guard.sh", INNER_GUARD_BIN,        True),
     ("container/project/inner-fence.sh", INNER_FENCE_BIN,        True),
@@ -23076,6 +23109,25 @@ def _add_pending(data: dict, owed: "dict[str, Sequence[str] | None]") -> None:
     data["agent_settings"] = out
 
 
+def _apply_contexts(container, workspace_path, local, progress):
+    pending = _read_marker_dict(workspace_path).get("contexts_pending")
+    if not pending:
+        return
+    for agent in local:
+        edits = {k: v for k, v in _contexts(pending).items() if k.startswith(agent + ":")}
+        if not edits:
+            continue
+        result = context_windows.execute(container, "research", agent, AGENT_SETTINGS_MAX_BYTES,
+                                         AGENT_SETTINGS_EXEC_TIMEOUT_S, edits)
+        if result.get("contexts_unread"):
+            _report_warnings([f"Could not apply {agent} Context. Check the agent's settings and save again."], progress)
+            continue
+
+        def applied(data):
+            context_windows.applied(data, result, edits)
+        _marker_rmw(workspace_path, applied, "record the applied context windows")
+
+
 def _apply_agent_settings_pending(container: str, workspace_path: "Path",
                                   local: "Sequence[str]", *, claude_in_settings: bool,
                                   progress=None, home: str = _AGENT_HOME) -> None:
@@ -23094,6 +23146,8 @@ def _apply_agent_settings_pending(container: str, workspace_path: "Path",
         data = _read_marker_dict(workspace_path)
         if not data:
             return
+        if data.get("contexts_pending"):
+            _apply_contexts(container, workspace_path, local, progress)
         blk = _agent_settings_block(data)
         pending = set(a for a in (blk or {}).get("pending", []) if a in ("claude", "pi")) \
             if isinstance((blk or {}).get("pending"), list) else set()
@@ -23191,7 +23245,7 @@ def _agent_settings_owed(workspace_path: "Path") -> bool:
     file alone, so a start with nothing owed makes no container call."""
     data = _read_marker_dict(workspace_path)
     blk = _agent_settings_block(data)
-    if blk and isinstance(blk.get("pending"), list) and blk["pending"]:
+    if data.get("contexts_pending") or (blk and isinstance(blk.get("pending"), list) and blk["pending"]):
         return True
     models = data.get("models") if isinstance(data.get("models"), dict) else {}
     sup = models.get("supervisor") if isinstance(models.get("supervisor"), dict) else {}
@@ -25974,6 +26028,7 @@ def _uninstall_claude_extension(container: str, home: str = _AGENT_HOME) -> None
 class _AgentSettingsPlan:
     """What an update changes in the agents' settings (built and checked before
     any write; see _agent_settings_plan)."""
+    contexts: dict = field(default_factory=dict)
     claude: "dict | None" = None        # the new recorded Claude pair, or None
     claude_live: bool = False           # written into the settings file (not via a recreate)
     claude_fields: "list[str]" = field(default_factory=list)   # the halves asked ("model", "effort")
@@ -25986,7 +26041,7 @@ class _AgentSettingsPlan:
 
     def any(self) -> bool:
         return (self.claude is not None or self.pi is not None or self.harness is not None
-                or bool(self.removed))
+                or bool(self.removed) or bool(self.contexts))
 
 
 def _project_running_agents(workspace_path: "Path") -> list[str]:
@@ -26027,7 +26082,7 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
                         or reset & {"user_model", "user_effort"})
     pi_asked = bool(req.pi_model or req.pi_thinking or reset & {"pi_model", "pi_thinking"})
     harness_asked = any(getattr(req, f) or f in reset for f in HARNESS_PROJECT_FIELDS)
-    if not (claude_asked or pi_asked or harness_asked or req.agents is not None):
+    if not (claude_asked or pi_asked or req.contexts or harness_asked or req.agents is not None):
         return plan
     data = _read_marker_dict(workspace_path)
     if not data:
@@ -26055,6 +26110,7 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
         if removed:
             hypo["agents_exact"] = True
         _staged, local = _dind_agent_sets(hypo)
+    plan.contexts = _contexts(req.contexts, local)
     dev = _workflow_is_dev(data)
     if removed:
         if docker:
@@ -26165,6 +26221,8 @@ def _agent_settings_commit(plan: _AgentSettingsPlan, workspace_path: "Path") -> 
 
     def mutate(d: dict) -> None:
         owed: dict = {}
+        if plan.contexts:
+            context_windows.merge(d, plan.contexts)
         if plan.claude is not None:
             models = d.get("models") if isinstance(d.get("models"), dict) else {}
             models = dict(models)
@@ -26318,13 +26376,27 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
         "harness": _read_harness(ws),
         "egress": project_egress_mode(req.project),
     }
+    live = {"contexts": {}} if running else {}
+    for agent in local if running else ():
+        result = context_windows.execute(container, "research", agent, AGENT_SETTINGS_MAX_BYTES,
+                                         AGENT_SETTINGS_EXEC_TIMEOUT_S)
+        if isinstance(result.get("contexts"), dict):
+            live["contexts"].update(result["contexts"])
+        live[agent] = result.get(agent)
+        if agent == "claude":
+            live["context_aliases"] = result.get("context_aliases", {})
+        if result.get("contexts_unread"):
+            live["contexts_unread"] = True
+        if agent == "pi":
+            live["context_tiers"] = result.get("context_tiers", {})
+    out.update(context_windows.view(data, live))
     env = _container_env(container) if running else {}
     if DEFAULT_AGENT in local:
         rec = models.get("supervisor") if isinstance(models.get("supervisor"), dict) else {}
         recorded = _claude_effective({"model": rec.get("model"),
                                       "effortLevel": rec.get("effort")}, {})
         if running and out["model_in_settings"]:
-            st = _read_agent_settings(container, "claude")
+            st = live.get("claude")
             out["claude"] = {**_claude_effective(st, env), "source": "settings",
                              "unread": st is None}
         elif running:
@@ -26340,7 +26412,7 @@ def project_agents(req: ProjectAgentsRequest, _progress=None) -> dict:
         recorded = _pi_effective({"defaultProvider": p, "defaultModel": rest,
                                   "defaultThinkingLevel": rec.get("thinking")})
         if running:
-            st = _read_agent_settings(container, "pi")
+            st = live.get("pi")
             out["pi"] = {**_pi_effective(st), "source": "settings", "unread": st is None}
         else:
             out["pi"] = {**recorded, "source": "saved"}
@@ -26518,11 +26590,11 @@ def _project_agent_boxes(container: str, running: bool,
         return [], "ok"
     if not running:
         return [], "stopped"
-    # The box tool makes two bounded execs per agent box (its state + its
+    # The box tool makes three bounded execs per agent box (its state + its
     # settings file); one more bound covers its own start and record read.
     try:
         r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "agents"],
-                capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S * (2 * n + 1))
+                capture_output=True, timeout=AGENT_SETTINGS_EXEC_TIMEOUT_S * (3 * n + 1))
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         return [], "unavailable"
     if r.returncode != 0:
@@ -26575,7 +26647,7 @@ def _project_agent_boxes(container: str, running: bool,
         if agent == "claude":
             env = b.get("env") if isinstance(b.get("env"), dict) else {}
             env = {k: v for k, v in env.items() if isinstance(v, str)}
-            settings = None
+            settings = b.get("claude")
             text = b.get("settings")
             if row["running"] and isinstance(text, str) and len(text) <= AGENT_SETTINGS_MAX_BYTES:
                 try:
@@ -26588,6 +26660,11 @@ def _project_agent_boxes(container: str, running: bool,
                 row["claude"] = {**_claude_effective({"model": b.get("model"),
                                                       "effortLevel": b.get("effort")}, {}),
                                  "source": "saved"}
+        if agent == "pi":
+            row["pi"] = {**_pi_effective(b.get("pi")),
+                         "source": "settings" if row["running"] else "saved"}
+        row.update(context_windows.view({}, b))
+        row["contexts_pending"] = b.get("contexts_pending") is True
         rows.append(row)
     return rows, "ok"
 
@@ -34572,6 +34649,15 @@ def _require_share_aware_box_tool(container: str, help_out=None) -> None:
         raise ValidationError(_OLD_BOX_TOOL_SHARE_MSG)
 
 
+def _require_context_box_tool(container, req):
+    # An older box tool would refuse these flags after provisioning the repo.
+    if req.contexts or req.pi_model or req.pi_thinking:
+        r = run(["docker", "exec", "-u", "research", container, "rs-sandbox", "create", "--help"],
+                capture_output=True)
+        if r.returncode == 0 and "--context" not in (r.stdout or ""):
+            raise ValidationError("Update the project before setting a box's context or pi model.")
+
+
 def _require_home_skills_box_tool(container: str) -> None:
     """Refuse an add when the project's box tool predates RS keeping its files
     in the agents' homes (a project not restarted since): its answer to the
@@ -34963,6 +35049,9 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         raise ValidationError(
             f"unknown box preset {req.preset!r} "
             f"(available: {sorted({'empty', *catalog})})")
+    if req.contexts and req.agent is None and not catalog.get(req.preset, {}).get("agent_default"):
+        raise ValidationError("Choose a box agent before setting Context.")
+    _require_context_box_tool(container, req)
     # Image tri-state resolved HERE, in the gate block — pure data over
     # catalog + req — so ALL gating (the collision pre-flight below needs it)
     # precedes ALL side effects (harness/image delivery, editor staging, gitea
@@ -35339,6 +35428,9 @@ def box_add(req: "BoxAddRequest", progress=None) -> BoxAddResult:  # type: ignor
         argv += ["--model", box_model]
     if box_effort:
         argv += ["--effort", box_effort]
+    if req.pi_model or req.pi_thinking:
+        argv += [f"--pi-model={req.pi_model}", f"--pi-thinking={req.pi_thinking}"]
+    argv += context_windows.flags(req.contexts)
     if req.editor:
         argv.append("--editor")
     # Tri-state: thread the flag ONLY when the caller was explicit, so the
@@ -35831,15 +35923,18 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
     harness_asked = any(getattr(req, f) for f in HARNESS_FIELDS) or bool(reset & set(HARNESS_FIELDS))
     bar_asked = req.status_bar is not None
     switches = [sw for sw in CLAUDE_SWITCHES if getattr(req, sw.field) is not None]
-    if not (model_asked or harness_asked or bar_asked or switches):
+    _contexts(req.contexts, [agent])
+    pi_asked = req.pi_model or req.pi_thinking or reset & {"pi_model", "pi_thinking"}
+    if pi_asked and agent != "pi":
+        raise ValidationError("A pi model or thinking level needs a pi box.")
+    if not (model_asked or harness_asked or bar_asked or switches or pi_asked or req.contexts):
         raise ValidationError("nothing to change")
     if bar_asked and agent == "none":
         raise ValidationError("a box without an agent has no status bar")
     if switches and agent != DEFAULT_AGENT:
         raise ValidationError(BOX_CLAUDE_SWITCH_NOT_CLAUDE.format(what=switches[0].what))
     if model_asked and agent != "claude":
-        raise ValidationError("only a box running Claude takes a model here; "
-                              "pi picks its model inside pi")
+        raise ValidationError("A Claude model or effort needs a Claude box.")
     if harness_asked:
         # The writing style alone is not a dev setting: any box with an agent
         # takes it.
@@ -35898,10 +35993,14 @@ def box_settings(req: "BoxSettingsRequest", _progress=None) -> BoxSettingsResult
     write = [g for g, asked in (
         ("model", req.model or "model" in reset),
         ("effort", req.effort or "effort" in reset or dropped),
+        ("pi_model", req.pi_model or "pi_model" in reset),
+        ("pi_thinking", req.pi_thinking or "pi_thinking" in reset),
         ("harness", harness_asked), ("status-bar", bar_asked)) if asked]
     write += [sw.box_group for sw in switches]
     argv = ["docker", "exec", "-u", "research", container, "rs-sandbox", "settings", req.name,
             f"--write={','.join(write)}",
+            *context_windows.flags(req.contexts),
+            *([f"--pi-model={req.pi_model}", f"--pi-thinking={req.pi_thinking}"] if pi_asked else []),
             f"--model={model if agent == 'claude' else ''}",
             f"--effort={effort if agent == 'claude' else ''}",
             # The test policy and the writing style only when set: the box tool
@@ -40208,6 +40307,8 @@ def dev_box_provision(req: "DevBoxProvisionRequest", progress=None) -> dict:  # 
     the redirected stderr); the view log gets only run_dev_box's coarse
     tokens."""
     progress = progress or _NULL_PROGRESS
+    if req.contexts or req.pi_model or req.pi_thinking:
+        _require_context_box_tool(_running_dind_project_container(req.project), req)
     if _harness_set(req):
         sup = _running_dind_project_container(req.project)
         # A mode, test policy or writing style the project's box tool predates
@@ -40236,6 +40337,7 @@ def dev_box_provision(req: "DevBoxProvisionRequest", progress=None) -> dict:  # 
         project=req.project, name=req.name, preset="dev", agent=req.agent,
         editor=req.editor, repo=req.repo, branch=req.branch,
         model=req.model, effort=req.effort, share=req.share, mcps=req.mcps,
+        contexts=req.contexts, pi_model=req.pi_model, pi_thinking=req.pi_thinking,
         status_bar=req.status_bar, block_account_links=req.block_account_links,
         block_auto_mode=req.block_auto_mode,
         **{f: getattr(req, f) for f in HARNESS_FIELDS}), progress)
@@ -40280,7 +40382,7 @@ def dev_project_provision(req: "DevProjectProvisionRequest", progress=None) -> d
         egress=req.egress, enable=req.enable, disable=req.disable,
         user_model=req.user_model,
         user_effort=req.user_effort,
-        pi_model=req.pi_model, pi_thinking=req.pi_thinking,
+        pi_model=req.pi_model, pi_thinking=req.pi_thinking, contexts=req.contexts,
         **{f: getattr(req, f) for f in HARNESS_PROJECT_FIELDS},
         agents=req.agents, mount=req.mount, status_bar=req.status_bar,
         block_account_links=req.block_account_links,

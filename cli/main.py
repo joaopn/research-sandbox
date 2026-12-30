@@ -60,6 +60,7 @@ import broker  # noqa: E402  (host-side lifecycle-verb daemon over a unix socket
 # implementation shared by the CLI and the future browser surface). The
 # star-import re-binds the relocated substrate helpers so the cmd_* below
 # resolve them unchanged.
+import context_windows
 import rscore  # noqa: E402
 from rscore import *  # noqa: E402,F401,F403
 import service_backup  # noqa: E402  (one backup and restore of every shared service)
@@ -562,6 +563,13 @@ def _read_github_ssh_key() -> str:
         die(f"RS_GITHUB_SSH_KEY_FILE={path!r} could not be read: {e}")
 
 
+def _context_flags(flags):
+    try:
+        return context_windows.parse(flags)
+    except ValueError as exc:
+        die(str(exc))
+
+
 def cmd_project_create(args: argparse.Namespace) -> None:
     cfg = load_config()
     req = _build(
@@ -597,6 +605,7 @@ def cmd_project_create(args: argparse.Namespace) -> None:
         user_model=args.user_model,
         user_effort=args.user_effort,
         pi_model=args.pi_model, pi_thinking=args.pi_thinking,
+        contexts=_context_flags(args.context),
         referee_model=args.referee_model, referee_effort=args.referee_effort,
         analyst_model=args.analyst_model, analyst_effort=args.analyst_effort,
         surveyor_model=args.surveyor_model, surveyor_effort=args.surveyor_effort,
@@ -1310,6 +1319,7 @@ def cmd_project_update(args: argparse.Namespace) -> None:
         planner_switch=args.planner_switch,
         agents=agents,
         pi_model=args.pi_model, pi_thinking=args.pi_thinking,
+        contexts=_context_flags(args.context),
         reset=args.reset or [],
         status_bar=args.status_bar,
         block_account_links=args.block_account_links,
@@ -3076,6 +3086,7 @@ def build_parser() -> argparse.ArgumentParser:
                           "overrides the workflow's agent preset; on sandbox-dind "
                           "the project's container boots without claude while boxes keep "
                           "their own agent toggle). Refused on the dev workflow.")
+    context_windows.add_argument(c)
     c.add_argument("--pi-model", dest="pi_model", default="", metavar="PROVIDER/MODEL",
                    help="pi's starting model, e.g. openrouter/anthropic/claude-opus-latest "
                         "(written into pi's settings when they are first installed; a "
@@ -3401,6 +3412,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a researcher or lab project's work packages: on, or off (refused "
                         "while a package is open) (unset = leave unchanged; on its own, with "
                         "--subagents and --checks)")
+    context_windows.add_argument(u)
     u.add_argument("--pi-model", dest="pi_model", default="", metavar="PROVIDER/MODEL",
                    help="pi's starting model (written into pi's settings)")
     u.add_argument("--pi-thinking", dest="pi_thinking", default="",

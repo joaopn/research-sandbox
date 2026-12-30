@@ -99,6 +99,10 @@ project destroy <name|--all>       Remove container + workspace + network + cred
                            stay stopped while it is copied
 ```
 
+`project create` and `project update` accept repeated `--context AGENT:MODEL=TOKENS` options. For example, `--context pi:openai-codex/gpt-6.3-astra=872000 --context claude:opus=1000000` sets pi's context window and Claude Code's auto-compact window. Use `--context claude:opus=` to reset just that model. A change applies to new sessions, at the next start if stopped. A larger window can cost more and cannot raise the provider's limit.
+
+Inside a project with Docker, `rs-sandbox create` and `rs-sandbox settings` take the same `--context` option for the box's own agent. For a pi box, `--pi-model provider/model` and `--pi-thinking high` choose its startup settings. An empty value on `settings` resets that field.
+
 #### Authenticating the clone
 
 Two mutually exclusive options; supplying both is refused.

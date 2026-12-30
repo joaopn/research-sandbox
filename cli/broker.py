@@ -1397,7 +1397,7 @@ CREATE_WEBUI_FIELDS = frozenset({
     # Claude pairs (they land in pi's own settings inside the container — no
     # path, host port or mount); from_kwargs holds the model to a strict
     # charset and refuses both where pi is not deployed.
-    "pi_model", "pi_thinking",
+    "pi_model", "pi_thinking", "contexts",
     # A researcher project's referee and helper roles (the New
     # Project window's rows beside Agent): IN-BOX like the pairs above —
     # catalog tokens and a pi provider/model id frozen into the project's
@@ -1519,7 +1519,7 @@ UPDATE_WEBUI_FIELDS = frozenset({
     # agents' own settings files and the project's record), shape-checked in
     # from_kwargs, context-checked in update(); `reset` names the fields to put
     # back to their default (field names from rscore.UPDATE_RESETTABLE only).
-    "pi_model", "pi_thinking", "reset",
+    "pi_model", "pi_thinking", "contexts", "reset",
     "harness_mode", "doer_model", "checker_model", "pi_doer_model", "pi_doer_thinking",
     "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
     # The agent each helper role runs on (the same class; a project only,
@@ -1625,7 +1625,7 @@ BOX_ADD_WEBUI_FIELDS = frozenset({"project", "name", "preset", "agent", "editor"
                                   "branch",
                                   # This box's own agent model/effort; unset ⇒ the
                                   # project's `box` default from the marker.
-                                  "model", "effort",
+                                  "model", "effort", "pi_model", "pi_thinking", "contexts",
                                   # The box's working mode and doer/checker
                                   # models (in-box; dev boxes only, gated in box_add).
                                   "harness_mode", "doer_model", "checker_model",
@@ -1680,7 +1680,7 @@ BOX_FOLDERS_WEBUI_FIELDS = frozenset({"project", "name", "folders"})
 # rscore.box_settings. Refused while the project has a start/stop/update in
 # flight (_INLINE_PROJECT_KEY), like a folders change.
 BOX_SETTINGS_WEBUI_FIELDS = frozenset({
-    "project", "name", "model", "effort", "reset",
+    "project", "name", "model", "effort", "pi_model", "pi_thinking", "contexts", "reset",
     "harness_mode", "doer_model", "checker_model", "pi_doer_model", "pi_doer_thinking",
     "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
     # The box's status-bar switch (#524; a bool, in-box).
@@ -1933,7 +1933,7 @@ DEV_BOX_WEBUI_FIELDS = frozenset({"project", "url", "pat", "name", "agent",
                                   # dropped HERE and again in the verb's kwarg list,
                                   # and the box would silently run the default —
                                   # on the box type where the choice matters most.
-                                  "model", "effort",
+                                  "model", "effort", "pi_model", "pi_thinking", "contexts",
                                   # The box's working mode and doer/checker
                                   # models (in-box; gated in box_add).
                                   "harness_mode", "doer_model", "checker_model",
@@ -1971,7 +1971,7 @@ DEV_PROJECT_WEBUI_FIELDS = frozenset({"name", "workflow", "url", "pat",
                                       # pi's starting model + thinking level
                                       # (the dialog's pi tab), validated by the
                                       # same create delegation.
-                                      "pi_model", "pi_thinking",
+                                      "pi_model", "pi_thinking", "contexts",
                                       # The working mode and the doer/checker
                                       # models, validated by the same delegation.
                                       "harness_mode", "doer_model", "checker_model",

@@ -18300,7 +18300,71 @@ async function ensureModelCatalog() {
  *          `node` = the `.field`-wrapped form (labelled); `row` = the bare
  *          one-line control, for callers that supply their own caption.
  */
-function modelPicker(cat, ctype, title, hint) {
+// A draft belongs to the container, not to the row that happens to show it.
+function contextFields(data = {}, changed = () => {}) {
+    const saved = data.contexts || {};
+    const edits = new Map(), rows = [];
+    const model = (agent, role) => {
+        const row = rows.find((r) => r.agent === agent && r.role === role);
+        // An incomplete filter is neither a model nor a request to inherit.
+        if (row && agent === "pi" && row.control.problem()) return "";
+        const own = row && (agent === "pi" ? row.control.value() : row.control.value.trim());
+        if (own || role === "agent" || (agent === "claude" && ["editor", "referee"].includes(role))) return own || "";
+        return model(agent, role === "checker" ? "doer" : "agent");
+    };
+    const paint = () => rows.forEach((r) => {
+        const m = model(r.agent, r.role);
+        const id = r.agent === "claude" ? m.replace(/\[1m\]$/i, "") : m;
+        r.key = r.agent + ":" + (Object.hasOwn(data.context_aliases || {}, id) ? data.context_aliases[id] : id);
+        r.input.disabled = (r.agent === "pi" ? r.control.node : r.control).disabled || !id;
+        const v = edits.has(r.key) ? edits.get(r.key) : String(saved[r.key] ?? "");
+        if (r.input.value !== v) r.input.value = v;
+        const tier = r.agent === "pi" && data.context_tiers?.[m];
+        r.warn.textContent = !v ? "" : tier && Number(v) > tier[0]
+            ? `Above ${tier[0].toLocaleString("en-US")} input tokens, API rates for the whole request are ${tier[1]}× for input and ${tier[2]}× for output.`
+            : "Longer conversations can cost more.";
+    });
+    const field = (agent, role, control, compact = false) => {
+        const input = el("input", { type: "text", inputmode: "numeric", placeholder: "Default",
+            autocomplete: "off", class: "model-context", "aria-label": `${agent} ${role} Context (tokens)`,
+            title: "Context in tokens. Clear to reset this model." });
+        const warn = el("span", { class: "context-warning" });
+        const r = { agent, role, control, input, warn };
+        rows.push(r);
+        if (agent === "claude") {
+            control.addEventListener("input", paint);
+            control.addEventListener("change", paint);
+        }
+        input.oninput = () => {
+            if (input.value === String(saved[r.key] ?? "")) edits.delete(r.key);
+            else edits.set(r.key, input.value);
+            paint();
+            changed();
+        };
+        paint();
+        return [compact ? input : el("div", { class: "model-cell" }, [
+            el("span", { class: "model-cap" }, ["Context"]), input]), warn];
+    };
+    const put = (out, enabled = () => true) => {
+        for (const [key, value] of edits) {
+            if (enabled(key.split(":")[0])) (out.contexts ??= {})[key] = value ? Number(value) : null;
+        }
+        return !!out.contexts;
+    };
+    const problem = (enabled = () => true) => {
+        for (const [key, value] of edits) {
+            const agent = key.split(":")[0];
+            if (!enabled(agent) || !value) continue;
+            if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1)
+                return `Enter a positive whole number of tokens for ${key}.`;
+            if (agent === "claude" && Number(value) < 100000) return "Claude Code needs at least 100,000 tokens.";
+        }
+        return "";
+    };
+    return { field, paint, put, problem };
+}
+
+function modelPicker(cat, ctype, title, hint, contexts) {
     const dflt = (cat.defaults && cat.defaults[ctype]) || { model: "", effort: "" };
     const modelSel = el("select", {});
     const effortSel = el("select", {});
@@ -18357,6 +18421,7 @@ function modelPicker(cat, ctype, title, hint) {
         el("div", { class: "model-cell" }, [
             el("span", { class: "model-cap" }, ["effort"]), effortSel,
         ]),
+        ...(contexts ? contexts.field("claude", ["supervisor", "box"].includes(ctype) ? "agent" : ctype, modelSel) : []),
     ]);
 
     return {
@@ -19107,7 +19172,7 @@ function harnessRoleAgents(helpers) {
 // Agent's model for the Doer, the Doer's for the Checker.
 // No effort control: Claude Code runs every subagent at the effort the agent's
 // own row sets (the container-wide setting wins over a per-subagent one).
-function harnessClaudeRows(cat) {
+function harnessClaudeRows(cat, contexts) {
     const mk = (none) => el("select", {}, [
         el("option", { value: "" }, [none]),
         ...((cat && cat.models) || []).map((m) =>
@@ -19119,6 +19184,7 @@ function harnessClaudeRows(cat) {
         el("label", {}, [title]),
         el("div", { class: "model-row" }, [
             el("div", { class: "model-cell" }, [el("span", { class: "model-cap" }, ["model"]), sel]),
+            ...contexts.field("claude", title.toLowerCase(), sel),
         ]),
     ]);
     const doerRow = row("Doer", doerS);
@@ -19187,38 +19253,37 @@ function piRoleModel(label, empty, saved = "", onChange = () => {}) {
 }
 
 // Creation uses the same model and thinking controls for every pi role.
-function piCreateRole(id, hint, empty) {
+function piCreateRole(contexts, id, hint) {
     const { title, pi } = AGENT_ROLES.find((r) => r.id === id);
-    const model = piRoleModel(`pi's ${title}`, empty || pi.empty);
+    const model = piRoleModel(`pi's ${title}`, pi.empty, "", contexts.paint);
     const thinking = el("select", {}, [
         el("option", { value: "" }, ["pi's default"]),
         ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
     ]);
-    const node = el("div", { class: "field" }, [
-        el("label", {}, [title]),
-        el("div", { class: "model-row agent-pi-row" }, [
-            el("div", { class: "model-cell agent-pi-model" }, [
-                el("span", { class: "model-cap" }, ["provider and model"]), model.node,
-            ]),
-            el("div", { class: "model-cell" }, [
-                el("span", { class: "model-cap" }, ["thinking"]), thinking,
-            ]),
+    const row = el("div", { class: "model-row agent-pi-row" }, [
+        el("div", { class: "model-cell agent-pi-model" }, [
+            el("span", { class: "model-cap" }, ["provider and model"]), model.node,
         ]),
+        el("div", { class: "model-cell" }, [
+            el("span", { class: "model-cap" }, ["thinking"]), thinking,
+        ]),
+        ...contexts.field("pi", id, model),
+    ]);
+    const node = el("div", { class: "field" }, [
+        el("label", {}, [title]), row,
         hint ? el("div", { class: "hint" }, [hint]) : null,
     ]);
-    return { id, node, problem: model.problem, addTo(out) {
+    return { id, node, row, problem: model.problem, addTo(out) {
         if (model.value()) out[pi.model] = model.value();
         if (thinking.value) out[pi.half] = thinking.value;
     } };
 }
 
 // pi's Doer and Checker rows follow the selected working mode.
-// `inBox`: a pi box has no Agent model of its own in RS, so there a role
-// without one runs on the session's.
-function harnessPiRows(inBox) {
-    const agentModel = inBox ? "the session's model" : "the Agent model";
-    const doer = piCreateRole("doer", null, agentModel);
-    const checker = piCreateRole("checker");
+function harnessPiRows(contexts) {
+    const agentModel = "the Agent model";
+    const doer = piCreateRole(contexts, "doer");
+    const checker = piCreateRole(contexts, "checker");
     let roles = ["doer", "checker"];
     const shown = () => [doer, checker].filter((r) => roles.includes(r.id));
     const hintN = el("div", { class: "hint" });
@@ -19452,6 +19517,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // so the "Agent" picker is universal (the dev card included);
     // Analyst, Surveyor and Referee only on a researcher workflow.
     const cat = state.modelCatalog;
+    const contexts = contextFields();
     const modelPickers = cat
         ? [...MODEL_PICKER_SPECS,
            ...(isSubagents ? SUBAGENT_PICKER_SPECS.flatMap(([ct, title, hint]) =>
@@ -19461,7 +19527,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                : []),
            // (a lab manifest without helpers still has its editor)
            ...(isLab && !isSubagents ? [LAB_EDITOR_SPEC] : [])]
-              .map(([ctype, title, hint]) => [ctype, modelPicker(cat, ctype, title, hint)])
+              .map(([ctype, title, hint]) => [ctype, modelPicker(cat, ctype, title, hint, contexts)])
         : [];
     // One `.field` per container type, with its model and effort side by side.
     const modelFields = modelPickers.map(([, p]) => p.node);
@@ -19623,16 +19689,16 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
 
     const piRows = [];
     if (stagedAgents.includes("pi")) {
-        piRows.push(piCreateRole("agent", "Leave the provider empty to let pi pick. A later choice in pi is kept."));
-        if (isSubagents) piRows.push(piCreateRole("referee",
+        piRows.push(piCreateRole(contexts, "agent", "Leave the provider empty to let pi pick. A later choice in pi is kept."));
+        if (isSubagents) piRows.push(piCreateRole(contexts, "referee",
             (isLab ? LAB_REFEREE_WHAT : "Checks a finding before you accept it.") +
             " Empty: the Agent model above. One of the two needs a model."));
-        if (isLab) piRows.push(piCreateRole("editor",
+        if (isLab) piRows.push(piCreateRole(contexts, "editor",
             LAB_EDITOR_WHAT + " Empty: the Agent model above. One of the two needs a model."));
         if (isSubagents) piRows.push(
-            piCreateRole("analyst", "Carries out one analysis for the agent, in parallel with others. Empty: the Agent model above."),
-            piCreateRole("planner", "Splits the work into work packages with you (planner on). Empty: the Agent model above."),
-            piCreateRole("work", "Works in one work package (planner on). Empty: the Agent model above."));
+            piCreateRole(contexts, "analyst", "Carries out one analysis for the agent, in parallel with others. Empty: the Agent model above."),
+            piCreateRole(contexts, "planner", "Splits the work into work packages with you (planner on). Empty: the Agent model above."),
+            piCreateRole(contexts, "work", "Works in one work package (planner on). Empty: the Agent model above."));
     }
     const piPanel = el("div", { class: "agent-tab-panel" }, piRows.map((r) => r.node));
     const claudePanel = el("div", { class: "agent-tab-panel" },
@@ -19643,8 +19709,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // window's hero beside the repo fields, and a mode that uses RS's subagents
     // adds their rows to every agent tab (the agents RS installs whatever the mode; the rows
     // only matter where the loop launches them).
-    const harnessClaude = isDev ? harnessClaudeRows(cat) : null;
-    const harnessPi = isDev && piRows.length ? harnessPiRows() : null;
+    const harnessClaude = isDev ? harnessClaudeRows(cat, contexts) : null;
+    const harnessPi = isDev && piRows.length ? harnessPiRows(contexts) : null;
     // The agent each helper runs on: a dev project's in the hero, for the roles
     // of its working mode; a researcher or lab project's in Agent settings.
     const helpers = agentRolesOf({ research: isSubagents, lab: isLab, dev: isDev })
@@ -19918,6 +19984,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // values only while pi is on and only when set (empty = pi's own pick).
     const agentModelPayload = () => {
         const out = agentOn("claude") ? modelPayload() : {};
+        contexts.put(out, agentOn);
         // The blocks on Claude's links to the Anthropic account and on auto
         // mode, while Claude is on (in CREATE_WEBUI_FIELDS and
         // DEV_PROJECT_WEBUI_FIELDS).
@@ -20383,6 +20450,8 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
                     return inAgentSettings(bad);
                 }
             }
+            const contextError = contexts.problem(agentOn);
+            if (contextError) return inAgentSettings(contextError);
             if (repos && !repoI.value.trim()) return "Enter the repository's address.";
             if (repos && !refI.value.trim()) return "Enter a branch.";
             // Mirror from_kwargs: an in-box repo needs a ref (pin the clone).
@@ -21109,9 +21178,16 @@ async function mgmtBoxAddDialog(project) {
     await ensureWorkingModes();
     await ensureTestPolicies();
     await ensureStyles();
+    const contexts = contextFields();
+    const piAgent = projectAgents.includes("pi") ? piCreateRole(contexts, "agent") : null;
+    const selected = (a) => agentS.value === a;
+    const putBoxModels = (payload) => {
+        contexts.put(payload, selected);
+        if (selected("pi")) piAgent.addTo(payload);
+    };
     const boxModelP = boxCat
         ? modelPicker(boxCat, "box", "Agent",
-                      "The model this box's agent runs on.")
+                      "The model this box's agent runs on.", contexts)
         : null;
     // The model/effort row lives INSIDE Settings → Agent, beside the agent cards
     // (see the group below), and is meaningful only when an agent actually runs
@@ -21123,6 +21199,7 @@ async function mgmtBoxAddDialog(project) {
     const boxModelRow = boxModelP ? boxModelP.row : null;
     const agentModelOn = () => !!boxModelP && agentS.value === "claude";
     const syncAgentModel = () => {
+        if (piAgent) piAgent.row.style.display = selected("pi") ? "" : "none";
         if (boxModelRow) boxModelRow.style.display = agentModelOn() ? "" : "none";
     };
 
@@ -21206,8 +21283,8 @@ async function mgmtBoxAddDialog(project) {
     // Doer/Checker rows follow the box's ONE agent (Claude tiers or pi's id +
     // thinking); the box's other agent, if the project carries two, runs RS's
     // subagents on the session's model.
-    const boxHarnessClaude = harnessClaudeRows(boxCat);
-    const boxHarnessPi = projectAgents.includes("pi") && presets.some((p) => p.dev) ? harnessPiRows(true) : null;
+    const boxHarnessClaude = harnessClaudeRows(boxCat, contexts);
+    const boxHarnessPi = piAgent && presets.some((p) => p.dev) ? harnessPiRows(contexts) : null;
     const boxHarnessOtherHint = el("div", { class: "hint" }, [
         "The box's other agent, if the project has two, runs RS's subagents " +
         "on the session's model.",
@@ -21654,7 +21731,7 @@ async function mgmtBoxAddDialog(project) {
                     // "which agent, and which model it runs on" is one decision.
                     el("div", { class: "box-agent-row" }, [
                         agentCardsWrap,
-                        boxModelRow,
+                        boxModelRow, piAgent?.row,
                     ]),
                 ]),
                 boxLinksGroup,
@@ -21722,6 +21799,9 @@ async function mgmtBoxAddDialog(project) {
             if (selectedPreset.dev && !devBranchI.value.trim()) {
                 return "A dev box needs a branch for the agent to work from.";
             }
+            if (selected("pi") && piAgent.problem()) return piAgent.problem();
+            const contextError = contexts.problem(selected);
+            if (contextError) return contextError;
             if (boxHarnessOn() && agentS.value === "pi"
                     && harnessModeRoles(boxHarnessSwitch.value()).length) {
                 const bad = boxHarnessPi.invalid();
@@ -21763,6 +21843,7 @@ async function mgmtBoxAddDialog(project) {
                 // the box type where the choice matters most, and a field missing
                 // from DEV_BOX_WEBUI_FIELDS is dropped silently. Same
                 // agent-gate as the control's visibility: a blank box sends none.
+                putBoxModels(payload);
                 if (agentModelOn()) {
                     const v = boxModelP.value();
                     if (v.model) payload.model = v.model;
@@ -21823,6 +21904,7 @@ async function mgmtBoxAddDialog(project) {
             }
             // Gated on the agent, exactly like the control's visibility — a blank
             // box (agent "none") runs no agent, so it sends no model.
+            putBoxModels(payload);
             if (agentModelOn()) {
                 const v = boxModelP.value();
                 if (v.model) payload.model = v.model;
@@ -24931,7 +25013,7 @@ function agentChoiceNode(choice) {
 // for the role, whose effort the server gives a model that comes with none.
 // changed() says which halves an Apply has to send: one that differs from the
 // saved value, or was set by hand to the saved one while the agent runs another.
-function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange }) {
+function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange, contexts, role }) {
     const claude = agent === "claude";
     const tiers = claude && cat && Array.isArray(cat.models) ? cat.models : [];
     const typed = !!spec.free;
@@ -24997,7 +25079,7 @@ function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange }) {
     };
     if (typed) modelC.oninput = picked; else if (claude) modelC.onchange = picked;
     paint();
-    wrap.append(modelC, ...(halfS ? [halfS] : []));
+    wrap.append(modelC, ...(halfS ? [halfS] : []), ...contexts.field(agent, role, pi || modelC, true));
     if (!halfS) wrap.classList.add("alone");
     const value = () => ({ model: model(), half: halfS ? halfS.value : "" });
     const start = value();
@@ -25010,7 +25092,7 @@ function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange }) {
             paint();
             onChange();
         },
-        disable: (on) => { off = on; paint(); },
+        disable: (on) => { off = on; paint(); contexts.paint(); },
         changed: () => {
             const now = value();
             return ["model", "half"].filter((k) => (k === "model" && pi?.problem()) || now[k] !==
@@ -25086,6 +25168,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
     });
 
     // ---- the table ----
+    const contexts = contextFields(d, () => sync());
     const roles = agentRolesOf({ research, lab, dev: !!d.dev });
     const savedPair = (r, a) => {
         const half = a === "claude" ? "effort" : "thinking";
@@ -25107,7 +25190,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
                 continue;
             }
             const init = r.id === "agent" ? d[a] || {} : null;
-            pairs[a] = agentPair({
+            pairs[a] = agentPair({ contexts, role: r.id,
                 agent: a, label: a === "pi" ? `pi's ${r.title}` : `Claude Code's ${r.title}`,
                 spec: r[a], rec: savedPair(r, a), cat, dflt: cat && cat.defaults && cat.defaults[r.id],
                 live: init && { model: init.model || "", half: init.effort || init.thinking || "" },
@@ -25141,7 +25224,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
                             || (both() && !!harness[row.r.runs]))
         && offered.some((a) => on.has(a) && row.pairs[a]);
     const heads = Object.fromEntries(offered.map((a) => [a, el("span", {}, [
-        AGENTS_BOX_LABELS[a] + (a === "claude" ? ": model, effort" : ": provider/model, thinking")])]));
+        AGENTS_BOX_LABELS[a] + (a === "claude" ? ": model, effort, context" : ": provider/model, thinking, context")])]));
     const runsHead = el("span", {}, ["Runs on"]);
     const helpersHead = el("div", { class: "config-role-sect" }, ["Helpers"]);
     const table = el("div", { class: "config-roles" }, [
@@ -25165,6 +25248,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
         const next = AGENTS_BOX_ORDER.filter((a) => on.has(a));
         const added = next.filter((a) => !local.includes(a));
         const removed = local.filter((a) => !next.includes(a));
+        if (contexts.put(update.payload, (a) => on.has(a))) lines.push("Change the context windows.");
         if (added.length || removed.length) update.payload.agents = next;
         added.forEach((a) => lines.push(`Add ${AGENTS_BOX_LABELS[a]}.`));
         removed.forEach((a) => lines.push(`Remove ${AGENTS_BOX_LABELS[a]}` +
@@ -25192,6 +25276,8 @@ function agentsPage(name, d, cat, staged, unsaved) {
     };
     // Why the page cannot be applied as it is, or "".
     const problem = ({ payload, added }) => {
+        const contextError = contexts.problem((a) => on.has(a));
+        if (contextError) return contextError;
         const visible = rows.filter(shown);
         for (const a of AGENTS_BOX_ORDER.filter((x) => on.has(x))) {
             const bad = visible.map((x) => (x.pairs[a] ? x.pairs[a].problem() : "")).find(Boolean);
@@ -25235,7 +25321,9 @@ function agentsPage(name, d, cat, staged, unsaved) {
         });
     });
     const sync = () => {
-        chipWarn.textContent = "";
+        contexts.paint();
+        chipWarn.textContent = d.contexts_unread ? "Could not read the context windows. Check the agent settings."
+            : d.contexts_pending ? "Some context changes are waiting for the next start." : "";
         const two = both();
         chips.forEach(({ a, btn, mark }) => {
             btn.classList.toggle("selected", on.has(a));
@@ -25601,7 +25689,12 @@ function boxAgentsFold(name, d, cat, unsaved) {
             // What was saved is the new starting point, except a model the box
             // could not take yet (a warning came back, and no restart wrote it):
             // it stays in the fields, to be sent again.
-            const owed = !!controls.agent && !out.restarted && warnings.length > 0;
+            const owed = !out.restarted && warnings.length > 0;
+            if (owed && c.payload.contexts) {
+                paint();
+                say(...warnings);
+                return;
+            }
             Object.assign(b, c.next(out, owed));
             make(b);
             if (owed) kept.get(b.name).agent.set(controls.agent.value());
@@ -25641,27 +25734,24 @@ function boxAgentControls(b, cat, onChange) {
     const showRoles = () => roles.forEach((x) => {
         x.node.style.display = harnessModeRoles(mode.value()).includes(x.r.id) ? "" : "none";
     });
-    const sync = () => { showRoles(); onChange(); };
-    if (b.agent === "claude") {
-        const init = b.claude || {};
-        const spec = AGENT_ROLES.find((r) => r.id === "agent").claude;
-        agent = agentPair({ agent: "claude", label: "Claude Code's", cat, onChange: sync,
-                            spec: { ...spec, model: "model", half: "effort" },
-                            rec: { model: init.model, half: init.effort } });
-        row("Agent", agent.node, init.unrecognised ? el("div", { class: "config-hint" },
-            ["The box's settings hold a value RS does not know; it is shown empty."]) : null);
-    }
+    const contexts = contextFields(b, onChange);
+    const sync = () => { contexts.paint(); showRoles(); onChange(); };
+    const init = b[b.agent] || {};
+    const spec = AGENT_ROLES.find((r) => r.id === "agent")[b.agent];
+    agent = agentPair({ agent: b.agent, label: AGENTS_BOX_LABELS[b.agent], cat, onChange: sync,
+                        contexts, role: "agent", spec: b.agent === "pi" ? spec : { ...spec, model: "model", half: "effort" },
+                        rec: { model: init.model, half: init.effort || init.thinking } });
+    row("Agent", agent.node, init.unrecognised || b.contexts_unread ? el("div", { class: "config-hint" },
+        ["Could not read all the box's agent settings."]) : null);
     if (b.mode_editable) {
         mode = agentChoice("mode", h.harness_mode || "none", sync);
         policy = agentChoice("policy", h.test_policy || TEST_POLICY_DEFAULT, sync);
         row(mode.title, mode.control);
         row(policy.title, policy.control);
         for (const r of AGENT_ROLES.filter((x) => x.type === "dev")) {
-            // A pi box has no Agent model in RS: its session's model is the last resort.
-            const spec = b.agent === "pi" && r.id === "doer"
-                ? { ...r.pi, empty: "the session's model" } : r[b.agent];
+            const spec = r[b.agent];
             if (!spec) continue;
-            const pair = agentPair({ agent: b.agent, spec, cat, onChange: sync,
+            const pair = agentPair({ agent: b.agent, spec, cat, onChange: sync, contexts, role: r.id,
                                      label: (b.agent === "pi" ? "pi's " : "Claude Code's ") + r.title,
                                      rec: { model: h[spec.model], half: h[spec.half] } });
             roles.push({ r, pair, node: row(r.title, pair.node) });
@@ -25683,12 +25773,13 @@ function boxAgentControls(b, cat, onChange) {
         const update = { payload: {}, reset: [] };
         const nh = { ...h };
         let count = 0, restarts = false;
-        const models = agent ? putPair(update, agent) : false;
+        if (contexts.put(update.payload)) count += 1;
+        const models = putPair(update, agent);
         if (models) {
             count += 1;
             // An effort goes with the model the box shows (its file may hold a
             // /model pick the record does not): the host checks the pair.
-            if (!update.payload.model && agent.value().model) update.payload.model = agent.value().model;
+            if (b.agent === "claude" && !update.payload.model && agent.value().model) update.payload.model = agent.value().model;
         }
         const choice = (c, field, none) => {
             if (!c || c.value() === (h[field] || none)) return;
@@ -25717,9 +25808,11 @@ function boxAgentControls(b, cat, onChange) {
             count, restarts, payload: updateBody(update),
             next: (out, modelOwed) => {
                 const next = restarts ? { harness: nh } : {};
+                if (update.payload.contexts && !modelOwed) next.contexts = { ...b.contexts, ...update.payload.contexts };
                 if (models && !modelOwed) {
                     const now = agent.value();
-                    next.claude = { model: now.model, effort: out.effort_dropped ? "" : now.half };
+                    if (b.agent === "pi") next.pi = { model: now.model, thinking: now.half };
+                    else next.claude = { model: now.model, effort: out.effort_dropped ? "" : now.half };
                 }
                 flipped.forEach((x) => {
                     const live = out[x.k.read] && typeof out[x.k.read] === "object" ? out[x.k.read] : null;
@@ -25731,7 +25824,7 @@ function boxAgentControls(b, cat, onChange) {
         };
     };
     showRoles();
-    return { nodes, agent, changes, problem: () => [agent, ...inMode().map((x) => x.pair)]
+    return { nodes, agent, changes, problem: () => contexts.problem() || [agent, ...inMode().map((x) => x.pair)]
         .map((p) => (p ? p.problem() : "")).find(Boolean) || "" };
 }
 

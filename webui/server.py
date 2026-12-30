@@ -2820,7 +2820,7 @@ async def broker_project_action_handler(request: web.Request) -> web.Response:
                       "pi_work_model", "pi_work_thinking",
                       # its subagents and checks switches
                       "subagents_switch", "checks_switch", "planner_switch",
-                      "agents", "pi_model", "pi_thinking", "reset",
+                      "agents", "pi_model", "pi_thinking", "contexts", "reset",
                       "harness_mode", "doer_model", "checker_model",
                       "pi_doer_model", "pi_doer_thinking",
                       "pi_checker_model", "pi_checker_thinking", "test_policy",
@@ -2965,6 +2965,8 @@ async def broker_box_add_handler(request: web.Request) -> web.Response:
             "repo": body.get("repo"), "ref": body.get("ref"),
             "setup": body.get("setup"), "branch": body.get("branch"),
             "model": body.get("model"), "effort": body.get("effort"),
+            "pi_model": body.get("pi_model"), "pi_thinking": body.get("pi_thinking"),
+            "contexts": body.get("contexts"),
             # The box's working mode and doer/checker models (lockstep with
             # BOX_ADD_WEBUI_FIELDS; dev boxes only, gated in box_add), and its
             # writing style (any box with an agent, gated in box_add too).
@@ -3054,7 +3056,7 @@ async def broker_box_settings_handler(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         body = {}
     args = {"project": project}
-    for k in ("name", "model", "effort", "reset", "harness_mode", "doer_model",
+    for k in ("name", "model", "effort", "pi_model", "pi_thinking", "contexts", "reset", "harness_mode", "doer_model",
               "checker_model", "pi_doer_model", "pi_doer_thinking",
               "pi_checker_model", "pi_checker_thinking", "test_policy", "style",
               "status_bar",
@@ -4200,6 +4202,8 @@ async def broker_dev_box_handler(request: web.Request) -> web.Response:
             "name": body.get("name"), "agent": body.get("agent"),
             "editor": bool(body.get("editor")), "branch": body.get("branch"),
             "model": body.get("model"), "effort": body.get("effort"),
+            "pi_model": body.get("pi_model"), "pi_thinking": body.get("pi_thinking"),
+            "contexts": body.get("contexts"),
             # The box's working mode and doer/checker models (lockstep with
             # DEV_BOX_WEBUI_FIELDS).
             **{f: body.get(f) for f in ("harness_mode", "doer_model", "checker_model",
@@ -4283,7 +4287,7 @@ async def broker_dev_project_handler(request: web.Request) -> web.Response:
             "user_effort": body.get("user_effort"),
             # pi's starting model + thinking level (the dialog's pi tab).
             "pi_model": body.get("pi_model"),
-            "pi_thinking": body.get("pi_thinking"),
+            "pi_thinking": body.get("pi_thinking"), "contexts": body.get("contexts"),
             # The working mode and the doer/checker models (lockstep with
             # DEV_PROJECT_WEBUI_FIELDS; this handler forwards by name).
             **{f: body.get(f) for f in ("harness_mode", "doer_model", "checker_model",

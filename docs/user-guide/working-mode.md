@@ -37,7 +37,7 @@ Pi or Claude Code cannot be removed from the project while a role runs on it; se
 
 A researcher or lab project that carries both agents has the same choice for its helpers: the Analyst, the Surveyor, the Referee and, in a lab project, the Editor. It is under **Agent settings** in the New Project window, and in the helper's row in the project's ⚙ → Agents. The Surveyor can be set to Claude Code only: pi has none of its own, and this choice gives a pi session one (a project that blocks the agent's own web search has no surveyor).
 
-**Doer and Checker under pi.** In a dev project or dev box, choose a provider, then one of its models and a thinking level for each role the mode uses. Clear the provider to inherit: the Checker takes the Doer's model and the Doer takes the Agent's (the session's in a pi box).
+**Doer and Checker under pi.** In a dev project or dev box, choose a provider, then one of its models and a thinking level for each role the mode uses. Clear the provider to inherit: the Checker takes the Doer's model and the Doer takes the Agent's.
 
 **Which model a subagent runs on.** A model you pick inside a session (`/model`) changes that session only. The subagents it launches, RS's own, the agent's built-in ones and yours, run on the first of these that is set:
 
@@ -45,7 +45,7 @@ A researcher or lab project that carries both agents has the same choice for its
 2. the Doer's model in the project's ⚙ window (Agents), or the box's;
 3. the Agent's model there. It is the saved one: a model picked in a session does not change it.
 
-Claude Code and pi each have their own Doer and Agent models. With neither set, a subagent runs on the model of the session that launches it; a pi box has no Agent model to set, so there the Doer's model decides alone. A change reaches new sessions and needs no restart, except that a box restarts when its Doer's model changes. This holds for every project with its own inner Docker and its boxes.
+Claude Code and pi each have their own Doer and Agent models. With neither set, a subagent runs on the model of the session that launches it. A change reaches new sessions and needs no restart, except that a box restarts when its Doer's model changes. This holds for every project with its own inner Docker and its boxes.
 
 **Test policy** — how much testing RS asks for:
 
