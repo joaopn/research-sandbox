@@ -27,9 +27,9 @@ The left rail lists your projects, with New Project, Services, Host and Settings
   The **Reviewer** at the top is one choice for the whole machine: an **account**, with a model. Claude Code is the default. The line above it says what is in use, and why when no review can start. **Apply** makes your choice the reviewer from the next review on. The **Accounts** button opens the page where accounts are added.
 
   - `claude code (OAUTH)` runs reviews on Claude Code, with a model and effort from the lists.
-  - `pi/<provider> (API)` runs them on pi, with a model of that provider written `provider/model`, for example `openrouter/z-ai/glm-5.3`, and a thinking level.
+  - `pi/<provider> (API)` or `pi/openai-codex (LOGIN)` runs them on pi, with a model of that provider written `provider/model`, for example `openrouter/z-ai/glm-5.3`, and a thinking level.
 
-  With pi, the diff under review is sent to that provider, private code included. Providers that need more than an API key are not supported. The whole diff has to fit the model: a model with a small context fails on a large one. A review that cannot run on the chosen account fails and says why; it never runs on another one instead.
+  With pi, the diff under review is sent to that provider, private code included. The whole diff has to fit the model: a model with a small context fails on a large one. A review that cannot run on the chosen account fails and says why; it never runs on another one instead.
 
   Each row shows the commit's id, title, where it stands on GitHub ("on GitHub", "not on GitHub yet" or "could not check GitHub") and its day. The id of a commit on GitHub is its id there, linked to GitHub. At its end is the review (click it to read it, or to run it again) or a **Review** button.
 
@@ -68,12 +68,14 @@ The left rail lists your projects, with New Project, Services, Host and Settings
 - **Accounts.** Services → Accounts holds what the security review and the search service sign their agents in with. You enter each account here once, and choose the one to use on Security review and under Search → Settings.
 
   - **Claude Code** (`claude code (OAUTH)`, one account): open a terminal tab of any project, run `claude setup-token` there, signed in to the Claude account the reviews and searches should use, and paste what it prints.
-  - **pi** (`pi/<provider> (API)`, one account per provider): type the provider, the part of pi's model before the first `/`, such as `openrouter`, and paste an API key of it. pi takes an API key only.
+  - **pi**: choose **API key** or **Account**. Type part of a provider name or ID to narrow the list from your pi download, then click a match or use the arrow keys and Enter. For **API key**, paste the key and click **Add**. You can keep one key per provider.
+  - **Account** supports OpenAI Codex. Turn on the runner, choose OpenAI Codex and click **Sign in**. Open the link, enter the code there and approve the request. Keep Accounts open until the account appears. Use **Cancel** to stop. Removing this sign-in also needs the runner on.
 
   Each account's row shows its state:
 
   - **ready**: searches and reviews start on it.
   - **refused**: the provider did not accept the token or key. Searches and reviews on the account fail until you replace it, or a test works.
+  - **sign in again**: click **Sign in again** on the account's row to renew the sign-in.
   - **limit reached**: the provider's limit is used up, with the provider's words and, when it is known, the time it ends. Searches and reviews on the account wait, and start by themselves at that time. When no time is shown, press **Resume** once the limit is over.
 
   Searches and reviews on another account are not affected, and none moves to another account.
@@ -194,7 +196,7 @@ The button at the right of the top bar is a quick switch: from a dark theme to *
 | Gitea, with its attachments and large files | Built images: they are built again from their commits |
 | Aldine's papers | Installed MCP packages: a restore installs them again |
 | The MCP servers, with their settings and data | The projects |
-| The accounts, with their tokens and keys, the search settings and the conversations | The projects' own keys: those of their agents to Gitea, and which MCP servers they may call |
+| The accounts, with their tokens and keys, the search settings and the conversations | The OpenAI Codex sign-in (sign in again after restore if needed). The projects' own keys: those of their agents to Gitea, and which MCP servers they may call |
 | The reviews | The search service's stealth browser: with its switch on, the next Update or Restart of the runner downloads it again |
 | RS's record of which project works on which repository | |
 

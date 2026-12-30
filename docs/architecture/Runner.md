@@ -72,7 +72,7 @@ Every job signs in with one [account](Accounts.md) and waits in that account's q
 | What happens | The jobs of that account |
 |---|---|
 | The provider's limit is reached | The job that met it fails. The waiting ones stay, and start when the limit ends or the operator presses **Resume** |
-| The provider refuses the token or key | The waiting ones fail, with the reason |
+| The provider refuses the token, key or sign-in | The waiting ones fail, with the reason |
 | The operator presses **Stop** on a job, under Services → Search → Activity | That job ends, waiting or running |
 | The runner restarts or is turned off | All end. The queue is kept in memory only |
 
@@ -83,18 +83,20 @@ Other accounts are not affected, and no job moves to another account. The states
 | | Search | Review |
 |---|---|---|
 | Containers | The agent's, and one for each browser tier switched on | The agent's |
-| Network | Its own, with its browsers and the web search engine; out through the router. A [VPN search](Search.md#the-vpn-exits) reaches sites through the exits only | Its own; out through the router. It needs only the model provider, but the router does not limit it to that: web ports are open to any public address |
+| Network | Its own, with its browsers and the web search engine; out through the router. A [VPN search](Search.md#the-vpn-exits) reaches sites through the exits only | No network for a Codex reviewer. Otherwise its own; out through the router. It needs only the model provider, but the router does not limit it to that: web ports are open to any public address |
 | Credential | Its account's, and the [provider API keys](Search.md#provider-api-keys) of scholarly databases | Its account's |
 | Files | An empty folder for what it saves, and the Agent KB's approved rules and starts, read-only | The prompt and the diff, read-only |
 | Tools | The search tools and its browsers; none of the agent's own | Claude Code: reading files. pi: none |
 | Time limit | One hour | 15 minutes |
 | Removed | When its result is collected or cleared | When it ends |
 
+For OpenAI Codex the job gets a socket for its model calls instead of a credential. A separate box runs pi's SDK and renews the sign-in. Its only connections out are through the runner to fixed provider destinations. See [Accounts](Accounts.md#where-credentials-are-kept-and-where-they-go).
+
 Both run as an ordinary user, with no capabilities and no way to gain privileges. Neither can reach a private address, the runner itself or another job. The time limit counts from the job's start, not from when it was asked.
 
 ## Backup and restore
 
-The [backup of the services](../user-guide/browser-ui.md#backup) holds everything in the "Kept" column above except the images, which a restore builds again, and the stealth browser, which the next Update or Restart of the runner downloads again when its switch is on. Copying it stops the runner for a moment, so searches end; a backup does not start while a review waits or runs. A restore of all services brings the runner back on or off, and search switched on or off, as the backup had them.
+The [backup of the services](../user-guide/browser-ui.md#backup) holds everything in the "Kept" column above except the Codex sign-in, the images, which a restore builds again, and the stealth browser, which the next Update or Restart of the runner downloads again when its switch is on. The sign-in stays in the runner's inner Docker store. Sign in again after restore if needed. Copying it stops the runner for a moment, so searches end; a backup does not start while a review waits or runs. A restore of all services brings the runner back on or off, and search switched on or off, as the backup had them.
 
 ## Design decisions
 

@@ -15,19 +15,21 @@ Projects and boxes do not use these accounts. Their agents are signed in inside 
 |---|---|---|---|
 | Claude Code | The long-lived token that `claude setup-token` prints, run in a terminal tab of any project | `claude code (OAUTH)` | One |
 | pi | An API key of a model provider | `pi/<provider> (API)`, for example `pi/openrouter (API)` | One per provider |
+| pi | OpenAI Codex sign-in | `pi/openai-codex (LOGIN)` | One |
 
 The provider is the part of a pi model before the first `/`. The label is the account's name on every page, in every message and in the terminal.
 
-pi takes an API key only, not a sign-in with a subscription. A key is one line of letters, digits and `. _ ~ + / = -`. Anything else is refused, because pi would run a key that starts with `!` as a command.
+RS reads the providers and their sign-in methods from its pi download, without network access. **API key** lists providers that accept a key. **Account** lists only sign-ins the runner supports: OpenAI Codex. A key is one line of letters, digits and `. _ ~ + / = -`. Anything else is refused, because pi would run a key that starts with `!` as a command.
 
 ## What uses them
 
 ```mermaid
 flowchart TD
-  operator["Operator"] -->|"token or API key, once"| page["Services → Accounts"]
+  operator["Operator"] -->|"token, key or sign-in"| page["Services → Accounts"]
   page --> broker["Broker"]
   broker --> store["Accounts on the host"]
   store -->|"every account"| runner["Runner"]
+  runner -->|"device sign-in"| pi["Separate pi box"]
   runner -->|"one account"| agent["Search agent"]
   runner -->|"one account"| review["Review container"]
 ```
@@ -54,13 +56,16 @@ Each account has a row:
 | **Resume** | Shown while the account is at a limit whose end is not known. It makes the account ready again, and its waiting searches and reviews start |
 | **Test** | Signs in with the account and makes one tiny model call: Claude's cheapest model, or for pi the model named beside the button |
 | **Replace** | Stores a new token or key over the old one. The account is ready again; its number of runs at once stays |
-| **Remove** | Deletes the account and its token or key, after a confirmation |
+| **Sign in again** | Starts a new device sign-in for OpenAI Codex |
+| **Remove** | Deletes the account and its credential, after a confirmation |
 
-**Add an account** is under the list. An account that is already there is not overwritten from it; its row has Replace. Saving does not try the token or key on the provider: Test does.
+**Add an account** is under the list. An account that is already there is not overwritten from it; use Replace or Sign in again on its row. Saving does not try the token or key on the provider: Test does.
 
 The runner makes the test, so Test needs it on. Its outcome goes into the runner's log, without the token, the key or what the model said.
 
-`research accounts list | set | at-once | resume | remove | test | delete-earlier` does the same from the host ([CLI reference](../user-guide/cli-reference.md#accounts-services--accounts)).
+For a sign-in the page shows a link and a code. The operator approves the code at OpenAI. The page checks the attempt with the runner until it finishes or the operator cancels. Only an authenticated check can complete the sign-in. Signing in, removing a sign-in and testing any account need the runner on.
+
+`research accounts list | set | login | at-once | resume | remove | test | delete-earlier` does the same from the host ([CLI reference](../user-guide/cli-reference.md#accounts-services--accounts)).
 
 ## The queue and the state of an account
 
@@ -72,6 +77,7 @@ The account's state says whether a search or review can start on it:
 |---|---|---|
 | ready | Nothing is known against it | Start in their turn |
 | refused | The provider did not accept the token or key | End as failed, with the reason. A new one does too |
+| sign in again | pi cannot use the sign-in | Fail until the operator signs in again |
 | limit reached | The provider's limit is reached. The row shows the provider's words and, when it is known, the time the limit ends | Wait. They start by themselves at that time; without a time, they wait until **Resume** |
 
 A state holds for its own account only: searches and reviews on another account go on. The one that met the refusal or the limit fails with the reason, and the ones already running are not stopped.
@@ -81,7 +87,7 @@ What a provider's answer means depends on the agent:
 | Agent | refused | limit reached |
 |---|---|---|
 | Claude Code | HTTP 401 or 403 | The subscription's usage limit. Claude Code normally names when it ends |
-| pi | The provider does not accept the key | HTTP 429 (too many requests), HTTP 402 (no credit left), or the used-up limit of an OpenRouter key. The end is known when the provider's answer names it |
+| pi | The provider does not accept the key or sign-in | HTTP 429 (too many requests), HTTP 402 (no credit left), or the used-up limit of an OpenRouter key. The end is known when the provider's answer names it |
 
 Any other error, such as an overloaded provider, fails that one search or review and leaves the state as it is. For Claude Code that includes a short "too many requests" that is not the usage limit. For pi, a short per-minute limit counts as a limit too, so when the answer names no time its searches and reviews wait until Resume.
 
@@ -89,7 +95,7 @@ These change the state:
 
 | What happens | The state becomes |
 |---|---|
-| A search, a review or a Test meets a refusal or a limit | refused, or limit reached |
+| A search, a review or a Test meets a refusal or a limit | refused (sign in again for Codex), or limit reached |
 | A Test works | ready |
 | The account is added or replaced, or Resume is pressed | ready |
 | The time a limit ends has passed | ready |
@@ -102,15 +108,17 @@ A search or review that started before the credential was replaced or Resume was
 
 | Place | What is there |
 |---|---|
-| The host, `services/search/accounts/` in RS's [data folder](../user-guide/on-disk.md#the-data-folder) | A list without credentials, and one file per account with its token or key. Not encrypted; only the operator's user can read them. The folder is mounted into no container but RS's own |
+| The host, `services/search/accounts/` in RS's [data folder](../user-guide/on-disk.md#the-data-folder) | A list without credentials, and one file per token or API key. Not encrypted; only the operator's user can read them. The folder is mounted into no container but RS's own |
 | The web interface | A token or key passes through it once, when it is saved. The page empties the field at every try and never shows a stored one |
-| The runner | The list and the tokens and keys of every account, in memory only. It gets them when it starts, and at once when an account is added, replaced or removed or its number of runs at once changes |
-| A search agent's container | The Claude token, or the API key of its model's provider. Never both, and no other provider's key |
-| A review's container | The credential of the review's account, and no other |
+| The runner | The list, Claude token and API keys in memory only. It gets them when it starts, and at once when an account is added, replaced or removed or its number of runs at once changes |
+| A search agent's container | Its Claude token, provider API key or a socket for its own model calls |
+| A review's container | Its own token, key or model socket, as for a search |
+
+For OpenAI Codex a separate box runs pi's SDK and keeps the sign-in in a volume in the runner's inner Docker store. pi renews it. Each job gets its own socket for model calls, never the sign-in or the socket used to manage it.
 
 RS never puts a credential on a command line, in an answer or in a log.
 
-Replacing or removing an account reaches the reviews and searches that start afterwards. One that is already running keeps what it started with. A search or review still waiting on a removed account ends as failed. Removing an account deletes the copy RS has; a leaked token or key is revoked at its provider.
+Replacing or removing an account reaches the reviews and searches that start afterwards. A running job keeps its token or key, but removing a Codex sign-in stops its model calls. A search or review still waiting on a removed account ends as failed. Removing an account deletes the copy RS has; a leaked token or key is revoked at its provider.
 
 When the list or a credential file on the host is damaged, it is not used, and the page says what is wrong and how to replace it. While one is damaged, the runner cannot be turned on or restarted.
 
@@ -124,7 +132,7 @@ The choice of agent and model made before accounts is kept. It is read as the ac
 
 ## In the backup
 
-The [backup of the services](../user-guide/browser-ui.md#backup) holds the accounts, with their tokens and keys, as a part of the runner.
+The [backup of the services](../user-guide/browser-ui.md#backup) holds the accounts, with their tokens and keys, as a part of the runner. It includes the Codex account row but not the sign-in. Sign in again after restore if needed.
 
 | Restore | What happens to the accounts |
 |---|---|
@@ -137,7 +145,7 @@ An account counts as service data. A machine that has one no longer offers the r
 
 **One list for every service.** A token or key is entered, tested, replaced and removed in one place, and each service only names the account it uses. The cost is that reviews and searches on the same account share its provider's limits.
 
-**One Claude account, and one account per provider for pi.** The agent, the provider and the kind of sign-in are the account's identity, so its label is enough to name it everywhere. The cost is that two keys of one provider cannot be kept side by side.
+**One Claude account, and one account per provider and method for pi.** The agent, the provider and the kind of sign-in are the account's identity, so its label is enough to name it everywhere. The cost is that two keys of one provider cannot be kept side by side.
 
 **A missing account refuses the run; no other account takes its place.** A silent replacement would hide which agent did the work, and it would decide which company sees the code or the questions. The cost is that work stops until the operator adds the account or chooses another.
 
@@ -147,7 +155,7 @@ An account counts as service data. A machine that has one no longer offers the r
 
 **The runner is the authority on the states.** It sees every search and review end, so it knows first. The host's list stands for it only while it is off. The cost is that a stop which does not read the states can lose the latest one.
 
-**A run gets one account's credential.** A review and a search both read untrusted text. Whatever that text makes an agent do, it can leak the credential of its own account at most. The runner itself holds all of them, because it starts the agents.
+**A run can use only its own account.** A review and a search both read untrusted text. Whatever that text makes an agent do, it can leak the credential of its own account at most. For Codex the job can make model calls but cannot read the sign-in.
 
 **Credentials are stored unencrypted, readable by the operator only.** RS has to use them with nobody at the keyboard. Whoever can read the operator's files on the host can read them.
 

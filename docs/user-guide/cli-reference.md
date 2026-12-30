@@ -160,13 +160,15 @@ accounts list [--json]             The accounts the security review and the sear
                                    the provider's words on a limit), runs at once and id; also the files with tokens and
                                    keys from before accounts
 accounts set claude                Add the Claude account, or replace its token (from `claude setup-token`)
-accounts set pi <provider>         Add pi's account of one provider, or replace its API key
+accounts set pi <provider>         Add or replace a key for a provider that the pi download offers for API keys
+accounts login openai-codex        Sign in or sign in again with pi. Open the link and enter the code; Ctrl+C cancels.
+                                   The runner must be on. Account id: pi-openai-codex-login
 accounts at-once <id> <N>          Change how many searches and reviews together run at once on an account (1 to 32)
 accounts resume <id>               Make an account whose limit was reached ready again; its waiting searches and reviews start
 accounts test <id> [--model provider/model]
                                    Sign in with an account, by one tiny model call; the runner has to be on. An
                                    account of pi's needs --model
-accounts remove <id>               Remove an account and its token or key
+accounts remove <id>               Remove an account and its credential (turn the runner on to remove a Codex sign-in)
 accounts delete-earlier            Delete the files with tokens and keys from before accounts, which RS does not read
 ```
 

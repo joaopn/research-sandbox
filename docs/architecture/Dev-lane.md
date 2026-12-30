@@ -101,7 +101,7 @@ Reviews run on one [account](Accounts.md), with a model and an effort or thinkin
 | | Claude Code | pi |
 |---|---|---|
 | Model | Picked from RS's list, with an effort | Any `provider/model`, with a thinking level |
-| Signs in with | The account `claude code (OAUTH)` | The account `pi/<provider> (API)` of the model's provider. No provider that needs more than a key |
+| Signs in with | The account `claude code (OAUTH)` | The model provider's `pi/<provider> (API)` account or `pi/openai-codex (LOGIN)` |
 | Reads the diff | With its file-reading tools | In its message, whole. It has no tools |
 
 The review's container is made as a search agent's is:
@@ -109,8 +109,8 @@ The review's container is made as a search agent's is:
 | | The review's container |
 |---|---|
 | Rights | An ordinary user, no capabilities, no way to gain privileges |
-| Network | One of its own. Its only way out is the router, under a locked project's rules; it has no route to Gitea |
-| Holds | The prompt and the diff, read-only, and the credential of its one account. Never a Gitea token |
+| Network | None for a Codex sign-in. Otherwise one of its own. Its only way out is the router, under a locked project's rules; it has no route to Gitea |
+| Holds | The prompt and the diff, read-only, and its account's token or key, or a socket for Codex model calls. Never a Gitea token |
 | Tools | Claude Code's tools that execute, write or use the network are denied; pi has none |
 | At the end | The container, its network and its volume are removed |
 
@@ -123,7 +123,7 @@ A review that fails says why. The common reasons:
 | Reason | What happened |
 |---|---|
 | The provider's limit | The account's limit was reached during the review. Reviews that still wait on the account wait for the limit to end |
-| A refused credential | The provider did not accept the account's token or key |
+| A refused credential | The provider did not accept the account's token, key or sign-in |
 | Stopped by the operator | Stop was pressed in Activity |
 | Cut off | The runner went away: Restart and Turn off end waiting and running reviews |
 
@@ -261,7 +261,7 @@ The commands are on [Container commands](Container-commands.md).
 
 **pi's reviewer has no tools and gets the whole diff in its message.** A diff is untrusted text and can carry instructions. A reviewer that can read files could be talked into copying its own key into the verdict; without tools, pi has nothing to read it with. The cost is that the diff must fit the model's context: a model with a small context fails on a large diff, and the review says that it failed.
 
-**A review gets the credential of its own account only.** pi's accounts are one per provider, and the model must be one of the account's provider, so no provider is ever sent another one's key. The cost is one account to add for each provider used. The rest is on [Accounts](Accounts.md#design-decisions).
+**A review uses its own account only.** pi's accounts are one per provider and method, and the model must be one of the account's provider, so no provider is ever sent another one's key. The cost is one account to add for each provider used. The rest is on [Accounts](Accounts.md#design-decisions).
 
 **Reviews run on the runner.** Why they share it with searches, and what that costs, is on [Runner](Runner.md#design-decisions).
 

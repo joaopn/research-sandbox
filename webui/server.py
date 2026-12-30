@@ -3442,6 +3442,20 @@ async def broker_account_providers_handler(request: web.Request) -> web.Response
     return web.json_response(body, status=status)
 
 
+async def broker_account_login_handler(request: web.Request) -> web.Response:
+    if not origin_ok(request):
+        return web.Response(status=403, text="origin rejected")
+    body = await _search_body(request)
+    action = body.get("action")
+    if body.get("provider") != "openai-codex" or action not in ("start", "status", "cancel"):
+        return web.Response(status=400)
+    args = {"provider": body["provider"], "action": action}
+    if action != "start":
+        args["attempt"] = body.get("attempt")
+    status, reply = await _relay(request, "account_login", args)
+    return web.json_response(reply, status=status, headers={"Cache-Control": "no-store"})
+
+
 async def broker_dev_reviewer_handler(request: web.Request) -> web.Response:
     """GET /broker/dev/reviewer — the account that reviews, its model and
     effort, what keeps a review from starting, and the models Claude Code offers."""
@@ -7375,6 +7389,7 @@ def main() -> None:
     app.router.add_get("/broker/offline/{project}", broker_offline_handler)
     app.router.add_get("/broker/accounts", broker_accounts_handler)
     app.router.add_get("/broker/accounts/providers", broker_account_providers_handler)
+    app.router.add_post("/broker/accounts/login", broker_account_login_handler)
     app.router.add_post("/broker/accounts/set",
                         _search_fields_post("account_set", _ACCOUNT_SET_FIELDS))
     app.router.add_post("/broker/accounts/at-once",

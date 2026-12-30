@@ -11204,7 +11204,7 @@ function devGiteaBar(view, g) {
 
 // ---- the accounts (Services → Accounts) ------------------------------------
 // What the security review and the search service sign their agents in with:
-// the long-lived Claude token, and one API key per model provider for pi. A
+// the long-lived Claude token, pi provider keys and pi sign-ins. A
 // credential is a secret: it goes from its field into one POST body and is
 // never put back on the page, and the field is emptied at every try. An
 // account's name is always the host's `label`.
@@ -11221,9 +11221,8 @@ const ACCOUNTS_TOKEN_HINT =
     "Claude Code takes a token: open a terminal tab of any project, run claude " +
     "setup-token there, signed in to the Claude account the reviews and searches " +
     "should use, and paste what it prints here.";
-const ACCOUNTS_KEY_HINT =
-    "pi takes an API key of a provider, which is the part of pi's model before the " +
-    "first /, e.g. openrouter.";
+// As in the CLI, poll the runner once a second to show the code promptly.
+const ACCOUNT_LOGIN_POLL_MS = 1000;
 const ACCOUNTS_EARLIER_TEXT =
     "These files hold copies of tokens and keys from before there were accounts. " +
     "They are no longer used:";
@@ -11337,6 +11336,7 @@ function accountAtOnce(view, a, max) {
 // One account's row. Returns {row, model}: `model` is pi's field for the model
 // a test calls, null for Claude Code.
 function accountRow(view, a, max, flash) {
+    const login = a.kind === "login";
     const stateEl = el("span", {}, []);
     // Shown while the account is at a limit whose end is not known.
     const resume = el("button", {
@@ -11372,29 +11372,34 @@ function accountRow(view, a, max, flash) {
     const test = el("button", { class: "btn-small" }, ["Test"]);
     test.onclick = async () => {
         test.disabled = true;
+        if (login) replace.disabled = true;
         say("Testing the sign-in…");
         const r = await accountPost(view, "test",
             model ? { id: a.id, model: model.value.trim() } : { id: a.id }, say);
         test.disabled = false;
+        if (login) replace.disabled = false;
         if (!r) return;
         // A test that worked, was refused or met a limit is the account's state
         // on the host too.
-        if (r.ok || r.refused) paintState(r.ok ? "ready" : "refused", null);
+        if (r.ok || r.refused) paintState(r.ok ? "ready" : login ? "sign_in_again" : "refused", null);
         else if (r.limit) paintState("limit", r.limit);
         const said = String(r.text || "");
         say(r.ok ? "The sign-in works." : said.charAt(0).toUpperCase() + said.slice(1),
             r.ok ? "ok" : "bad");
     };
 
-    const what = ACCOUNT_SECRET[a.harness];
-    const secret = accountSecretInput(`new ${what} for ${a.label}`);
-    secret.placeholder = `paste a new ${what}`;
-    const replace = el("button", { class: "btn-small" }, ["Replace"]);
-    replace.onclick = () => accountStore(view, a.harness, a.provider, secret, replace, say,
-                                         `The ${what} is replaced.`);
-    secret.onkeydown = (ev) => { if (ev.key === "Enter") replace.onclick(); };
-
+    const what = login ? "sign-in" : ACCOUNT_SECRET[a.harness];
+    const replace = el("button", { class: "btn-small" }, [login ? "Sign in again" : "Replace"]);
     const remove = el("button", { class: "btn-small" }, ["Remove"]);
+    const secret = login ? null : accountSecretInput(`new ${what} for ${a.label}`);
+    if (login) {
+        replace.onclick = () => accountLogin(view, a.provider, line, say, [replace, remove, test, resume]);
+    } else {
+        secret.placeholder = `paste a new ${what}`;
+        replace.onclick = () => accountStore(view, a.harness, a.provider, secret, replace, say,
+                                             `The ${what} is replaced.`);
+        secret.onkeydown = (ev) => { if (ev.key === "Enter") replace.onclick(); };
+    }
     remove.onclick = () => mcpConfirmDialog(view, {
         title: `Remove ${a.label}`,
         text: `The stored ${what} is deleted. Reviews and searches that use this account `
@@ -11441,46 +11446,206 @@ async function accountsPrefillModels(fields) {
     }
 }
 
-// Add: the harness (Claude Code only while it has no account), for pi the
-// provider, and the credential. An account there is already is left alone.
+// Returning to a project hides the Services page without detaching it.
+function accountsShowing(node) {
+    return node.isConnected && state.hostPage === "services" && servicesActiveTab === "accounts";
+}
+
+// Only a status request completes a sign-in. Never poll after leaving Accounts.
+async function accountLogin(view, provider, line, say, controls) {
+    const cancel = el("button", { class: "btn-small" }, ["Cancel"]);
+    cancel.onclick = () => { cancel.disabled = true; };
+    controls.forEach((c) => { c.disabled = true; });
+    say("Starting sign-in… ");
+    line.appendChild(cancel);
+    let attempt, shown;
+    try {
+        for (;;) {
+            const action = !attempt ? "start" : accountsShowing(line) && !cancel.disabled ? "status" : "cancel";
+            const { status, body } = await mcpPost("/broker/accounts/login", { provider, action, attempt });
+            const r = status === 200 && body.ok && body.result;
+            if (!r) {
+                if (!accountsShowing(line)) return;
+                if (status === 401) renderMgmtLogin(view, view.__rsRender || renderAccountsInto);
+                else say(status === 200 ? mgmtErrText(body) : "Connection failed.", "bad");
+                return;
+            }
+            attempt = r.attempt;
+            if (r.state === "ready") {
+                if (accountsShowing(line)) {
+                    accountsFlash = { id: r.id, text: "Signed in." };
+                    rerenderView(view);
+                }
+                return;
+            }
+            if (r.state === "cancelled") return say("Sign-in cancelled.");
+            if (action === "cancel" || (r.state !== "pending" && r.state !== "starting")) {
+                return say("Sign-in failed. Try again.", "bad");
+            }
+            if (!accountsShowing(line) || cancel.disabled) continue;
+            if (r.state === "pending" && shown !== r.code) {
+                shown = r.code;
+                line.replaceChildren(el("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" },
+                    ["Go to OpenAI"]), " and enter ", el("code", {}, [shown]), " ", cancel);
+            }
+            await opSleep(ACCOUNT_LOGIN_POLL_MS);
+        }
+    } finally {
+        if (!accountsShowing(line)) say("");
+        controls.forEach((c) => { c.disabled = false; });
+    }
+}
+
+// The text filters the list; only a choice from that list supplies an ID.
+function piProviderPicker() {
+    const input = el("input", { type: "text", class: "searchsvc-input searchsvc-input-wide",
+        autocomplete: "off", spellcheck: "false", placeholder: "Find a provider…",
+        "aria-label": "provider", role: "combobox", "aria-autocomplete": "list",
+        "aria-controls": "pi-providers", "aria-expanded": "false" });
+    const list = el("div", { id: "pi-providers", role: "listbox", class: "accounts-providers" });
+    let choices = [], selected, active;
+    const close = () => {
+        list.hidden = true;
+        input.setAttribute("aria-expanded", "false");
+        input.removeAttribute("aria-activedescendant");
+    };
+    const highlight = (option) => {
+        if (active) active.setAttribute("aria-selected", "false");
+        active = option;
+        if (!option) return;
+        option.setAttribute("aria-selected", "true");
+        input.setAttribute("aria-activedescendant", option.id);
+        option.scrollIntoView({ block: "nearest" });
+    };
+    const open = () => {
+        const query = selected ? "" : input.value.trim().toLowerCase();
+        let current;
+        list.replaceChildren();
+        for (const p of choices) {
+            const label = `${p.name} (${p.id})`;
+            if (!label.toLowerCase().includes(query)) continue;
+            const option = el("div", { role: "option", id: `pi-provider-${p.id}` }, [label]);
+            option.onmousedown = (e) => e.preventDefault(); // keep focus on the input
+            option.onclick = () => { selected = p; input.value = label; input.select(); close(); };
+            if (p === selected) current = option;
+            list.appendChild(option);
+        }
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        highlight(current || list.firstElementChild);
+        if (!active) {
+            input.removeAttribute("aria-activedescendant");
+            list.textContent = "No matching providers.";
+        }
+    };
+    input.onfocus = () => { input.select(); open(); };
+    input.onclick = () => { if (list.hidden) open(); };
+    input.onblur = close;
+    input.oninput = () => { selected = null; open(); };
+    input.onkeydown = (e) => {
+        if (e.key === "Escape") close();
+        else if (e.key === "Enter" && !list.hidden && active) active.click();
+        else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            if (list.hidden) open();
+            else if (active) highlight((e.key === "ArrowDown"
+                ? active.nextElementSibling : active.previousElementSibling) || active);
+        } else return;
+        e.preventDefault();
+    };
+    close();
+    return {
+        input, cell: searchCell("provider", el("div", { class: "accounts-provider" }, [input, list])),
+        value: () => selected?.id,
+        reset(providers) {
+            close();
+            choices = providers;
+            selected = null;
+            input.value = "";
+            input.disabled = !choices.length;
+        },
+    };
+}
+
+// Add: the harness (Claude Code only while it has no account), method and provider.
 function accountsAddSection(view, accounts) {
     const agentS = el("select", { class: "searchsvc-input", "aria-label": "agent" },
         Object.entries(SEARCH_AGENT_NAMES)
             .filter(([id]) => id !== "claude" || !accounts.some((a) => a.harness === "claude"))
             .map(([id, name]) => el("option", { value: id }, [name])));
-    const provider = el("input", { type: "text", class: "searchsvc-input", spellcheck: "false",
-                                   placeholder: "openrouter", "aria-label": "provider" });
+    const provider = piProviderPicker();
     const secret = accountSecretInput("token or API key");
-    const providerCell = searchCell("provider", provider);
-    const showAgent = () => {
-        providerCell.style.display = agentS.value === "pi" ? "" : "none";
-        secret.placeholder = `paste the ${ACCOUNT_SECRET[agentS.value]}`;
-    };
-    agentS.onchange = showAgent;
-    showAgent();
+    const secretCell = searchCell("token or API key", secret);
+    const tokenHint = el("div", { class: "mgmt-settings-hint" }, [ACCOUNTS_TOKEN_HINT]);
     const { line, say } = accountLine();
-    const add = el("button", { class: "btn-small" }, ["Add"]);
+    const add = el("button", { class: "btn-small" });
+    const api = el("input", { type: "radio", name: "pi-method", value: "api", checked: "" });
+    const login = el("input", { type: "radio", name: "pi-method", value: "login" });
+    const method = el("div", { class: "accounts-act" }, [
+        el("label", {}, [api, " API key"]), el("label", {}, [login, " Account"]),
+    ]);
+    let providers, loading = false;
+    const signingIn = () => agentS.value === "pi" && login.checked;
+    const showAgent = async () => {
+        const pi = agentS.value === "pi";
+        method.style.display = provider.cell.style.display = pi ? "" : "none";
+        tokenHint.style.display = pi ? "none" : "";
+        secretCell.style.display = signingIn() ? "none" : "";
+        secret.placeholder = `paste the ${ACCOUNT_SECRET[agentS.value]}`;
+        secret.value = "";
+        add.textContent = signingIn() ? "Sign in" : "Add";
+        add.disabled = pi;
+        provider.reset([]);
+        say("");
+        if (!pi) return;
+        if (!providers) {
+            say("Loading providers…");
+            if (loading) return;
+            loading = true;
+            const { status, body } = await searchGet("/broker/accounts/providers");
+            loading = false;
+            if (!accountsShowing(line) || agentS.value !== "pi") return;
+            if (status === 401) return renderMgmtLogin(view, view.__rsRender || renderAccountsInto);
+            if (status !== 200 || !body.ok || !body.result) {
+                say(status === 200 ? mgmtErrText(body) : "Connection failed.", "bad");
+                return;
+            }
+            providers = body.result.providers;
+        }
+        const choices = providers.filter((p) => signingIn() ? p.login && p.id === "openai-codex" : p.api);
+        provider.reset(choices);
+        add.disabled = !choices.length;
+        say(choices.length ? "" : "No providers support this method.");
+    };
+    agentS.onchange = api.onchange = login.onchange = showAgent;
+    showAgent();
     add.onclick = () => {
         const harness = agentS.value;
-        const name = harness === "pi" ? provider.value.trim() : undefined;
-        const there = accounts.find((a) => a.harness === harness
-                                           && (harness === "claude" || a.provider === name));
+        if (add.disabled) return;
+        const name = harness === "pi" ? provider.value() : undefined;
+        if (harness === "pi" && !name) {
+            secret.value = "";
+            say("Choose a provider from the list.", "bad");
+            return;
+        }
+        const there = accounts.find((a) => a.harness === harness && (harness === "claude"
+            || (a.provider === name && a.kind === (signingIn() ? "login" : "api"))));
         if (there) {
             secret.value = "";
-            say(`${there.label} is already there: use Replace on its row.`, "bad");
-            return undefined;
+            say(`${there.label} is already there: use ${signingIn() ? "Sign in again" : "Replace"} on its row.`, "bad");
+            return;
         }
-        return accountStore(view, harness, name, secret, add, say, "The account is added.");
+        if (signingIn()) return accountLogin(view, name, line, say, [agentS, api, login, provider.input, add]);
+        agentS.disabled = api.disabled = login.disabled = true;
+        return accountStore(view, harness, name, secret, add, say, "The account is added.")
+            .finally(() => { agentS.disabled = api.disabled = login.disabled = false; });
     };
     secret.onkeydown = (ev) => { if (ev.key === "Enter") add.onclick(); };
     return el("div", { class: "mgmt-infra" }, [
         el("h3", { class: "mgmt-infra-title" }, ["Add an account"]),
         el("div", { class: "mgmt-row mgmt-infra-row searchsvc-form" }, [
-            searchCell("agent", agentS), providerCell,
-            searchCell("token or API key", secret), add, line,
+            searchCell("agent", agentS), method, provider.cell, secretCell, add, line,
         ]),
-        el("div", { class: "mgmt-settings-hint" }, [ACCOUNTS_TOKEN_HINT]),
-        el("div", { class: "mgmt-settings-hint" }, [ACCOUNTS_KEY_HINT]),
+        tokenHint,
     ]);
 }
 
@@ -11528,7 +11693,7 @@ async function renderAccountsInto(view) {
     view.innerHTML = "";
     view.appendChild(el("div", { class: "mgmt-loading" }, ["Loading the accounts…"]));
     const { status, body } = await searchGet("/broker/accounts");
-    if (!view.isConnected) return undefined;
+    if (!accountsShowing(view)) return undefined;
     const redirect = mgmtStatusRedirect(view, status, view.__rsRender || renderAccountsInto);
     if (redirect) return redirect();
     if (status !== 200) return renderMgmtUnavailable(view);
