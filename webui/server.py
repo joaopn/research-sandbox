@@ -3436,6 +3436,12 @@ async def broker_accounts_handler(request: web.Request) -> web.Response:
     return web.json_response(body, status=status)
 
 
+async def broker_account_providers_handler(request: web.Request) -> web.Response:
+    """GET /broker/accounts/providers — pi's providers and their sign-in methods."""
+    status, body = await _relay(request, "account_providers")
+    return web.json_response(body, status=status)
+
+
 async def broker_dev_reviewer_handler(request: web.Request) -> web.Response:
     """GET /broker/dev/reviewer — the account that reviews, its model and
     effort, what keeps a review from starting, and the models Claude Code offers."""
@@ -7368,6 +7374,7 @@ def main() -> None:
     app.router.add_post("/broker/research/reader", broker_research_reader_handler)
     app.router.add_get("/broker/offline/{project}", broker_offline_handler)
     app.router.add_get("/broker/accounts", broker_accounts_handler)
+    app.router.add_get("/broker/accounts/providers", broker_account_providers_handler)
     app.router.add_post("/broker/accounts/set",
                         _search_fields_post("account_set", _ACCOUNT_SET_FIELDS))
     app.router.add_post("/broker/accounts/at-once",

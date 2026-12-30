@@ -105,6 +105,31 @@ class ListDamaged(AccountError):
     pass
 
 
+# Only the SDK's public provider metadata, independent of signed-in models.
+PI_PROVIDERS = """
+const runtime = await ModelRuntime.create({allowModelNetwork: false});
+console.log(JSON.stringify(runtime.getProviders().map(({id, name, auth}) => ({
+    id, name, api: Boolean(auth?.apiKey?.login), login: Boolean(auth?.oauth)
+}))));
+"""
+
+
+def pi_providers(raw: str) -> list[dict]:
+    """The downloaded pi's catalog. Never use it to validate stored records."""
+    try:
+        rows = json.loads(raw)
+    except (ValueError, RecursionError):
+        rows = None
+    if not isinstance(rows, list) or not rows or not all(
+            isinstance(p, dict) and set(p) == {"id", "name", "api", "login"}
+            and identity_problem("pi", p["id"]) is None
+            and isinstance(p["name"], str) and p["name"]
+            and isinstance(p["api"], bool) and isinstance(p["login"], bool)
+            for p in rows):
+        raise AccountError("The pi provider list is unavailable. Check the pi download.")
+    return rows
+
+
 # --- what an account is ------------------------------------------------------------
 
 def account_id(harness: str, provider: str, kind: str) -> str:

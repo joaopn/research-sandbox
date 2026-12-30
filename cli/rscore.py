@@ -32971,6 +32971,22 @@ def _account_credential(harness: str, provider: str) -> str:
     return credential
 
 
+def account_providers(deadline: float | None = None) -> dict:
+    """Ask the runner's pi download directly, even with the runner off.
+    Only the distribution is mounted. Import the SDK, not the launcher that
+    loads agent settings and extensions."""
+    dist = agent_dist_path("pi") / "local/share/pi-agent"
+    script = f'import {{ModelRuntime}} from "{_PI_NPM_PACKAGE}";\n' + accounts.PI_PROVIDERS
+    r = _mcp_docker(["docker", "run", "--rm", "--pull", "never", "--network", "none",
+                     "--user", "research", "--mount", f"type=bind,src={dist},dst=/opt/pi,readonly",
+                     "--workdir", "/opt/pi/pi/lib", "--entrypoint", "/opt/pi/node/bin/node",
+                     MINIMAL_BASE_IMAGE, "--input-type=module", "-e", script], deadline)
+    try:
+        return {"providers": accounts.pi_providers(r.stdout if r.returncode == 0 else "")}
+    except accounts.AccountError as e:
+        raise ValidationError(str(e)) from None
+
+
 def account_list(deadline: float | None = None) -> dict:
     """The accounts (accounts.public_view), with the states a running search
     service holds, the numbers at once a page offers, and which files of the
@@ -33000,6 +33016,10 @@ def account_set(req: AccountSetRequest, *, blocking: bool = True,
     it to a running search service, which takes the account as ready again. It
     is not tried on the provider: Test does that."""
     deadline = _mcp_deadline() if deadline is None and not blocking else deadline
+    if req.harness == "pi":
+        providers = account_providers(deadline)["providers"]
+        if not any(p["id"] == req.provider and p["api"] for p in providers):
+            raise ValidationError("Choose a pi provider that accepts an API key.")
     try:
         with accounts.lock(blocking):
             aid = accounts.store(req.harness, req.provider, req.credential)
