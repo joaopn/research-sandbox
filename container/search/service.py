@@ -89,6 +89,7 @@ import contextlib
 import copy
 import errno
 import hashlib
+import http.client
 import ipaddress
 import itertools
 import json
@@ -96,6 +97,9 @@ import math
 import os
 import re
 import secrets
+import select
+import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -146,7 +150,7 @@ PI_KEYS_VERSION = 1
 ACCOUNTS_PATH = os.path.join(RUN_DIR, "accounts.json")
 ACCOUNTS_VERSION = 1
 ACCOUNT_STATES = ("ready", "refused", "limit", "sign_in_again")    # accounts.STATES
-ACCOUNT_ID_RE = re.compile(r"\A(?:claude-anthropic-oauth|pi-[A-Za-z0-9._-]+-api)\Z")
+ACCOUNT_ID_RE = re.compile(r"\A(?:claude-anthropic-oauth|pi-[A-Za-z0-9._-]+-api|pi-openai-codex-login)\Z")
 NO_SUCH_ACCOUNT = "the runner was not handed that account"
 DELIVERED = ("accounts.json", "settings.json", "claude.env", "vpn.json", "provider-keys.env",
              "pi-keys.json")
@@ -888,6 +892,9 @@ def read_settings() -> dict | None:
             return None
         if (s["pi_model"] or s["agent"] == PI) and not all(s["pi_model"].partition("/")):
             return None                         # not `provider/model`
+        kind = s.setdefault("account_kind", "api" if s["agent"] == PI else "oauth")
+        if not valid_kind(s["agent"], pi_provider(s["pi_model"]), kind):
+            return None
         r = data.get("recent")
         if isinstance(r, bool) or not isinstance(r, int) or not 0 <= r <= RECENT_MAX:
             data["recent"] = DEFAULT_RECENT     # missing (an older host) or bad
@@ -1013,33 +1020,41 @@ def keys_note(providers: list, server: str) -> str:
             + abouts)
 
 
-def account_id(agent: str, provider: str = "") -> str:
+def valid_kind(agent: str, provider: str, kind: str) -> bool:
+    if agent == PI:
+        return kind == "api" or (kind == "login" and provider == LOGIN_PROVIDER)
+    return agent == CLAUDE and kind == "oauth"
+
+
+def account_id(agent: str, provider: str = "", kind: str = "api") -> str:
     """The id of the operator's account an agent signs in with
     (cli/accounts.py account_id — MIRROR)."""
-    return f"pi-{provider}-api" if agent == PI else "claude-anthropic-oauth"
+    return f"pi-{provider}-{kind}" if agent == PI else "claude-anthropic-oauth"
 
 
-def account_label(agent: str, provider: str = "") -> str:
+def account_label(agent: str, provider: str = "", kind: str = "api") -> str:
     """The name of that account (cli/accounts.py label — MIRROR)."""
-    return f"pi/{provider} (API)" if agent == PI else "claude code (OAUTH)"
+    return f"pi/{provider} ({kind.upper()})" if agent == PI else "claude code (OAUTH)"
 
 
-def no_account(agent: str, provider: str = "") -> str:
+def no_account(agent: str, provider: str = "", kind: str = "api") -> str:
     """Why an agent without its account does not run."""
-    return (f"the runner has no account {account_label(agent, provider)}: the "
+    return (f"the runner has no account {account_label(agent, provider, kind)}: the "
             "operator adds it under Services → Accounts")
 
 
-def account_refused(agent: str, provider: str = "") -> str:
+def account_refused(agent: str, provider: str = "", kind: str = "api") -> str:
     """Why a job that waited on an account whose credential was refused ends."""
+    if kind == "login":
+        return LOGIN_AGAIN
     return ("the provider refused the credential of the account "
-            f"{account_label(agent, provider)}, so nothing starts on it: the operator replaces "
+            f"{account_label(agent, provider, kind)}, so nothing starts on it: the operator replaces "
             "the credential, or tests it again, under Services → Accounts")
 
 
-def limit_reached(agent: str, provider: str, said: str) -> str:
+def limit_reached(agent: str, provider: str, said: str, kind: str = "api") -> str:
     """Why a run that met its account's limit failed."""
-    return (f"the limit of the account {account_label(agent, provider)} is reached. "
+    return (f"the limit of the account {account_label(agent, provider, kind)} is reached. "
             f"{AGENT_SHOWN[agent]} said: {said or 'nothing'}")
 
 
@@ -1117,14 +1132,136 @@ def agent_dist_problem(agent: str) -> str | None:
     return f"the {AGENT_SHOWN[agent]} download is missing on the host"
 
 
+# --- pi's account sign-in and job sockets -----------------------------------------
+
+LOGIN_PROVIDER = "openai-codex"
+LOGIN_ACCOUNT = "pi-openai-codex-login"
+LOGIN_BOX = "rs-pi-openai-codex"
+LOGIN_DIR = os.path.join(RUN_DIR, "codex")
+LOGIN_CONTROL = os.path.join(LOGIN_DIR, "control.sock")
+LOGIN_UNAVAILABLE = "The runner could not start pi. Check the pi download under Host → Software."
+LOGIN_AGAIN = "Sign in to OpenAI Codex again under Services → Accounts."
+_login_lock = threading.Lock()
+
+
+class _ProviderPipe(socketserver.BaseRequestHandler):
+    """One fixed HTTPS destination per Unix socket. The sign-in box has no
+    network; its SDK terminates TLS. Neither a job nor pi can supply a target."""
+
+    def handle(self) -> None:
+        try:
+            address = socket.gethostbyname(self.server.provider_host)
+            if not ipaddress.ip_address(address).is_global:
+                return
+            with socket.create_connection((address, 443)) as upstream:
+                peers = {self.request: upstream, upstream: self.request}
+                while True:
+                    for source in select.select(list(peers), [], [])[0]:
+                        piece = source.recv(PIECE)
+                        if not piece:
+                            return
+                        peers[source].sendall(piece)
+        except OSError:
+            return  # the SDK sees a closed connection
+
+
+def _login_pipes() -> None:
+    # /run starts empty at every runner start. Only the box mounts this folder.
+    os.makedirs(LOGIN_DIR, mode=0o700, exist_ok=True)
+    os.chown(LOGIN_DIR, AGENT_UID, -1)
+    for name, host in (("auth", "auth.openai.com"), ("model", "chatgpt.com")):
+        path = os.path.join(LOGIN_DIR, name + ".sock")
+        server = socketserver.ThreadingUnixStreamServer(path, _ProviderPipe)
+        server.provider_host = host
+        server.daemon_threads = True
+        os.chown(path, AGENT_UID, -1)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def _login_box() -> None:
+    """Recreate on demand from the staged image. Only the named inner volume
+    survives a runner restart or replacement, in its kept Docker store."""
+    state, _ = container_state(LOGIN_BOX)
+    if state == "running":
+        return
+    if state == "stopped":
+        docker("rm", LOGIN_BOX)
+    if not os.path.isdir(LOGIN_DIR):
+        _login_pipes()
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(LOGIN_CONTROL)
+    r = docker("run", "-d", "--name", LOGIN_BOX, "--pull", "never", "--network", "none",
+               "--add-host", "auth.openai.com:127.0.0.2", "--add-host", "chatgpt.com:127.0.0.3",
+               "--log-driver", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+               "--user", RUN_AS, "-v", f"{AGENT_DIST[PI]}:/opt/pi:ro",
+               "-v", f"{LOGIN_BOX}:/search", "-v", f"{LOGIN_DIR}:/relay",
+               "--entrypoint", "/opt/pi/local/share/pi-agent/node/bin/node", AGENT_IMAGE,
+               "/opt/rs-search-agent/pi_login.mjs")
+    if r.returncode != 0:
+        raise ToolRefusal(LOGIN_UNAVAILABLE)
+    deadline = time.monotonic() + ADMIN_CALL_S
+    while not os.path.exists(LOGIN_CONTROL):
+        if time.monotonic() >= deadline or container_state(LOGIN_BOX)[0] != "running":
+            raise ToolRefusal(LOGIN_UNAVAILABLE)
+        time.sleep(START_CHECK_S)
+
+
+def login_command(action: str, **fields) -> dict:
+    """A runner-only request, never sent over a job's inference socket."""
+    with taking(_login_lock):
+        if action == "remove":
+            for args in (("rm", "-f", LOGIN_BOX), ("volume", "rm", LOGIN_BOX)):
+                r = docker(*args)
+                if r.returncode and not _not_there(r):
+                    raise ToolRefusal("The runner could not remove the sign-in. Try again.")
+            return {"ok": True}
+        try:
+            if action != "close":
+                _login_box()
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(ADMIN_CALL_S)
+                sock.connect(LOGIN_CONTROL)
+                client = http.client.HTTPConnection("localhost")
+                client.sock = sock
+                client.request("POST", "/", json.dumps({"action": action, **fields}))
+                response = client.getresponse()
+                if response.status == 200:
+                    result = json.loads(response.read(DELIVERY_MAX_BYTES))
+                    if isinstance(result, dict):
+                        return result
+        except (OSError, ValueError, RecursionError, http.client.HTTPException):
+            pass
+        raise ToolRefusal(LOGIN_UNAVAILABLE)
+
+
+def login_job(sid: str, model: str, effort: str) -> None:
+    if pi_provider(model) != LOGIN_PROVIDER or LOGIN_ACCOUNT not in (read_accounts() or {}):
+        raise ToolRefusal(LOGIN_AGAIN)
+    # The runner supplies all call options. As for review submission, allow
+    # the whole escaped diff and prompt, even on a job with no tools.
+    out = login_command("open", sid=sid, model=model.partition("/")[2], effort=effort,
+                        maxBytes=REVIEW_BODY_MAX_BYTES)
+    if out.get("ok") is not True:
+        raise ToolRefusal(LOGIN_UNAVAILABLE)
+
+
+def close_login_job(sid: str) -> None:
+    with contextlib.suppress(ToolRefusal):
+        login_command("close", sid=sid)
+
+
 @contextlib.contextmanager
-def agent_sign_in(sid: str, key: str | None):
+def agent_sign_in(sid: str, key: str | None, kind: str):
     """The docker arguments that hand a search's agent its sign-in, for the
     one docker call made inside the `with`: through an env file the docker
     client reads, never on a command line. Claude's (`key` None) is the token
     file the host delivered; pi's is written here for this search with the one
     key it gets (RUN_DIR: a tmpfs only root reads) and removed as soon as the
     call returned, also when it failed."""
+    if kind == "login":
+        yield ["--mount", f"type=bind,src={LOGIN_DIR}/{sid}.sock,dst=/run/pi.sock,readonly",
+               "-e", "RS_SEARCH_LOGIN=1", "-e", "RS_SEARCH_PI_KEY=rs-login"]
+        return
     if key is None:
         yield ["--env-file", TOKEN_PATH]
         return
@@ -2553,13 +2690,14 @@ class Searches:
         return settings
 
     def _enqueue(self, sid: str, kind: str, project: str, agent: str, model: str, effort: str,
-                 **job) -> None:
+                 account_kind: str, **job) -> None:
         """Under the lock: a new job in the table and at the end of the one
         queue, and its thread. `job` is what its kind adds; `question` (what
         the view shows it by), `prompt` (what its agent is asked),
         `searcher`, `vpn` and `conversation` are there for every kind."""
         self.table[sid] = {
-            "id": sid, "kind": kind, "account": account_id(agent, pi_provider(model)),
+            "id": sid, "kind": kind, "account": account_id(agent, pi_provider(model), account_kind),
+            "account_kind": account_kind,
             "project": project, "agent": agent, "model": model, "effort": effort, **job,
             "state": "queued", "submitted_at": time.time(),
             "started_at": None, "finished_at": None, "outcome": None,
@@ -2577,7 +2715,8 @@ class Searches:
         s = settings["searcher"]
         model, effort = ((s["pi_model"], s["pi_thinking"]) if s["agent"] == PI
                          else (s["model"], s["effort"]))
-        self._enqueue(sid, "search", project, s["agent"], model, effort, consumer=consumer,
+        self._enqueue(sid, "search", project, s["agent"], model, effort, s["account_kind"],
+                      consumer=consumer,
                       question=question, prompt=prompt, conversation=conversation,
                       searcher=s["name"], tiers=dict(s["tiers"]), vpn=vpn,
                       contact=settings["contact"], tries_per_exit=settings["tries_per_exit"])
@@ -2586,12 +2725,12 @@ class Searches:
     # --- the host's security reviews ---
 
     def review_submit(self, agent: str, model: str, effort: str, project: str, target: str,
-                      title: str, prompt: str, diff: str) -> dict:
+                      title: str, prompt: str, diff: str, account_kind: str) -> dict:
         """Queue a review of `diff` for `project`; `target` and `title` say
         what it reviews."""
         sid = secrets.token_hex(8)
         with self.lock:
-            self._enqueue(sid, "review", project, agent, model, effort, target=target,
+            self._enqueue(sid, "review", project, agent, model, effort, account_kind, target=target,
                           question=title, prompt=prompt, diff=diff, told_ahead=None,
                           searcher="", vpn=False, conversation=None)
         log(f"submit review {sid} for {project}")
@@ -3055,7 +3194,7 @@ class Searches:
                        "has_report": e["report"] is not None} for e in self.recent]
         return {"searches": [
             {"id": r["id"], "kind": r["kind"], "project": r["project"], **asked(r),
-             "account": account_label(r["agent"], pi_provider(r["model"])),
+             "account": account_label(r["agent"], pi_provider(r["model"]), r["account_kind"]),
              "limit": self._held(r, states),
              "state": r["state"], **self._times(r), "tokens": r["stream"].tokens(),
              **r["stream"].metrics()}
@@ -3263,10 +3402,11 @@ class Searches:
                 if sid not in self.queue:
                     return False
                 rec = self.table[sid]
-                account, signs_in = rec["account"], (rec["agent"], pi_provider(rec["model"]))
+                account = rec["account"]
+                signs_in = rec["agent"], pi_provider(rec["model"]), rec["account_kind"]
                 state = self._account_states().get(account, {}).get("state")
                 at_once = account_at_once(account)
-                if at_once is None or state == "refused":
+                if at_once is None or state in ("refused", "sign_in_again"):
                     reason = (no_account if at_once is None else account_refused)(*signs_in)
                     self._end_waiting(rec, reason)
                     break
@@ -3312,11 +3452,18 @@ class Searches:
             rec = dict(self.table[sid])
         run = run_review if rec["kind"] == "review" else run_search
         try:
+            if rec["account_kind"] == "login":
+                login_job(sid, rec["model"], rec["effort"])
             state, outcome = run(rec, lambda: self._set_running(sid),
                                  lambda: self._stopped(sid))
+        except ToolRefusal as e:
+            state, outcome = "failed", {"reason": str(e)}
         except Exception as e:  # noqa: BLE001 — a job never takes the service down
             state, outcome = "failed", {"reason": f"the service failed to run the {rec['kind']} "
                                                   f"({type(e).__name__})"}
+        finally:
+            if rec["account_kind"] == "login":
+                close_login_job(sid)
         self._finish(rec, state, outcome)
 
     def _set_running(self, sid: str) -> None:
@@ -4840,24 +4987,28 @@ def token_refused(agent: dict) -> bool:
     return any(m in agent["text"].lower() for m in _SIGN_IN_MARKERS)
 
 
-def pi_failure(agent: dict, model: str) -> str:
+def pi_failure(agent: dict, model: str, kind: str) -> str:
     """Why a run of pi's failed (`agent`: _pi_agent_end), for the operator."""
     provider, said = pi_provider(model), agent["text"] or "nothing"
     if agent.get("no_answer"):
         return f"pi could not start on the model {model}. pi said: {said}"
     if agent.get("limit"):
-        return limit_reached(PI, provider, agent["limit"]["text"])
+        return limit_reached(PI, provider, agent["limit"]["text"], kind)
     if pi_key_refused(agent):
+        if kind == "login":
+            return LOGIN_AGAIN
         return (f"{provider} refused the API key of the account {account_label(PI, provider)} "
                 f"(replace it under Services → Accounts). pi said: {said}")
     return f"the call to the model {model} ended with an error. pi said: {said}"
 
 
 def agent_ready(rec: dict) -> tuple[str | None, str | None]:
-    """What a job's agent needs to run, read now: (pi's API key, None for
+    """What a job's agent needs to run, read now: (pi's key or placeholder, None for
     Claude Code; why the job cannot run, None when it can)."""
     key = None
-    if rec["agent"] == PI:
+    if rec["account_kind"] == "login":
+        key = "rs-login"
+    elif rec["agent"] == PI:
         key, problem = pi_key(pi_provider(rec["model"]))
         if problem:
             return None, problem
@@ -4899,7 +5050,8 @@ def run_agent(rec: dict, key: str | None, started, stopped,
     refused = not limit and (bool(agent.get("is_error")) and pi_key_refused(agent)
                              if pi else token_refused(agent))
     if (limit or refused) and not (was_stopped or timed_out):
-        SEARCHES.set_account(rec["account"], "limit" if limit else "refused", limit,
+        refusal = "sign_in_again" if rec["account_kind"] == "login" else "refused"
+        SEARCHES.set_account(rec["account"], "limit" if limit else refusal, limit,
                              run_started=rec["started_at"])
     with contextlib.suppress(ValueError):
         agent["exit_code"] = int(w.stdout.decode().strip())
@@ -4913,7 +5065,7 @@ def agent_failure(rec: dict, agent: dict, refused: bool, who: str) -> str | None
     if not agent.get("is_error"):
         return None
     if rec["agent"] == PI:
-        return pi_failure(agent, rec["model"])
+        return pi_failure(agent, rec["model"], rec["account_kind"])
     if agent.get("limit"):
         return limit_reached(CLAUDE, "", agent["limit"]["text"])
     if refused:
@@ -4944,7 +5096,8 @@ def _run_review(rec: dict, key: str | None, started, stopped) -> tuple[str, dict
     sid, agent_id = rec["id"], rec["agent"]
     name = SEARCH_PREFIX + sid
     labels = ["--label", f"{ID_LABEL}={sid}", "--label", f"{PROJECT_LABEL}={rec['project']}"]
-    for what in ("volume", "network"):
+    login = rec["account_kind"] == "login"
+    for what in (("volume",) if login else ("volume", "network")):
         r = docker(what, "create", *labels, name)
         if r.returncode != 0:
             return "failed", {"reason": f"the review's {what} could not be created "
@@ -4955,11 +5108,10 @@ def _run_review(rec: dict, key: str | None, started, stopped) -> tuple[str, dict
         return "failed", {"reason": f"the review's volume could not be prepared ({problem})"}
     if stopped():
         return "failed", {"reason": STOPPED_REVIEW}
-    # Hardened as a search's container (run_search), on a network of its own:
-    # it reaches its model provider, and nothing private.
-    with agent_sign_in(sid, key) as sign_in:
+    # A login reviewer needs only its job socket, no network.
+    with agent_sign_in(sid, key, rec["account_kind"]) as sign_in:
         r = docker("run", "-d", "--name", name, *labels,
-                   "--network", name, "--restart", "no",
+                   "--network", "none" if login else name, "--restart", "no",
                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                    "--user", RUN_AS,
                    *sign_in,
@@ -5199,7 +5351,7 @@ def _run_search(rec: dict, start: Start, started, stopped) -> tuple[str, dict]:
     # this command line.
     agent_nets = ([exit_net_name(sid, r["n"]) for r in ran] + [out_net_name(sid)] if vpn
                   else [name, sx])
-    with agent_sign_in(sid, key) as sign_in:
+    with agent_sign_in(sid, key, rec["account_kind"]) as sign_in:
         r = docker("create", "--name", name, *labels,
                    "--network", agent_nets[0], "--restart", "no",
                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -5294,13 +5446,13 @@ def _run_search(rec: dict, start: Start, started, stopped) -> tuple[str, dict]:
     return "failed", outcome
 
 
-def sign_in_test(agent_id: str, model: str) -> dict:
+def sign_in_test(agent_id: str, model: str, kind: str) -> dict:
     """The operator's Test of one account: one throwaway agent container makes
     one minimal call, hardened like a search's and on a network of its own,
     both named and labelled as a search (so a crash leaves nothing
     remove_leftovers misses) and removed afterwards. It never enters the
     searches table. Claude Code calls its cheapest model with the token; pi
-    calls `model` with the key of its provider. In the answer, `refused`: the
+    calls `model` with the selected key or login. In the answer, `refused`: the
     provider did not accept the credential; `limit`: the account's limit is
     reached ({"text", "until"}, else None)."""
     shown = AGENT_SHOWN[agent_id]
@@ -5308,7 +5460,9 @@ def sign_in_test(agent_id: str, model: str) -> dict:
     def failed(text: str, *, refused: bool = False, limit: dict | None = None) -> dict:
         return {"ok": False, "refused": refused, "limit": limit, "text": text}
     key = None
-    if agent_id == PI:
+    if kind == "login":
+        key = "rs-login"
+    elif agent_id == PI:
         key, problem = pi_key(pi_provider(model))
         if problem:
             log("sign-in test: no API key to use for pi's provider")
@@ -5339,16 +5493,21 @@ def sign_in_test(agent_id: str, model: str) -> dict:
                   "--tools", "", "--strict-mcp-config",
                   "--output-format", "stream-json", "--verbose"]
     try:
-        r = docker("network", "create", *labels, name)
-        if r.returncode != 0:
-            log("sign-in test: its network could not be created")
-            return failed(f"the test's network could not be created ({first_line(r)})")
-        # Hardened as a search's container (run_search).
-        with agent_sign_in(sid, key) as sign_in:
+        if kind != "login":
+            r = docker("network", "create", *labels, name)
+            if r.returncode != 0:
+                log("sign-in test: its network could not be created")
+                return failed(f"the test's network could not be created ({first_line(r)})")
+        else:
+            try:
+                login_job(sid, model, "off")
+            except ToolRefusal as e:
+                return failed(str(e))
+        with agent_sign_in(sid, key, kind) as sign_in:
             r = docker("run", "-d", "--name", name, *labels,
-                       "--network", name, "--restart", "no",
+                       "--network", "none" if kind == "login" else name, "--restart", "no",
                        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                       "--user", "1000:1000",
+                       "--user", RUN_AS,
                        *sign_in,
                        "-v", f"{AGENT_DIST[agent_id]}:{AGENT_MOUNT[agent_id]}:ro",
                        *launch)
@@ -5372,6 +5531,8 @@ def sign_in_test(agent_id: str, model: str) -> dict:
             return failed(f"{who} did not answer within {SIGN_IN_TEST_S} seconds, so the "
                           "sign-in could not be tested; testing again retries")
     finally:
+        if kind == "login":
+            close_login_job(sid)
         problems = remove_search(sid)
         if problems:
             log(f"sign-in test {sid}: {'; '.join(problems)}")
@@ -5384,11 +5545,11 @@ def sign_in_test(agent_id: str, model: str) -> dict:
                          if agent_id == PI else "the sign-in works")}
     if agent.get("limit"):
         log("sign-in test: the account's limit is reached")
-        return failed(limit_reached(agent_id, pi_provider(model), agent["limit"]["text"]),
+        return failed(limit_reached(agent_id, pi_provider(model), agent["limit"]["text"], kind),
                       limit=agent["limit"])
     if agent_id == PI:
         log("sign-in test: the test call on pi ended with an error")
-        return failed(pi_failure(agent, model), refused=pi_key_refused(agent))
+        return failed(pi_failure(agent, model, kind), refused=pi_key_refused(agent))
     if token_refused(agent):
         log("sign-in test: the token was refused")
         return failed("the stored token was refused: Claude did not accept it as a sign-in "
@@ -5702,8 +5863,29 @@ class Handler(BaseHTTPRequestHandler):
         except ToolRefusal as e:
             return self._json(422, {"error": str(e)})
 
+    def _login(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+            data = json.loads(self.rfile.read(length)) if 0 < length <= DELIVERY_MAX_BYTES else None
+            if not isinstance(data, dict):
+                raise ValueError
+            action, attempt = data.get("action"), data.get("attempt")
+            if (action not in ("start", "status", "cancel", "commit", "remove")
+                    or not isinstance(attempt, str)):
+                raise ValueError
+            if action == "start":
+                attempt = secrets.token_hex(16)
+            elif action != "remove" and not re.fullmatch(r"[a-f0-9]{32}", attempt):
+                raise ValueError
+            out = login_command(action, attempt=attempt)
+        except (ValueError, RecursionError):
+            return self._json(422, {"error": "Invalid sign-in request."})
+        except ToolRefusal as e:
+            return self._json(422, {"error": str(e)})
+        return self._json(200, out)
+
     def _test(self) -> None:
-        """POST /admin/test: {"harness", "provider", "model"} as the host sends
+        """POST /admin/test: {"harness", "provider", "model", "account_kind"} as the host sends
         it: one of the operator's accounts, and for pi a model of its provider
         ("" for Claude Code). What it shows is the account's state from then on.
         A refusal is 422 with its text."""
@@ -5716,17 +5898,19 @@ class Handler(BaseHTTPRequestHandler):
                     if 0 <= length <= DELIVERY_MAX_BYTES else None)
         except (ValueError, RecursionError):
             body = None
-        if not (isinstance(body, dict) and set(body) == {"harness", "provider", "model"}
+        if not (isinstance(body, dict) and set(body) == {"harness", "provider", "model", "account_kind"}
                 and all(isinstance(v, str) for v in body.values())
-                and body["harness"] in AGENTS
+                and valid_kind(body["harness"], body["provider"], body["account_kind"])
                 and (pi_provider(body["model"]) == body["provider"]
                      if body["harness"] == PI else not body["model"])):
             return self._json(422, {"error": "the request did not arrive as RS sends it"})
-        out = sign_in_test(body["harness"], body["model"])
-        state = ("ready" if out["ok"] else "refused" if out["refused"]
+        kind = body["account_kind"]
+        out = sign_in_test(body["harness"], body["model"], kind)
+        refusal = "sign_in_again" if kind == "login" else "refused"
+        state = ("ready" if out["ok"] else refusal if out["refused"]
                  else "limit" if out["limit"] else None)
         if state:
-            SEARCHES.set_account(account_id(body["harness"], body["provider"]), state,
+            SEARCHES.set_account(account_id(body["harness"], body["provider"], kind), state,
                                  out["limit"])
         return self._json(200, out)
 
@@ -5746,11 +5930,12 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             body = None
         fields = ({"harness", "provider", "model", "effort", "project", "target", "title",
-                   "prompt", "diff"} if what == "submit" else {"id", "seen"})
+                   "prompt", "diff", "account_kind"} if what == "submit" else {"id", "seen"})
         ok = (isinstance(body, dict) and set(body) == fields
               and all(isinstance(v, str) for v in body.values()))
         if ok and what == "submit":
-            ok = (body["harness"] in AGENTS and bool(body["model"])
+            ok = (valid_kind(body["harness"], body["provider"], body["account_kind"])
+                  and bool(body["model"])
                   and (body["harness"] != PI or (pi_provider(body["model"]) == body["provider"]
                                                  and body["effort"] in PI_THINKING)))
         elif ok:
@@ -5767,7 +5952,7 @@ class Handler(BaseHTTPRequestHandler):
                                              f"{QUESTION_MAX_CHARS} characters"})
         return self._json(200, SEARCHES.review_submit(
             body["harness"], body["model"], body["effort"], body["project"], body["target"],
-            body["title"], body["prompt"], body["diff"]))
+            body["title"], body["prompt"], body["diff"], body["account_kind"]))
 
     def _kb(self, what: str) -> None:
         """POST /admin/kb/<what>: one Agent KB request, its body as the host
@@ -5819,6 +6004,8 @@ class Handler(BaseHTTPRequestHandler):
     def _admin(self, path: str, post: bool) -> None:
         if not self._local():
             return self._json(404, {"error": "not found"})
+        if path == "/admin/login" and post:
+            return self._login()
         if path == "/admin/status":
             st, _labels = container_state(SEARXNG_CONTAINER)
             return self._json(200, {
@@ -5916,6 +6103,8 @@ def serve() -> None:
     SEARCHES.load_conversations()
     KB.load()
     remove_leftovers()
+    if container_state(LOGIN_BOX)[0] != "absent":
+        docker("rm", "-f", LOGIN_BOX)  # its sockets and agent image belong to the previous boot
     state, _labels = container_state(SEARXNG_CONTAINER)
     if state != "absent":
         docker("rm", "-f", SEARXNG_CONTAINER)        # a fresh one, fresh settings
@@ -5974,7 +6163,7 @@ _ADMIN_ROUTES = {"status": ("status", True), "ensure": ("ensure", False),
                  "vpn": ("vpn", True), "vpn-apply": ("vpn/apply", False),
                  "vpn-renew": ("vpn/apply", False),
                  "clear": ("clear", False), "list": ("list", True), "test": ("test", False),
-                 "account-ready": ("account-ready", False),
+                 "login": ("login", False), "account-ready": ("account-ready", False),
                  "review-submit": ("review/submit", False), "review-wait": ("review/wait", False),
                  "view": ("view", True), "report": ("report", True), "stop": ("stop", False),
                  "ask": ("ask", False), "conversations": ("conversations", True),
@@ -5988,7 +6177,7 @@ _ADMIN_ROUTES = {"status": ("status", True), "ensure": ("ensure", False),
                  "kb-forget": ("kb/forget", False), "kb-clear": ("kb/clear", False)}
 # The requests whose body arrives on stdin, with its bound: no site name, id
 # or rule text ever rides this command line.
-_ADMIN_BODY_MAX = {"ask": ASK_BODY_MAX_BYTES, "test": DELIVERY_MAX_BYTES,
+_ADMIN_BODY_MAX = {"login": DELIVERY_MAX_BYTES, "ask": ASK_BODY_MAX_BYTES, "test": DELIVERY_MAX_BYTES,
                    "review-submit": REVIEW_BODY_MAX_BYTES, "review-wait": DELIVERY_MAX_BYTES,
                    **{w: KB_BODY_MAX_BYTES for w in ("kb-site", "kb-approve", "kb-reject",
                                                      "kb-rule-edit", "kb-rule-remove",

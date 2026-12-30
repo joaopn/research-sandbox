@@ -1979,6 +1979,29 @@ def cmd_accounts_list(args: argparse.Namespace) -> None:
         die(out["error"])
 
 
+# Show the device code promptly. Only the local runner is polled here; pi
+# observes the provider's own polling interval.
+LOGIN_POLL_S = 1
+
+
+def cmd_accounts_login(args: argparse.Namespace) -> None:
+    out = _call(rscore.account_login, args.provider, "start")
+    shown = None
+    try:
+        while out["state"] in ("starting", "pending"):
+            if out.get("code") != shown:
+                shown = out["code"]
+                print(f"Open {out['url']} and enter {shown}", flush=True)
+            time.sleep(LOGIN_POLL_S)
+            out = _call(rscore.account_login, args.provider, "status", out["attempt"])
+    except KeyboardInterrupt:
+        _call(rscore.account_login, args.provider, "cancel", out["attempt"])
+        die("Sign-in cancelled.")
+    if out["state"] != "ready":
+        die("Sign-in did not finish. Try signing in again.")
+    print(f"Signed in: {out['id']}")
+
+
 def cmd_accounts_set(args: argparse.Namespace) -> None:
     """Add an account or replace its credential: from stdin (piped) or a hidden
     prompt — never argv."""
@@ -3593,6 +3616,9 @@ def build_parser() -> argparse.ArgumentParser:
     acl = acc_sub.add_parser("list", help="each account with its state, number at once and id")
     acl.add_argument("--json", action="store_true")
     acl.set_defaults(func=cmd_accounts_list)
+    login = acc_sub.add_parser("login", help="sign in to a pi account with a device code")
+    login.add_argument("provider", choices=[accounts.LOGIN_PROVIDER])
+    login.set_defaults(func=cmd_accounts_login)
     acs = acc_sub.add_parser("set", help="add an account or replace its credential (stdin or "
                                          "hidden prompt, never argv)")
     acs.add_argument("harness", choices=accounts.HARNESSES)

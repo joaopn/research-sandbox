@@ -26,8 +26,8 @@
 # the browser tools denied on every browser server it lists, whatever the
 # server is named), handed over as they are.
 #
-# pi signs in with the API key of its model's provider (RS_SEARCH_PI_KEY, from
-# an env file too), written into pi's own folder and taken out of the
+# pi gets an API key from an env file, or a placeholder for a login job
+# (RS_SEARCH_PI_KEY), written into pi's own folder and taken out of the
 # environment before pi starts, so that no tool server inherits it. With
 # RS_SEARCH_SIGN_IN_TEST set (the service's Test: a prompt), pi makes that one
 # call, without tools, and no search runs. With RS_SEARCH_JOB=review the job is
@@ -74,10 +74,16 @@ with os.fdopen(fd, "w") as f:
         unset RS_SEARCH_PI_KEY
         # No start-up network call but the model's, and no telemetry.
         export PI_OFFLINE=1 PI_TELEMETRY=0
+        # Only login jobs have the runner's private model socket. The key
+        # above is then a placeholder, never a provider credential.
+        set --
+        if [ -n "${RS_SEARCH_LOGIN:-}" ]; then
+            set -- -e "$AGENT_DIR/pi_relay.ts"
+        fi
         if [ -n "${RS_SEARCH_SIGN_IN_TEST:-}" ]; then
             exec "$PI" --mode json -p "$RS_SEARCH_SIGN_IN_TEST" \
                 --model "$RS_SEARCH_MODEL" --thinking off \
-                --no-session --no-tools --no-extensions --no-skills \
+                --no-session --no-tools --no-extensions "$@" --no-skills \
                 --no-prompt-templates --no-context-files --no-approve \
                 < /dev/null
         fi ;;
@@ -87,7 +93,7 @@ with os.fdopen(fd, "w") as f:
 esac
 
 if [ "${RS_SEARCH_JOB:-}" = review ]; then
-    exec /bin/sh "$AGENT_DIR/review.sh"
+    exec /bin/sh "$AGENT_DIR/review.sh" "$@"
 fi
 
 : "${RS_SEARCH_QUESTION:?}"
@@ -141,9 +147,7 @@ for s in servers.values():
 with open(os.path.join(os.environ["PI_CODING_AGENT_DIR"], "mcp.json"), "x") as f:
     json.dump({"mcpServers": servers}, f)'
     if [ -n "${RS_SEARCH_EFFORT:-}" ]; then
-        set -- --thinking "$RS_SEARCH_EFFORT"
-    else
-        set --
+        set -- "$@" --thinking "$RS_SEARCH_EFFORT"
     fi
     # No tool, extension, skill or context file but RS's: the tool servers'
     # client (pi's own) and RS's hooks around their calls.

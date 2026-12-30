@@ -535,7 +535,7 @@ _RESTORE_GATED_VERBS = frozenset({
     "mcp_server_list_reset", "mcp_wire", "mcp_grants_reset",
     # The accounts' store is among the search service's state files, the
     # reviewer's choice among Gitea's.
-    "account_set", "account_at_once", "account_remove", "account_resume", "account_test",
+    "account_login", "account_set", "account_at_once", "account_remove", "account_resume", "account_test",
     "reviewer_set",
 })
 
@@ -1032,6 +1032,11 @@ def _verb_account_list(_args: dict, _progress=None) -> dict:
 
 def _verb_account_providers(_args: dict, _progress=None) -> dict:
     return rscore.account_providers(rscore._mcp_deadline())
+
+
+def _verb_account_login(args: dict, _progress=None) -> dict:
+    return rscore.account_login(args.get("provider"), args.get("action"), args.get("attempt", ""),
+                                blocking=False, deadline=rscore._mcp_deadline())
 
 
 def _verb_account_set(args: dict, _progress=None) -> dict:
@@ -2492,6 +2497,7 @@ VERBS = {
     "reviewer_set": _verb_reviewer_set,
     "account_providers": _verb_account_providers,
     "account_list": _verb_account_list,
+    "account_login": _verb_account_login,
     "account_set": _verb_account_set,
     "account_at_once": _verb_account_at_once,
     "account_remove": _verb_account_remove,

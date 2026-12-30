@@ -44,7 +44,8 @@ settings, the token, both kinds of keys and (while the VPN version is on) the
 exits reach the service over a `docker exec` stdin, into a tmpfs only root in
 the service reads, at every start and at every change; each exit's
 configuration goes on from there only to that exit's VPN gateway, over stdin
-again.
+again. A pi login stays in a separate container on the runner; its agents
+get only a private socket for model calls.
 
 The lifecycle (on / off / status / resume at `research start`) lives in
 rscore; this module decides names, the container's exact shape, and the
@@ -699,6 +700,7 @@ def service_settings(data: dict[str, Any], agent: str) -> dict[str, Any]:
     return {"version": SETTINGS_VERSION,
             "searcher": {"name": s["name"], "agent": agent, "model": model, "effort": effort,
                          "pi_model": pi_model, "pi_thinking": pi_thinking,
+                         "account_kind": s["account"].rpartition("-")[2],
                          "tiers": dict(s["tiers"])},
             "contact": data["contact"] or GENERIC_CONTACT, "recent": data["recent"],
             "vpn": data["vpn"], "tries_per_exit": data["tries_per_exit"],

@@ -14,9 +14,7 @@ cd /work
 
 if [ "${RS_SEARCH_AGENT:-claude}" = pi ]; then
     if [ -n "${RS_SEARCH_EFFORT:-}" ]; then
-        set -- --thinking "$RS_SEARCH_EFFORT"
-    else
-        set --
+        set -- "$@" --thinking "$RS_SEARCH_EFFORT"
     fi
     # No tools: a hostile diff has no file read to misuse.
     exec /opt/pi/local/bin/pi --mode json -p --model "$RS_SEARCH_MODEL" "$@" \

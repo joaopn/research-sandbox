@@ -30998,7 +30998,7 @@ def _account_choice_problem(account: Any, model: Any, effort: Any) -> str | None
     problem = accounts.id_problem(account)
     if problem:
         return problem
-    harness, provider, _kind = accounts.split_id(account)
+    harness, provider, kind = accounts.split_id(account)
     if harness == "claude":
         return _search_model_ok(model, effort)
     if not PI_MODEL_RE.match(model):
@@ -31006,7 +31006,7 @@ def _account_choice_problem(account: Any, model: Any, effort: Any) -> str | None
                 "openrouter/z-ai/glm-5.3")
     if search.pi_provider(model) != provider:
         return (f"the model {model} is not of the provider of the account "
-                f"{accounts.label(harness, provider)}; it must start with {provider}/")
+                f"{accounts.label(harness, provider, kind)}; it must start with {provider}/")
     if effort and effort not in PI_THINKING_LEVELS:
         return (f"pi thinking level {effort!r} is not one of "
                 f"{', '.join(PI_THINKING_LEVELS)}")
@@ -31885,7 +31885,7 @@ def search_status(deadline: float | None = None) -> dict:
         harness, provider, kind = accounts.split_id(aid)
         out["account"] = {"id": aid, "label": accounts.label(harness, provider, kind),
                           "problem": ""}
-        _account_credential(harness, provider)
+        _require_account(harness, provider, kind)
     except search.SearchError as e:
         errors.append(str(e))
     except ValidationError as e:
@@ -32960,15 +32960,17 @@ class AccountTestRequest:
         return cls(id=_account_id_arg(kw), model=model)
 
 
-def _account_credential(harness: str, provider: str) -> str:
-    """The credential of the account a run needs, or why there is none."""
+def _require_account(harness: str, provider: str, kind: str) -> None:
+    """Require the selected account. A login has no credential on the host."""
     try:
+        if kind == "login":
+            accounts.find(accounts.account_id(harness, provider, kind))
+            return
         credential = accounts.credential_for(harness, provider)
     except accounts.AccountError as e:
         raise ValidationError(str(e)) from None
     if credential is None:
         raise ValidationError(accounts.MISSING.format(label=accounts.label(harness, provider)))
-    return credential
 
 
 def account_providers(deadline: float | None = None) -> dict:
@@ -33031,6 +33033,58 @@ def account_set(req: AccountSetRequest, *, blocking: bool = True,
     return {"id": aid, "label": accounts.label(req.harness, req.provider), **out}
 
 
+def _login_request(action: str, attempt: str, deadline: float) -> dict:
+    how, out = _search_ask(["login"], deadline,
+                           body=json.dumps({"action": action, "attempt": attempt}),
+                           unknown="Restart the runner under Services → Runner to sign in.")
+    if how == "refused":
+        raise _search_refusal(out, SEARCH_NO_ANSWER)
+    return _search_reply_dict(out)
+
+
+def account_login(provider: str, action: str, attempt: str = "", *, blocking: bool = True,
+                  deadline: float | None = None) -> dict:
+    """One device sign-in. Only an authenticated poll completes it; never send
+    SDK results or provider errors through the broker."""
+    deadline = _mcp_deadline() if deadline is None else deadline
+    if provider != accounts.LOGIN_PROVIDER or action not in ("start", "status", "cancel") or not (
+            isinstance(attempt, str) and (attempt == "" if action == "start" else
+                                         re.fullmatch(r"[a-f0-9]{32}", attempt))):
+        raise ValidationError("Choose a supported pi account to sign in.")
+    if action == "start":
+        providers = account_providers(deadline)["providers"]
+        if not any(p["id"] == provider and p["login"] for p in providers):
+            raise ValidationError("This pi download does not offer OpenAI Codex sign-in.")
+    try:
+        accounts.read()  # refuse a damaged list before authorizing a replacement
+        result = _login_request(action, attempt, deadline)
+        state, number = result.get("state"), result.get("attempt")
+        if state not in ("starting", "pending", "authorized", "cancelled", "failed") or not (
+                isinstance(number, str) and re.fullmatch(r"[a-f0-9]{32}", number)
+                and (not attempt or number == attempt)):
+            raise ValidationError(SEARCH_BAD_ANSWER)
+        out = {"state": state, "attempt": number}
+        if state == "pending":
+            code = result.get("code")
+            if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9-]+", code):
+                raise ValidationError(SEARCH_BAD_ANSWER)
+            out.update(url="https://auth.openai.com/codex/device", code=code)
+        elif state == "authorized":
+            if action != "status":
+                raise ValidationError(SEARCH_BAD_ANSWER)
+            committed = _login_request("commit", attempt, deadline)
+            if committed.get("state") != "ready" or committed.get("attempt") != attempt:
+                raise ValidationError("Sign-in expired. Try again.")
+            with accounts.lock(blocking):
+                accounts.store_login()
+            _search_deliver(deadline)
+            _search_account_ready(accounts.LOGIN_ID, deadline)
+            out.update(state="ready", id=accounts.LOGIN_ID)
+        return out
+    except (accounts.AccountError, search.SearchError) as e:
+        raise ValidationError(str(e)) from None
+
+
 def account_at_once(req: AccountAtOnceRequest, *, blocking: bool = True,
                     deadline: float | None = None) -> dict:
     """Change how many run at once on one account, in a running search service
@@ -33050,6 +33104,9 @@ def account_remove(req: AccountIdRequest, *, blocking: bool = True,
     """Remove one account with its credential, from a running search service too."""
     deadline = _mcp_deadline() if deadline is None and not blocking else deadline
     try:
+        if req.id == accounts.LOGIN_ID:
+            accounts.find(req.id)
+            _login_request("remove", "", deadline or _mcp_deadline())
         with accounts.lock(blocking):
             accounts.remove(req.id)
         out = _search_deliver_if_running(deadline)
@@ -33090,15 +33147,16 @@ def account_test(req: AccountTestRequest, *, blocking: bool = True,
     except accounts.AccountError as e:
         raise ValidationError(str(e)) from None
     harness, provider = account["harness"], account["provider"]
-    name = accounts.label(harness, provider)
+    kind = account["kind"]
+    name = accounts.label(harness, provider, kind)
     if harness == "claude" and req.model:
         raise ValidationError(f"the test of {name} takes no model")
     if harness == "pi" and search.pi_provider(req.model) != provider:
         raise ValidationError(f"the test of {name} needs a model of that provider, written "
                               f"{provider}/model")
-    _account_credential(harness, provider)
+    _require_account(harness, provider, kind)
     how, out = _search_ask(["test"], deadline, body=json.dumps(
-        {"harness": harness, "provider": provider, "model": req.model}))
+        {"harness": harness, "provider": provider, "model": req.model, "account_kind": kind}))
     if how == "refused":
         raise _search_refusal(out, SEARCH_NO_ANSWER)
     t = _search_reply_dict(out)
@@ -33108,7 +33166,8 @@ def account_test(req: AccountTestRequest, *, blocking: bool = True,
     text = _search_reply_str(t.get("text"), _SEARCH_REASON_MAX)
     limit = t.get("limit")              # none from a service from before limits
     if ok or refused or limit is not None:
-        held = accounts.held_state({"state": "ready" if ok else "refused" if refused else "limit",
+        refusal = "sign_in_again" if kind == "login" else "refused"
+        held = accounts.held_state({"state": "ready" if ok else refusal if refused else "limit",
                                     "limit": limit})
         if held is None:
             raise ValidationError(SEARCH_BAD_ANSWER)
@@ -40512,6 +40571,7 @@ class ReviewerRun:
     provider: str
     model: str
     effort: str
+    account_kind: str
 
 
 def reviewer_for_run() -> ReviewerRun:
@@ -40521,14 +40581,14 @@ def reviewer_for_run() -> ReviewerRun:
     the host's own record of it, search.is_on). It never falls back to another
     account."""
     choice = read_reviewer_choice()
-    harness, provider, _kind = accounts.split_id(choice["account"])
-    _account_credential(harness, provider)
+    harness, provider, kind = accounts.split_id(choice["account"])
+    _require_account(harness, provider, kind)
     if not dist_present(harness):
         raise ValidationError(f"no cached {harness} dist — pull it under "
                               "Host → Software first")
     if not search.is_on():
         raise ValidationError(REVIEW_SERVICE_OFF)
-    return ReviewerRun(harness, provider, choice["model"], choice["effort"])
+    return ReviewerRun(harness, provider, choice["model"], choice["effort"], kind)
 
 
 def _parse_verdict(text: str) -> dict | None:
@@ -40780,10 +40840,11 @@ def review_pr(req: "ReviewRequest", progress=None) -> dict:  # type: ignore[name
             body = body[:REVIEW_PR_BODY_MAX_CHARS] + "\n[... truncated]"
         title = info["title"]
 
-    account = accounts.label(reviewer.agent, reviewer.provider)
+    account = accounts.label(reviewer.agent, reviewer.provider, reviewer.account_kind)
     try:
         raw = _review_in_service({
             "harness": reviewer.agent, "provider": reviewer.provider,
+            "account_kind": reviewer.account_kind,
             "model": rev_model, "effort": rev_effort,
             "project": gitea.consumer_label(repo, owner, gitea.consumer_names()),
             "target": target, "title": title,

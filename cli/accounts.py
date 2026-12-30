@@ -8,11 +8,12 @@ ones.
 
 An account is a harness (Claude Code or pi), a provider and a kind of sign-in.
 Those three are its identity: there is one account of each, so one Claude
-account and one API account per provider of pi's.
+account, and separate API and login accounts for pi.
 
 Host state lives in ``services/search/accounts/`` of the data folder (0700,
 never mounted into a container): the list, which holds no credential, and one
-file per account with its credential (0600), named by the account's id.
+file per key or token (0600), named by the account's id. A login stays in
+its own pi container on the runner.
 
 Refusal texts reach the browser verbatim: they name an account or a page, never
 a credential, a host path outside RS's own folder or a host command.
@@ -40,10 +41,10 @@ SERVICE_VERSION = 1
 
 HARNESSES = ("claude", "pi")
 CLAUDE_PROVIDER = "anthropic"
-# Each kind of sign-in, as a label shows it. Nothing makes a `login` account:
-# the name is reserved for a sign-in with a subscription in pi.
+LOGIN_PROVIDER = "openai-codex"
+LOGIN_ID = "pi-openai-codex-login"
 KINDS = {"oauth": "OAUTH", "api": "API", "login": "LOGIN"}
-# The kind an account of each harness is stored as.
+# The default kind for each harness (a supplied key or token).
 KIND_OF = {"claude": "oauth", "pi": "api"}
 # ready: usable as far as RS knows. refused: the provider did not accept the
 # credential. limit: the provider's limit is reached; the account's `limit` is
@@ -171,6 +172,8 @@ def identity_problem(harness: Any, provider: Any) -> str | None:
 def id_problem(aid: str) -> str | None:
     """Why no account an operator adds has this id, or None. It says nothing of
     whether there is one."""
+    if aid == LOGIN_ID:
+        return None
     harness, provider, kind = split_id(aid)
     if identity_problem(harness, provider) or kind != KIND_OF[harness]:
         return ID_BAD
@@ -205,7 +208,8 @@ def _account_ok(a: Any) -> bool:
     if not (isinstance(a, dict)
             and set(a) == {"harness", "provider", "kind", "at_once", "state", "limit"}
             and identity_problem(a["harness"], a["provider"]) is None
-            and a["kind"] == KIND_OF[a["harness"]]
+            and (a["kind"] == KIND_OF[a["harness"]] or (a["kind"] == "login"
+                 and a["harness"] == "pi" and a["provider"] == LOGIN_PROVIDER))
             and at_once_problem(a["at_once"]) is None):
         return False
     return _state_ok(a["state"], a["limit"])
@@ -297,7 +301,7 @@ def claude_token() -> str | None:
 
 def pi_keys() -> dict[str, str]:
     """{provider: API key} of every account of pi's."""
-    return {a["provider"]: read_credential(_id_of(a)) for a in read() if a["harness"] == "pi"}
+    return {a["provider"]: read_credential(_id_of(a)) for a in read() if a["kind"] == "api"}
 
 
 def service_record() -> str:
@@ -327,7 +331,8 @@ def public_view(held: dict[str, dict]) -> list[dict[str, Any]]:
     rows = []
     for a in _with_states(held):
         try:
-            read_credential(_id_of(a))
+            if a["kind"] != "login":
+                read_credential(_id_of(a))
             problem = ""
         except AccountError as e:
             problem = str(e)
@@ -394,14 +399,23 @@ def store(harness: str, provider: str, credential: str) -> str:
             for path in list(paths.accounts_dir().iterdir()):
                 if re.fullmatch(CREDENTIAL_NAME, path.name):
                     path.unlink()
-    old = next((a for a in accounts if _id_of(a) == aid), None)
     with _worded("the credential cannot be stored on the host"):
         search._write_atomic(credential_path(aid), credential + "\n")
+    _store_record(accounts, aid)
+    return aid
+
+
+def store_login() -> None:
+    _store_record(read(), LOGIN_ID)
+
+
+def _store_record(accounts: list[dict], aid: str) -> None:
+    harness, provider, kind = split_id(aid)
+    old = next((a for a in accounts if _id_of(a) == aid), None)
     _write([a for a in accounts if a is not old] + [
         {"harness": harness, "provider": provider, "kind": kind,
          "at_once": old["at_once"] if old else search.DEFAULT_AT_ONCE,
          "state": "ready", "limit": None}])
-    return aid
 
 
 def set_at_once(aid: str, at_once: int) -> None:
@@ -423,7 +437,8 @@ def keep_states(held: dict[str, dict]) -> None:
 def remove(aid: str) -> None:
     find(aid)
     with _worded("the credential cannot be removed on the host"):
-        credential_path(aid).unlink(missing_ok=True)
+        if aid != LOGIN_ID:
+            credential_path(aid).unlink(missing_ok=True)
     _write([a for a in read() if _id_of(a) != aid])
 
 
