@@ -866,15 +866,14 @@ html.mobile .project-rail .rail-separator { cursor: default; }
 .project-config-box .config-cell { min-width: 0; }
 .project-config-box .config-cell.off > .config-pair { opacity: 0.38; }
 .project-config-box .config-cellcap { display: none; }
-/* A model beside its effort (90px holds "medium" and the arrow) or its thinking
-   level (114px holds "pi's default"). */
+/* Claude's model beside its effort; stack pi's searchable fields and thinking. */
 .project-config-box .config-pair {
     --config-half-w: 90px;
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--config-half-w);
     gap: 6px;
 }
-.project-config-box .config-pair.pi { --config-half-w: 114px; }
+.project-config-box .config-pair.pi,
 .project-config-box .config-pair.alone { grid-template-columns: minmax(0, 1fr); }
 /* What is typed here is a model's name or a path; the example shown in an empty
    field is words like any other. */
@@ -2686,10 +2685,13 @@ html.mobile .project-config-box .config-group :is(select, input) { font-size: 16
     border-bottom-color: var(--accent, #4a9eff);
 }
 .agent-tab-panel > .field:last-child { margin-bottom: 0; }
-/* pi's model id is free text: let it take the row's spare width. The input sits
-   in a .field, whose input rule already gives it the house padding and border. */
+/* Give pi's provider and model lists the spare width in creation dialogs. */
 .agent-pi-row { align-items: flex-end; }
 .agent-pi-model { flex: 1 1 260px; min-width: 0; }
+.pi-role-model { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.pi-role-model .pi-picker input { width: 100%; }
+/* Above the sticky Apply bar, even for the last role. */
+.pi-role-model .pi-choices { z-index: 3; }
 /* The working mode (I33): a switch of compact cards, one per mode in RS's
    catalog, between the agent badges and the tabs (create dialog) or under the
    agent row (box window); its Doer/Checker rows sit in each agent's tab and
@@ -4157,7 +4159,6 @@ html.mobile .project-config-box .config-fold-field.box > select { grid-column: 1
 html.mobile .project-config-box .config-group :is(.config-model, .config-folders-input):not(:placeholder-shown) { font-size: 16px; }
 html.mobile .project-config-box .config-group select { padding: 6px 4px; }
 html.mobile .project-config-box .config-pair { --config-half-w: 104px; }
-html.mobile .project-config-box .config-pair.pi { --config-half-w: 126px; }
 html.mobile .project-config-box .config-cell:has(> .config-pair) { grid-template-columns: minmax(0, 1fr); gap: 3px; }
 html.mobile .project-config-box .config-cell:has(> .config-pair) > .config-cell-notes { grid-column: 1; }
 html.mobile .float-settings .config-tabs {

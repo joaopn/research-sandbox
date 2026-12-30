@@ -3074,6 +3074,7 @@ function openFloatBox(kind, title, render) {
     };
     fb.onKey = (ev) => {
         if (ev.key !== "Escape" || floatBox !== fb) return;
+        if (ev.target.matches?.('.pi-role-model input[aria-expanded="true"]')) return;
         if (explainBox || document.querySelector(".modal-backdrop")) return;
         // A terminal focused behind the Settings box must never see this ESC.
         ev.stopPropagation();
@@ -19150,39 +19151,76 @@ function harnessClaudeRows(cat) {
     };
 }
 
-// pi's Doer and Checker rows: the free-text model id + thinking level each,
-// like the Agent row of pi's tab (pi lists models only after a provider login).
+// A project or box chooses a model independently of the service accounts.
+// Clearing the provider leaves the role on its default; a filter is not a reset.
+function piRoleModel(label, empty, saved = "", onChange = () => {}) {
+    let providers = [];
+    const model = piModelPicker(`${label} model`, onChange);
+    const provider = piChoicePicker("provider", `${label} provider`, (id) => {
+        model.setProvider(id, model.value(), providers);
+        onChange();
+    });
+    const node = el("fieldset", { class: "pi-role-model" }, [provider.wrap, model.wrap]);
+    const set = (full) => {
+        const id = full.split("/", 1)[0];
+        provider.reset(providers, id);
+        model.setProvider(id, full, providers);
+    };
+    set(saved);
+    provider.input.placeholder = "Loading providers…";
+    piCatalog().then(({ status, body }) => {
+        if (status !== 200 || !body.ok || !body.result) {
+            provider.input.placeholder = status === 200 ? mgmtErrText(body) : "Could not load providers";
+            return;
+        }
+        providers = body.result.providers;
+        set(model.value());
+        provider.input.placeholder = `Provider (empty: ${empty})`;
+    });
+    const problem = () => {
+        if (!provider.value() && provider.input.value) return `Choose a provider for ${label} from the list.`;
+        if (provider.value() && !model.value()) return `Choose a model for ${label} or clear the provider.`;
+        if (model.value() && !HARNESS_PI_MODEL_PATTERN.test(model.value())) return `Choose another model for ${label}.`;
+        return "";
+    };
+    return { node, set, value: model.value, problem };
+}
+
+// Creation uses the same model and thinking controls for every pi role.
+function piCreateRole(id, hint, empty) {
+    const { title, pi } = AGENT_ROLES.find((r) => r.id === id);
+    const model = piRoleModel(`pi's ${title}`, empty || pi.empty);
+    const thinking = el("select", {}, [
+        el("option", { value: "" }, ["pi's default"]),
+        ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
+    ]);
+    const node = el("div", { class: "field" }, [
+        el("label", {}, [title]),
+        el("div", { class: "model-row agent-pi-row" }, [
+            el("div", { class: "model-cell agent-pi-model" }, [
+                el("span", { class: "model-cap" }, ["provider and model"]), model.node,
+            ]),
+            el("div", { class: "model-cell" }, [
+                el("span", { class: "model-cap" }, ["thinking"]), thinking,
+            ]),
+        ]),
+        hint ? el("div", { class: "hint" }, [hint]) : null,
+    ]);
+    return { id, node, problem: model.problem, addTo(out) {
+        if (model.value()) out[pi.model] = model.value();
+        if (thinking.value) out[pi.half] = thinking.value;
+    } };
+}
+
+// pi's Doer and Checker rows follow the selected working mode.
 // `inBox`: a pi box has no Agent model of its own in RS, so there a role
 // without one runs on the session's.
 function harnessPiRows(inBox) {
     const agentModel = inBox ? "the session's model" : "the Agent model";
-    const mk = (title, none) => {
-        const modelI = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-                                     placeholder: `provider/model (empty: ${none})` });
-        const thinkS = el("select", {}, [
-            el("option", { value: "" }, ["pi's default"]),
-            ...HARNESS_PI_THINKING.map((lv) => el("option", { value: lv }, [lv])),
-        ]);
-        const node = el("div", { class: "field" }, [
-            el("label", {}, [title]),
-            el("div", { class: "model-row agent-pi-row" }, [
-                el("div", { class: "model-cell agent-pi-model" }, [
-                    el("span", { class: "model-cap" }, ["model"]), modelI,
-                ]),
-                el("div", { class: "model-cell" }, [
-                    el("span", { class: "model-cap" }, ["thinking"]), thinkS,
-                ]),
-            ]),
-        ]);
-        return { node, modelI, thinkS };
-    };
-    const doer = mk("Doer", agentModel);
-    const checker = mk("Checker", "the Doer's model");
-    // The roles the chosen mode uses (setRoles): only their rows show, and only
-    // their fields are read and checked.
+    const doer = piCreateRole("doer", null, agentModel);
+    const checker = piCreateRole("checker");
     let roles = ["doer", "checker"];
-    const shown = () => [["Doer", "doer", doer], ["Checker", "checker", checker]]
-        .filter((r) => roles.includes(r[1]));
+    const shown = () => [doer, checker].filter((r) => roles.includes(r.id));
     const hintN = el("div", { class: "hint" });
     const hintText = () => harnessRolesHint(roles) + harnessEmptyHint(roles, agentModel);
     hintN.textContent = hintText();
@@ -19197,25 +19235,10 @@ function harnessPiRows(inBox) {
         },
         value: () => {
             const out = {};
-            shown().forEach(([, role, r]) => {
-                const m = r.modelI.value.trim();
-                if (m) out[`pi_${role}_model`] = m;
-                if (r.thinkS.value) out[`pi_${role}_thinking`] = r.thinkS.value;
-            });
+            shown().forEach((r) => r.addTo(out));
             return out;
         },
-        // The client half of rscore's id pattern (the server refuses anything else).
-        invalid: () => {
-            const rows = shown();
-            for (let i = 0; i < rows.length; i++) {
-                const v = rows[i][2].modelI.value.trim();
-                if (v && !HARNESS_PI_MODEL_PATTERN.test(v)) {
-                    return "Write pi's " + rows[i][0] + " model as provider/model, e.g. " +
-                           "openrouter/anthropic/claude-opus-latest.";
-                }
-            }
-            return null;
-        },
+        invalid: () => shown().map((r) => r.problem()).find(Boolean),
     };
 }
 
@@ -19598,150 +19621,20 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     });
     const agentOn = (name) => agentChecks.some((c) => c.name === name && c.cb.checked);
 
-    // pi's tab: its starting model (free text, `provider/model` — pi lists
-    // models only after you log into a provider inside the project) and thinking
-    // level. Written into pi's settings when they are first installed; a model
-    // picked inside pi later is kept. The pattern mirrors rscore.PI_MODEL_RE
-    // (an affordance; the server refuses anything else).
-    const PI_MODEL_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:~@+\/-]+$/;
-    const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-    const piModelI = el("input", {
-        type: "text", autocomplete: "off", spellcheck: "false",
-        placeholder: "provider/model, e.g. openrouter/anthropic/claude-opus-latest",
-    });
-    const piThinkingS = el("select", {}, [
-        el("option", { value: "" }, ["pi's default"]),
-        ...PI_THINKING_LEVELS.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    const piPanel = el("div", { class: "agent-tab-panel" }, [
-        el("div", { class: "field" }, [
-            el("label", {}, ["Agent"]),
-            el("div", { class: "model-row agent-pi-row" }, [
-                el("div", { class: "model-cell agent-pi-model" }, [
-                    el("span", { class: "model-cap" }, ["model"]), piModelI,
-                ]),
-                el("div", { class: "model-cell" }, [
-                    el("span", { class: "model-cap" }, ["thinking"]), piThinkingS,
-                ]),
-            ]),
-            el("div", { class: "hint" }, [
-                "The model pi starts on. pi lists its models only once you log into " +
-                "a provider inside the project, so write the id as pi shows it there " +
-                "(provider/model). Empty: pi picks. A model you choose inside pi " +
-                "later is kept.",
-            ]),
-        ]),
-    ]);
-    // pi's referee and analyst (a researcher workflow; pi has no
-    // surveyor): each its own model and thinking level. The referee's empty
-    // model = the Agent model above (create refuses when both are empty); the
-    // analyst's empty = the Agent model too. Changed later in the project's ⚙
-    // Agents box.
-    const piRefereeModelI = el("input", {
-        type: "text", autocomplete: "off", spellcheck: "false",
-        placeholder: "provider/model (empty: the Agent model)",
-    });
-    const piRefereeThinkingS = el("select", {}, [
-        el("option", { value: "" }, ["pi's default"]),
-        ...PI_THINKING_LEVELS.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    // pi's editor (a lab workflow), the referee's way: empty model = the
-    // Agent model above (create refuses when both are empty).
-    const piEditorModelI = el("input", {
-        type: "text", autocomplete: "off", spellcheck: "false",
-        placeholder: "provider/model (empty: the Agent model)",
-    });
-    const piEditorThinkingS = el("select", {}, [
-        el("option", { value: "" }, ["pi's default"]),
-        ...PI_THINKING_LEVELS.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    const piEditorNode = isLab ? el("div", { class: "field" }, [
-        el("label", {}, ["Editor"]),
-        el("div", { class: "model-row agent-pi-row" }, [
-            el("div", { class: "model-cell agent-pi-model" }, [
-                el("span", { class: "model-cap" }, ["model"]), piEditorModelI,
-            ]),
-            el("div", { class: "model-cell" }, [
-                el("span", { class: "model-cap" }, ["thinking"]), piEditorThinkingS,
-            ]),
-        ]),
-        el("div", { class: "hint" }, [
-            LAB_EDITOR_WHAT + " Empty: the Agent model above. One of the two needs a model.",
-        ]),
-    ]) : null;
-    const piAnalystModelI = el("input", {
-        type: "text", autocomplete: "off", spellcheck: "false",
-        placeholder: "provider/model (empty: the Agent model)",
-    });
-    const piAnalystThinkingS = el("select", {}, [
-        el("option", { value: "" }, ["pi's default"]),
-        ...PI_THINKING_LEVELS.map((lv) => el("option", { value: lv }, [lv])),
-    ]);
-    // pi's two session roles with the planner on (the pi-plan and pi-work
-    // shortcuts): each its own model and thinking level, empty = the Agent
-    // model above, which pi starts on anyway.
-    const piRoleRows = [["planner", "Planning session",
-                         "Splits the work into work packages with you (planner on)."],
-                        ["work", "Work session", "Works in one work package (planner on)."]]
-        .map(([role, title, what]) => {
-            const modelI = el("input", {
-                type: "text", autocomplete: "off", spellcheck: "false",
-                placeholder: "provider/model (empty: the Agent model)",
-            });
-            const thinkingS = el("select", {}, [
-                el("option", { value: "" }, ["pi's default"]),
-                ...PI_THINKING_LEVELS.map((lv) => el("option", { value: lv }, [lv])),
-            ]);
-            const node = el("div", { class: "field" }, [
-                el("label", {}, [title]),
-                el("div", { class: "model-row agent-pi-row" }, [
-                    el("div", { class: "model-cell agent-pi-model" }, [
-                        el("span", { class: "model-cap" }, ["model"]), modelI,
-                    ]),
-                    el("div", { class: "model-cell" }, [
-                        el("span", { class: "model-cap" }, ["thinking"]), thinkingS,
-                    ]),
-                ]),
-                el("div", { class: "hint" }, [what + " Empty: the Agent model above."]),
-            ]);
-            return { role, modelI, thinkingS, node };
-        });
-    if (isSubagents) {
-        piPanel.appendChild(el("div", { class: "field" }, [
-            el("label", {}, ["Referee"]),
-            el("div", { class: "model-row agent-pi-row" }, [
-                el("div", { class: "model-cell agent-pi-model" }, [
-                    el("span", { class: "model-cap" }, ["model"]), piRefereeModelI,
-                ]),
-                el("div", { class: "model-cell" }, [
-                    el("span", { class: "model-cap" }, ["thinking"]), piRefereeThinkingS,
-                ]),
-            ]),
-            el("div", { class: "hint" }, [
-                (isLab ? LAB_REFEREE_WHAT : "Checks a finding before you accept it.") +
-                " Empty: the Agent model above. One of the two needs a model.",
-            ]),
-        ]));
-        if (piEditorNode) piPanel.appendChild(piEditorNode);
-        piPanel.appendChild(el("div", { class: "field" }, [
-            el("label", {}, ["Analyst"]),
-            el("div", { class: "model-row agent-pi-row" }, [
-                el("div", { class: "model-cell agent-pi-model" }, [
-                    el("span", { class: "model-cap" }, ["model"]), piAnalystModelI,
-                ]),
-                el("div", { class: "model-cell" }, [
-                    el("span", { class: "model-cap" }, ["thinking"]), piAnalystThinkingS,
-                ]),
-            ]),
-            el("div", { class: "hint" }, [
-                "Carries out one analysis for the agent, in parallel with others. " +
-                "Empty: the Agent model above.",
-            ]),
-        ]));
-        piRoleRows.forEach((r) => piPanel.appendChild(r.node));
-    } else if (piEditorNode) {
-        piPanel.appendChild(piEditorNode);
+    const piRows = [];
+    if (stagedAgents.includes("pi")) {
+        piRows.push(piCreateRole("agent", "Leave the provider empty to let pi pick. A later choice in pi is kept."));
+        if (isSubagents) piRows.push(piCreateRole("referee",
+            (isLab ? LAB_REFEREE_WHAT : "Checks a finding before you accept it.") +
+            " Empty: the Agent model above. One of the two needs a model."));
+        if (isLab) piRows.push(piCreateRole("editor",
+            LAB_EDITOR_WHAT + " Empty: the Agent model above. One of the two needs a model."));
+        if (isSubagents) piRows.push(
+            piCreateRole("analyst", "Carries out one analysis for the agent, in parallel with others. Empty: the Agent model above."),
+            piCreateRole("planner", "Splits the work into work packages with you (planner on). Empty: the Agent model above."),
+            piCreateRole("work", "Works in one work package (planner on). Empty: the Agent model above."));
     }
+    const piPanel = el("div", { class: "agent-tab-panel" }, piRows.map((r) => r.node));
     const claudePanel = el("div", { class: "agent-tab-panel" },
         modelFields.length ? modelFields : [el("div", { class: "hint" }, [
             "Model choices are unavailable right now; Claude starts on its defaults.",
@@ -19751,7 +19644,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
     // adds their rows to every agent tab (the agents RS installs whatever the mode; the rows
     // only matter where the loop launches them).
     const harnessClaude = isDev ? harnessClaudeRows(cat) : null;
-    const harnessPi = isDev ? harnessPiRows() : null;
+    const harnessPi = isDev && piRows.length ? harnessPiRows() : null;
     // The agent each helper runs on: a dev project's in the hero, for the roles
     // of its working mode; a researcher or lab project's in Agent settings.
     const helpers = agentRolesOf({ research: isSubagents, lab: isLab, dev: isDev })
@@ -20032,30 +19925,7 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             out.block_account_links = blockLinksCb.checked;
             out.block_auto_mode = blockAutoCb.checked;
         }
-        if (agentOn("pi")) {
-            const m = piModelI.value.trim();
-            if (m) out.pi_model = m;
-            if (piThinkingS.value) out.pi_thinking = piThinkingS.value;
-            if (isSubagents) {
-                const rm = piRefereeModelI.value.trim();
-                if (rm) out.pi_referee_model = rm;
-                if (piRefereeThinkingS.value) out.pi_referee_thinking = piRefereeThinkingS.value;
-                const am = piAnalystModelI.value.trim();
-                if (am) out.pi_analyst_model = am;
-                if (piAnalystThinkingS.value) out.pi_analyst_thinking = piAnalystThinkingS.value;
-                piRoleRows.forEach((r) => {
-                    const m = r.modelI.value.trim();
-                    if (m) out["pi_" + r.role + "_model"] = m;
-                    if (r.thinkingS.value) out["pi_" + r.role + "_thinking"] = r.thinkingS.value;
-                });
-            }
-            // pi's editor, on a lab workflow (CREATE_WEBUI_FIELDS)
-            if (isLab) {
-                const em = piEditorModelI.value.trim();
-                if (em) out.pi_editor_model = em;
-                if (piEditorThinkingS.value) out.pi_editor_thinking = piEditorThinkingS.value;
-            }
-        }
+        if (agentOn("pi")) piRows.forEach((r) => r.addTo(out));
         // The working mode: sent only when it is not None, the Doer/Checker
         // models only for the subagents the mode uses and only for an agent that is on
         // (every key is in DEV_PROJECT_WEBUI_FIELDS).
@@ -20505,17 +20375,13 @@ function mgmtCreateDialog(view, manifest, agents, nodePresent, dataDir, giteaEna
             if (isLab && !agentChecks.some((c) => c.cb.checked)) {
                 return "A lab project is its research agent: tick Claude or pi.";
             }
-            // Mirror rscore.PI_MODEL_RE: pi's model id is written provider/model.
-            // pi's fields sit in the folded Agent settings box.
-            if (agentOn("pi") && piModelI.value.trim()
-                && !PI_MODEL_PATTERN.test(piModelI.value.trim())) {
-                return inAgentSettings("Write pi's model as provider/model, e.g. " +
-                                       "openrouter/anthropic/claude-opus-latest.");
-            }
-            if (harnessPi && harnessSwitch && agentOn("pi")
-                    && harnessModeRoles(harnessSwitch.value()).length) {
-                const bad = harnessPi.invalid();
-                if (bad) return inAgentSettings(bad);
+            if (agentOn("pi")) {
+                const bad = piRows.map((r) => r.problem()).find(Boolean) || harnessPi?.invalid();
+                if (bad) {
+                    activeAgentTab = "pi";
+                    syncAgents();
+                    return inAgentSettings(bad);
+                }
             }
             if (repos && !repoI.value.trim()) return "Enter the repository's address.";
             if (repos && !refI.value.trim()) return "Enter a branch.";
@@ -21341,7 +21207,7 @@ async function mgmtBoxAddDialog(project) {
     // thinking); the box's other agent, if the project carries two, runs RS's
     // subagents on the session's model.
     const boxHarnessClaude = harnessClaudeRows(boxCat);
-    const boxHarnessPi = harnessPiRows(true);
+    const boxHarnessPi = projectAgents.includes("pi") && presets.some((p) => p.dev) ? harnessPiRows(true) : null;
     const boxHarnessOtherHint = el("div", { class: "hint" }, [
         "The box's other agent, if the project has two, runs RS's subagents " +
         "on the session's model.",
@@ -21350,17 +21216,17 @@ async function mgmtBoxAddDialog(project) {
         const roles = harnessModeRoles(mode);
         const pdc = roles.length > 0;
         boxHarnessClaude.setRoles(roles);
-        boxHarnessPi.setRoles(roles);
+        boxHarnessPi?.setRoles(roles);
         boxHarnessClaude.node.style.display =
             pdc && agentS.value === "claude" && boxHarnessClaude.available ? "" : "none";
-        boxHarnessPi.node.style.display = pdc && agentS.value === "pi" ? "" : "none";
+        if (boxHarnessPi) boxHarnessPi.node.style.display = pdc && agentS.value === "pi" ? "" : "none";
         boxHarnessOtherHint.style.display = pdc && projectAgents.length > 1 ? "" : "none";
     };
     const boxHarnessSwitch = harnessModeSwitch(syncBoxHarnessRows);
     // The test policy, directly under the working mode and shown with it.
     const boxPolicySwitch = testPolicySwitch(null);
     const boxHarnessGroup = el("div", { class: "box-opt-group box-harness" }, [
-        boxHarnessSwitch.node, boxPolicySwitch.node, boxHarnessClaude.node, boxHarnessPi.node,
+        boxHarnessSwitch.node, boxPolicySwitch.node, boxHarnessClaude.node, boxHarnessPi?.node,
         boxHarnessOtherHint,
     ]);
     const boxHarnessOn = () => !!(selectedPreset && selectedPreset.dev)
@@ -25068,20 +24934,21 @@ function agentChoiceNode(choice) {
 function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange }) {
     const claude = agent === "claude";
     const tiers = claude && cat && Array.isArray(cat.models) ? cat.models : [];
-    const typed = !claude || !!spec.free;
+    const typed = !!spec.free;
     const saved = { model: rec.model || "", half: rec.half || "" };
     const touched = { model: false, half: false };
     const wrap = el("div", { class: "config-pair" + (claude ? "" : " pi") });
     let level = saved.half;
+    const pi = claude ? null : piRoleModel(label, spec.empty, saved.model, () => picked());
     let modelC;
-    if (typed) {
+    if (pi) {
+        modelC = pi.node;
+    } else if (typed) {
         const attrs = { type: "text", autocomplete: "off", spellcheck: "false", placeholder: spec.empty,
                         class: "config-model", "aria-label": `${label} model` };
-        if (claude) {
-            attrs.list = "agents-box-models-" + (++agentsBoxSeq);
-            wrap.appendChild(el("datalist", { id: attrs.list },
-                tiers.map((m) => el("option", { value: m.alias }, [m.label || m.alias]))));
-        }
+        attrs.list = "agents-box-models-" + (++agentsBoxSeq);
+        wrap.appendChild(el("datalist", { id: attrs.list },
+            tiers.map((m) => el("option", { value: m.alias }, [m.label || m.alias]))));
         modelC = el("input", attrs);
         modelC.value = saved.model;
     } else {
@@ -25093,7 +24960,7 @@ function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange }) {
         }
         fillSelect(modelC, options, saved.model);
     }
-    const model = () => modelC.value.trim();
+    const model = () => pi ? pi.value() : modelC.value.trim();
     // The levels the chosen model takes: none for a tier without effort levels,
     // nor beside a tier left empty, which brings its own.
     const levels = () => {
@@ -25118,17 +24985,17 @@ function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange }) {
         const options = takes.map((l) => [l, l]);
         if (takes.length && level && !takes.includes(level)) options.push([level, level]);
         if (!takes.length) options.push(["", model() ? "none" : unset]);
-        else if (typed || !level) options.unshift(["", unset]);
+        else if (pi || typed || !level) options.unshift(["", unset]);
         fillSelect(halfS, options, takes.length ? level : "");
         halfS.disabled = off || !takes.length;
     };
     const picked = () => {
         touched.model = true;
-        if (!typed && !level && model() !== saved.model) level = (dflt && dflt.effort) || "";
+        if (claude && !typed && !level && model() !== saved.model) level = (dflt && dflt.effort) || "";
         paint();
         onChange();
     };
-    if (typed) modelC.oninput = picked; else modelC.onchange = picked;
+    if (typed) modelC.oninput = picked; else if (claude) modelC.onchange = picked;
     paint();
     wrap.append(modelC, ...(halfS ? [halfS] : []));
     if (!halfS) wrap.classList.add("alone");
@@ -25137,7 +25004,7 @@ function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange }) {
     return {
         node: wrap, spec, value, resets: !claude || !!spec.optional,
         set: (v) => {
-            modelC.value = v.model;
+            if (pi) pi.set(v.model); else modelC.value = v.model;
             level = v.half;
             touched.model = touched.half = true;
             paint();
@@ -25146,19 +25013,16 @@ function agentPair({ agent, label, spec, rec, live, dflt, cat, onChange }) {
         disable: (on) => { off = on; paint(); },
         changed: () => {
             const now = value();
-            return ["model", "half"].filter((k) => now[k] !==
+            return ["model", "half"].filter((k) => (k === "model" && pi?.problem()) || now[k] !==
                 (live && touched[k] && now[k] === start[k] ? live[k] : start[k]));
         },
         text: () => [value().model || spec.empty, value().half].filter(Boolean).join(", "),
         // The refusal of a model written in a form the server does not take.
         problem: () => {
+            if (pi) return pi.problem();
             const m = model();
-            if (!typed || !m) return "";
-            if (claude) {
-                return AGENTS_BOX_CLAUDE_MODEL.test(m) ? ""
-                    : "Claude Code's model may use only letters, digits and . _ - [ ].";
-            }
-            return HARNESS_PI_MODEL_PATTERN.test(m) ? "" : `Write ${label} model as provider/model.`;
+            return !typed || !m || AGENTS_BOX_CLAUDE_MODEL.test(m) ? ""
+                : "Claude Code's model may use only letters, digits and . _ - [ ].";
         },
     };
 }
@@ -25174,6 +25038,8 @@ function putOrReset(update, field, now) {
 function putPair(update, pair) {
     const now = pair.value();
     const changed = pair.changed();
+    // An unfinished choice counts as an edit but must never become a reset.
+    if (changed.length && pair.problem()) return true;
     changed.forEach((k) => {
         if (now[k] || pair.resets) putOrReset(update, pair.spec[k], now[k]);
     });

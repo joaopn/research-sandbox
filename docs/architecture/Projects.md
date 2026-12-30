@@ -35,6 +35,8 @@ The New Project window groups them as Research (companion, researcher, lab), Dev
 
 ## Agents
 
+The browser lists providers and models from the host's pi download, without signing in. Each project or box role stores the choice as `provider/model`, including any further slashes in the model ID. The list is not a check of access: each project and box uses its own sign-in, separate from [service accounts](Accounts.md).
+
 RS ships two agents, **Claude Code** and **pi**. Claude signs in with a Claude account; pi uses an API key from OpenRouter or another provider. The agent software is downloaded once on the host (Host → Software) and copied into each project at boot, never baked into an image. Editor extensions shipped with an agent or with the editor are installed at each start of a project or box when the shipped version is newer than the installed one; an equal or newer installed version is kept, so a start never downgrades.
 
 The researcher, the companion, the lab and the planned collective run either agent (see [Research](Research.md)). A dev, dev-local, researcher, companion or lab project needs at least one agent; a bare sandbox has none unless one is chosen.
