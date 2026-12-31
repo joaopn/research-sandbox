@@ -97,12 +97,17 @@ async function signIn({ action, attempt }) {
 
 // An SDK failure can include response bodies or request details. Only pass
 // classifications to the agent, never the error, headers or diagnostics.
-function failure(text) {
+function failure(status, text) {
+    if (status === 401) return "401 Sign in again";
+    if (status === 429) return "429 Account limit reached";
+    // Keep HTTP and the number together: pi retries standalone codes such as 503.
+    if (status >= 200 && status < 300) return `The OpenAI Codex response stream failed (HTTP${status}).`;
+    if (status !== undefined) return `The OpenAI Codex request failed (HTTP${status}).`;
     if (/\b429\b|usage limit|rate limit/i.test(text)) return "429 Account limit reached";
     if (/\b401\b|unauthorized|refresh token|oauth|invalid_grant|not authenticated|no api key|provider is not configured/i.test(text)) {
         return "401 Sign in again";
     }
-    return "The OpenAI Codex request failed.";
+    return "pi saw no HTTP response to the OpenAI Codex request.";
 }
 
 async function relay(job, req, res) {
@@ -110,6 +115,7 @@ async function relay(job, req, res) {
     job.busy = true;
     const controller = new AbortController();
     res.on("close", () => controller.abort());
+    let model, status;
     try {
         const chunks = [];
         let size = 0;
@@ -120,23 +126,24 @@ async function relay(job, req, res) {
         }
         // Never accept request options, destinations or even a model from a job.
         const { messages, tools, systemPrompt } = JSON.parse(Buffer.concat(chunks));
-        const model = active.getModel(provider, job.model);
+        model = active.getModel(provider, job.model);
         if (!model) return res.end(JSON.stringify({ failure: "Choose a model available in pi." }));
         const stream = active.streamSimple(model, { messages, tools, systemPrompt }, {
             reasoning: job.effort === "off" ? undefined : job.effort || undefined,
             transport: "sse", signal: controller.signal,
+            onResponse(response) { status = response.status; },
         });
         for await (const event of stream) {
             if (controller.signal.aborted) return;
-            if (event.type === "error") return res.end(JSON.stringify({ failure: failure(event.error.errorMessage) }));
+            if (event.type === "error") return res.end(JSON.stringify({ failure: failure(status, event.error.errorMessage) }));
             const key = event.partial ? "partial" : "message";
             const message = { ...event[key], diagnostics: undefined, errorMessage: undefined };
             const line = JSON.stringify({ ...event, [key]: message });
             if (!res.write(line + "\n")) await once(res, "drain", { signal: controller.signal });
         }
         res.end();
-    } catch {
-        res.end(JSON.stringify({ failure: "The pi request failed." }));
+    } catch (error) {
+        res.end(JSON.stringify({ failure: model ? failure(status, error?.message) : "The pi request failed." }));
     } finally {
         job.busy = false;
     }

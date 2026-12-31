@@ -91,6 +91,8 @@ What a provider's answer means depends on the agent:
 
 Any other error, such as an overloaded provider, fails that one search or review and leaves the state as it is. For Claude Code that includes a short "too many requests" that is not the usage limit. For pi, a short per-minute limit counts as a limit too, so when the answer names no time its searches and reviews wait until Resume.
 
+For OpenAI Codex, HTTP 401 means **sign in again** and HTTP 429 means **limit reached**. For other failures, Test, searches and reviews show the last HTTP status pi saw for the model call. HTTP 403 alone does not mean the sign-in failed. A 2xx status means the response started but the stream failed. If pi saw no HTTP response, the cause is unknown. The runner does not share the provider's raw error, response headers or error body.
+
 These change the state:
 
 | What happens | The state becomes |
