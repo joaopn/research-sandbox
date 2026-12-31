@@ -3,7 +3,7 @@
 
     python3 tests/lifecycle/run.py                 # one run: build, start RS, run the tests
     python3 tests/lifecycle/run.py --editor        # the same, the projects with the editor
-    python3 tests/lifecycle/run.py --only sandbox  # the tests of one project type
+    python3 tests/lifecycle/run.py --only sandbox  # one part of the tests
     python3 tests/lifecycle/run.py down            # remove the environment and its volumes
 
 The tests create, stop, start and update real projects, so they never run
@@ -105,11 +105,13 @@ RS_CONTAINER = "rs-broker"
 
 # Set in pytest's environment by --editor; test_lifecycle.py reads it.
 EDITOR_ENV = "RS_LIFECYCLE_EDITOR"
-# What --only takes, and the test class of each project type.
-TEST_CLASSES = {
-    "sandbox": "TestSandbox",
-    "sandbox-dind": "TestSandboxDind",
-    "lab": "TestLab",
+# What --only takes, and the tests each one runs: the test class of a project
+# type, or a module of its own.
+ONLY_TARGETS = {
+    "sandbox": "test_lifecycle.py::TestSandbox",
+    "sandbox-dind": "test_lifecycle.py::TestSandboxDind",
+    "lab": "test_lifecycle.py::TestLab",
+    "tab-session": "test_tab_session.py",
 }
 
 # How long the inner daemon may take to answer after the container starts.
@@ -379,7 +381,7 @@ def cmd_run(editor: bool, only: str | None) -> int:
         # By node id: `-k TestSandbox` would match TestSandboxDind too.
         target = "tests/lifecycle"
         if only:
-            target += f"/test_lifecycle.py::{TEST_CLASSES[only]}"
+            target += f"/{ONLY_TARGETS[only]}"
         print(f"\n=== pytest {target} ===", flush=True)
         s = time.monotonic()
         r = in_env("env", *([f"{EDITOR_ENV}=1"] if editor else []),
@@ -431,9 +433,9 @@ def main() -> int:
                          "down: remove the environment's container and volumes")
     ap.add_argument("--editor", action="store_true",
                     help="create the test projects with the editor (default: without it)")
-    ap.add_argument("--only", choices=tuple(TEST_CLASSES), metavar="TYPE",
-                    help="run the tests of one project type only: "
-                         + ", ".join(TEST_CLASSES))
+    ap.add_argument("--only", choices=tuple(ONLY_TARGETS), metavar="PART",
+                    help="run one part of the tests, a project type's or the tab "
+                         "session's: " + ", ".join(ONLY_TARGETS))
     args = ap.parse_args()
     try:
         return cmd_down() if args.verb == "down" else cmd_run(args.editor, args.only)

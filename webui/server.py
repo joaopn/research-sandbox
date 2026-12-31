@@ -6280,6 +6280,8 @@ def _project_session(request: web.Request, project: str) -> bool:
 async def session_handler(request: web.Request) -> web.Response:
     """POST /session/<project> — validate the project's SSH credentials
     by attempting an SSH connect, then issue an HttpOnly session cookie.
+    The connect goes to the named project's own container, so a session of a
+    project is given only for a sign-in to that project.
     The credential is the same one the vault holds for the xterm tab; this
     hands it through to gate the iframe-rendered http-kind services without
     inventing a second auth.
@@ -6290,8 +6292,8 @@ async def session_handler(request: web.Request) -> web.Response:
     (same-site, so SameSite=Strict flows into the iframes). Per-port
     validation happens in origin_proxy_handler against the same SESSIONS map.
 
-    Body: JSON `{host, port?, username?, password}` (the same shape the
-    SSH `connect` message uses on /ws). On success the response
+    Body: JSON `{username?, password}`; the `host` and `port` the page sends
+    along are not used. On success the response
     sets `Set-Cookie: rs_session_<webui port>_<proj>=<token>;
     Path=/; Secure; HttpOnly; SameSite=Strict` — the name carries this webui's
     published port (services.session_cookie_name) so a second webui at the
@@ -6302,19 +6304,21 @@ async def session_handler(request: web.Request) -> web.Response:
     project = request.match_info.get("project", "")
     if not project:
         return web.Response(status=400, text="project required")
+    if _project_workspace(project) is None:
+        return web.Response(status=404, text="no such project")
 
     try:
         body = await request.json()
     except Exception:
         return web.Response(status=400, text="invalid JSON")
 
-    host = body.get("host")
-    port = int(body.get("port", 22))
+    host = PROJECT_CONTAINER_PREFIX + project
+    port = services.SERVICES["supervisor"]["default_port"]
     username = body.get("username") or "research"
     password = body.get("password")
 
-    if not host or not password:
-        return web.Response(status=400, text="host and password required")
+    if not password:
+        return web.Response(status=400, text="password required")
 
     try:
         conn = await asyncssh.connect(

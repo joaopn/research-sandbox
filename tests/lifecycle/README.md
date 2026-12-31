@@ -1,10 +1,11 @@
 # Lifecycle tests
 
-Tests of project create, stop, start and update, run against a real RS. They
-create and change real projects, so they never run against a Docker daemon
-that holds anything else: one command stands up a throwaway Docker-in-Docker
-environment, builds this tree's images inside it, starts RS there and runs the
-tests inside it.
+Tests of project create, stop, start and update, and of the session that opens
+a project's tabs in the web interface, run against a real RS. They create and
+change real projects, so they never run against a Docker daemon that holds
+anything else: one command stands up a throwaway Docker-in-Docker environment,
+builds this tree's images inside it, starts RS there and runs the tests inside
+it.
 
 ## Running
 
@@ -14,13 +15,14 @@ From the repository root:
 
 The run ends with pytest's counts and exits with pytest's status. It creates
 one project of each type (`sandbox`, `sandbox-dind`, `lab`), without the
-editor. Two options change that:
+editor, and two small `sandbox` projects for the tab session's tests. Two
+options change that:
 
-- `--editor` creates the projects with the editor. Use it for a change that
-  pertains to the editor: its deploy script, its download, the switch that
-  turns it on and off, its tab.
-- `--only TYPE` runs the tests of one project type: `sandbox`, `sandbox-dind`
-  or `lab`.
+- `--editor` creates the project of each type with the editor. Use it for a
+  change that pertains to the editor: its deploy script, its download, the
+  switch that turns it on and off, its tab.
+- `--only PART` runs the tests of one project type (`sandbox`, `sandbox-dind`
+  or `lab`), or the tab session's (`tab-session`).
 
 A run does not pull the agent download: `research.py start --rebuild` fetches
 it when it is absent and renews it when it is out of date. A change to the
@@ -62,7 +64,7 @@ the label `research-sandbox.lifecycle-tests=daemon`.
 5. Runs `research.py start --rebuild` there, which brings up RS's own container
    and, from it, the router and the web UI; their ports are published inside
    the environment only. Then runs `research.py reader pull`, then
-   `pytest tests/lifecycle` inside (one test class of it with `--only`).
+   `pytest tests/lifecycle` inside (one part of it with `--only`).
 6. Prints how long each step took and pytest's counts, and stops RS's own
    container, then the environment's. It stays, stopped, until the next run or
    `down`; `docker start rs-lifecycle-tests` and `docker exec -it

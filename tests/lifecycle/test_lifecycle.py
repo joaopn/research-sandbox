@@ -263,12 +263,8 @@ def cli_step(p: Project, *args: str) -> None:
 
 # --- the project of a class --------------------------------------------------
 
-@pytest.fixture(scope="class")
-def project(request):
-    kind = request.cls.TYPE
-    name = f"lc-{kind}-{secrets.token_hex(NAME_TOKEN_BYTES)}"
-    p = Project(type=kind, name=name, container=rscore.container_name_for(name))
-    yield p
+def destroy(name: str) -> None:
+    """Destroy a project and check that nothing of it is left."""
     cfg = rscore.load_config()
     if not rscore.project_remnants(name, cfg):
         return      # create made nothing
@@ -276,6 +272,15 @@ def project(request):
     left = rscore.project_remnants(name, cfg)
     assert r.returncode == 0 and not left, \
         f"destroying {name} left {left}, {outcome(r)}"
+
+
+@pytest.fixture(scope="class")
+def project(request):
+    kind = request.cls.TYPE
+    name = f"lc-{kind}-{secrets.token_hex(NAME_TOKEN_BYTES)}"
+    p = Project(type=kind, name=name, container=rscore.container_name_for(name))
+    yield p
+    destroy(name)
 
 
 # --- the tests ---------------------------------------------------------------
