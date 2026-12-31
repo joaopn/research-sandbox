@@ -223,7 +223,7 @@ A backup taken by RS 0.10 or earlier is refused, and nothing is changed: it hold
 The projects on the machine keep their own keys and their MCP servers through a restore. Two things can then no longer fit together:
 
 - A dev project or dev box made after the backup was taken has a key that the restored Gitea does not know, so its agent cannot push. A restart or an Update does not change that. What gives it a new key:
-  - A dev project on a GitHub repository: attach it again on the host, where the restore was run too: `python research.py dev attach <project> --repo <repo>`. Its work stays as it is.
+  - A dev project on a GitHub repository: attach it again on the host with `python research.py dev attach <project> --repo <repo>`. Its work stays as it is.
   - A dev box: remove it and add it again. Copy out work it has not pushed first.
   - A local dev project: destroy it and create it again. Copy out its work first.
 - A project can be wired to an MCP server that was added after the backup was taken. Services → MCP shows that server in the project's row as no longer existing; click it to switch it off.

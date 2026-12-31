@@ -96,7 +96,7 @@ Both run as an ordinary user, with no capabilities and no way to gain privileges
 
 ## Backup and restore
 
-The [backup of the services](../user-guide/browser-ui.md#backup) holds everything in the "Kept" column above except the Codex sign-in, the images, which a restore builds again, and the stealth browser, which the next Update or Restart of the runner downloads again when its switch is on. The sign-in stays in the runner's inner Docker store. Sign in again after restore if needed. Copying it stops the runner for a moment, so searches end; a backup does not start while a review waits or runs. A restore of all services brings the runner back on or off, and search switched on or off, as the backup had them.
+The [backup of the services](../user-guide/browser-ui.md#backup) holds everything in the "Kept" column above except the Codex sign-in, the images, which a restore builds or downloads again, and the stealth browser, which the next Update or Restart of the runner downloads again when its switch is on. The sign-in stays in the runner's inner Docker store. Sign in again after restore if needed. Copying it stops the runner for a moment, so searches end; a backup asked for in the browser does not start while a review waits or runs. A restore of all services brings the runner back on or off, and search switched on or off, as the backup had them.
 
 ## Design decisions
 

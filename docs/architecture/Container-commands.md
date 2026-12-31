@@ -59,6 +59,8 @@ flowchart TD
 | `/ootl` | The agent's session (pi: `/skill:ootl`) | Every project with its own inner Docker that has the skill on |
 | `/paper-check` | The agent's session (pi: `/skill:paper-check`) | The same, while the project's agent is connected to Aldine; and zotero boxes |
 | `/clean-prompt` | The agent's session (pi: `/skill:clean-prompt`) | Every project with its own inner Docker that has the skill on |
+| `/ok` | The agent's session (pi: `/skill:ok`) | Projects with an OpenKnowledge box that has Share files on: the project's agent and every other box with Share files on |
+| `/ok-ingest` | The box agent's session (pi: `/skill:ok-ingest`) | OpenKnowledge boxes with Share files on |
 | `rs-role` | A Claude Code session, or pi's subagent launch | Projects where a helper role has a chosen agent: the Doer or the Checker of a dev project, the Analyst or the Surveyor of a researcher or lab project |
 | `rs-fetch` | Maintainer | Projects and boxes created with the rs-fetch option |
 | `rs-sync` | Maintainer | Same as rs-fetch |
