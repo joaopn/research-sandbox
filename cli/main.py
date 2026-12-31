@@ -2892,7 +2892,7 @@ def _add_harness_args(p: argparse.ArgumentParser, what: str) -> None:
                    help="pi thinking level for the checker subagent")
     for f, role in rscore.HELPER_ROLES.items():
         g.add_argument(f"--{f.replace('_', '-')}", dest=f, default="", metavar="AGENT",
-                       help=f"the agent the {role.name} runs on, {' or '.join(role.agents)}, "
+                       help=f"the agent the {role.name} runs on, {' or '.join(role.choices)}, "
                             f"in {rscore.ROLE_KIND_TEXT[role.kind]} with both agents "
                             f"(default: the session's)")
     # No `choices`, like the mode: the policies come from RS's catalog.

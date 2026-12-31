@@ -19178,10 +19178,10 @@ function harnessEmptyHint(roles, agentModel) {
         : ` With no model here, it runs on the Doer's model when one is set, else on ${agentModel}.`;
 }
 
-// What a role can run on, as [value, label] pairs: the session's agent, or one
-// of the agents that have the role (its entry in AGENT_ROLES).
-const HARNESS_ROLE_AGENTS = { "": "same as the session", claude: "Claude Code", pi: "pi" };
-const runsOnChoices = (r) => Object.entries(HARNESS_ROLE_AGENTS).filter(([a]) => !a || r[a]);
+// Only a role with a model row for both agents can switch between them.
+const HARNESS_ROLE_AGENTS = { "": "same as the session", switched: "Switched", claude: "Claude Code", pi: "pi" };
+const runsOnChoices = (r) => Object.entries(HARNESS_ROLE_AGENTS)
+    .filter(([a]) => a === "switched" ? r.claude && r.pi : !a || r[a]);
 
 // The agent each role runs on, in the New Project window: it belongs to the
 // role, not to one agent's tab. `helpers`: the project type's roles that have
@@ -25232,7 +25232,7 @@ function roleEditor(rows, contexts, shown, agents, lab = false) {
             panel.style.display = x === selected ? "" : "none";
             if (runs) runs.style.display = active.length > 1 ? "" : "none";
             summary.textContent = active.length > 1
-                ? x.runs ? AGENTS_BOX_LABELS[x.runs.value] || "Same as session" : "The one you start"
+                ? x.runs ? (x.runs.value && HARNESS_ROLE_AGENTS[x.runs.value]) || "Same as session" : "The one you start"
                 : active.length && contexts.model(active[0], x.r.id).split("/").pop() || "Default";
             button.classList.toggle("invalid", active.some((a) => x.pairs[a]?.problem() || contexts.invalid(a, x.r.id)));
         }
@@ -25343,7 +25343,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
             const now = both() ? (shown(x) ? x.runs.value : was) : was && !on.has(was) ? "" : was;
             if (now === was) return;
             putOrReset(update, x.r.runs, now);
-            lines.push(`${x.r.title} runs on: ${now ? AGENTS_BOX_LABELS[now] : HARNESS_ROLE_AGENTS[""]}.`);
+            lines.push(`${x.r.title} runs on: ${HARNESS_ROLE_AGENTS[now]}.`);
         });
         next.forEach((a) => visible.forEach((x) => {
             if (!x.pairs[a] || !putPair(update, x.pairs[a])) return;
@@ -25414,7 +25414,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
                 if (!x.pairs[a]) return;
                 show(x.cells[a], on.has(a));
                 if (!x.runs) return;
-                const off = !!runsOn && runsOn !== a;
+                const off = !!runsOn && runsOn !== "switched" && runsOn !== a;
                 x.cells[a].classList.toggle("off", off);
                 x.pairs[a].disable(off);
             });
@@ -25427,7 +25427,7 @@ function agentsPage(name, d, cat, staged, unsaved) {
     };
     const toggle = (a) => {
         const held = on.has(a) && both()
-            ? rows.filter((x) => x.runs && x.runs.value === a && shown(x)).map((x) => x.r.title) : [];
+            ? rows.filter((x) => x.runs && [a, "switched"].includes(x.runs.value) && shown(x)).map((x) => x.r.title) : [];
         if (held.length) {
             const names = held.length > 1
                 ? held.slice(0, -1).join(", the ") + " and the " + held[held.length - 1] : held[0];

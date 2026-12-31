@@ -179,7 +179,7 @@ The go, project memory, the wiki, the Gitea API, delivery and the boards stay wi
 
 ### The agent that runs a role
 
-In a dev project with both Claude Code and pi, the doer and the checker each run on the session's own agent, on Claude Code or on pi. The choice is the project's, made at create or in the ⚙ panel, and holds for every session whichever agent it runs. A change reaches new sessions without a restart.
+In a dev project with both Claude Code and pi, the doer and the checker each run on the session's own agent by default. The project can instead name one agent for a role or choose **Switched** at create or in the ⚙ panel. Each launch then uses the other agent, even when Claude Code and pi sessions run side by side. A change reaches new sessions without a restart.
 
 ```mermaid
 flowchart LR
@@ -283,7 +283,7 @@ The commands are on [Container commands](Container-commands.md).
 
 **A role on the other agent is a real subagent of that agent.** The role gets the same definition, tools and instructions as when a session of that agent launches it, so a doer or checker behaves the same whoever asked for it. The cost is a small extra session of the chosen agent around each launch.
 
-**A role moves to the other agent only on the user's yes.** When the chosen agent cannot run the role, the launch fails with the reason, and the session asks the user, each time, whether to run that one launch on the other agent. A silent replacement would hide that the review did not come from the agent the user chose. The cost is that work which needs the role waits until the user answers. For the same reason an agent cannot be removed from a project while a role runs on it.
+**Retrying on the other agent needs the user's yes.** When the chosen agent cannot run the role, the launch fails with the reason, and the session asks the user, each time, whether to run that one launch on the other agent. A silent replacement would hide that the review did not come from the agent the user chose. The cost is that work which needs the role waits until the user answers. For the same reason an agent cannot be removed from a project while a role runs on it.
 
 **The choice is a project's, not a box's.** A box carries one agent, so there is nothing to choose there.
 

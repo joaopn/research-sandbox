@@ -75,7 +75,8 @@ project destroy <name|--all>       Remove container + workspace + network + cred
 --git-user-name / --git-user-email   git commit identity configured in the box at create
 --harness-mode <mode>      Working mode a dev project's agent starts in (none, direct, doer-checker, checker-doer, planner-doer-checker)
 --doer-agent / --checker-agent <agent>   The agent that runs the doer / the checker of a dev project with both agents:
-                           claude or pi (default: the session's own). `project update` takes them too, and
+                           switched (the other agent), claude or pi (default: the session's own).
+                           `project update` takes them too, and
                            `project update --reset doer_agent` goes back to the default
 --analyst-agent <agent>    The same choice for the analysts of a researcher or lab project with both agents
 --surveyor-agent claude    Give pi's sessions a surveyor too, in a researcher or lab project with both agents: it runs on

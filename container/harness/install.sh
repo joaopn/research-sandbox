@@ -191,9 +191,8 @@
 #   RS_HARNESS_PI_DOER_THINKING       pi thinking level for doer
 #   RS_HARNESS_PI_CHECKER_MODEL       pi provider/model for checker
 #   RS_HARNESS_PI_CHECKER_THINKING    pi thinking level for checker
-#   RS_HARNESS_DOER_AGENT             the agent the doer runs on, whichever one
-#                                     the session runs on: claude or pi, one of
-#                                     RS_HARNESS_AGENTS (empty: the session's)
+#   RS_HARNESS_DOER_AGENT             claude or pi, switched for the other agent,
+#                                     empty for the session's own
 #   RS_HARNESS_CHECKER_AGENT          the same for the checker
 #   RS_HARNESS_ANALYST_AGENT          the same for the analyst (read with
 #                                     RS_HARNESS_SUBAGENTS only)
@@ -561,7 +560,7 @@ done
 role_agent() {
     case "$HAS_CLAUDE:$HAS_PI:$2" in
         ?:?:) ;;
-        1:?:claude|?:1:pi) printf '%s' "$2" ;;
+        1:?:claude|?:1:pi|1:1:switched) printf '%s' "$2" ;;
         ?:?:claude|?:?:pi) warn "ignoring $1: $2 is not one of this container's agents" ;;
         *) warn "ignoring $1: not a valid value" ;;
     esac
@@ -573,7 +572,7 @@ SURVEYOR_AGENT=
 if [ "$SUBAGENTS" = 1 ]; then
     ANALYST_AGENT=$(role_agent RS_HARNESS_ANALYST_AGENT "${RS_HARNESS_ANALYST_AGENT:-}")
     [ "$BLOCK_WEB" = 1 ] || SURVEYOR_AGENT=$(role_agent RS_HARNESS_SURVEYOR_AGENT "${RS_HARNESS_SURVEYOR_AGENT:-}")
-    if [ "$SURVEYOR_AGENT" = pi ]; then
+    if [ -n "$SURVEYOR_AGENT" ] && [ "$SURVEYOR_AGENT" != claude ]; then
         warn "ignoring RS_HARNESS_SURVEYOR_AGENT: pi has no surveyor"
         SURVEYOR_AGENT=
     fi
@@ -804,14 +803,17 @@ mode_text() {
     MT_USES=$(grep "^This mode's subagents: " "$1")
     MT_PI=
     MT_CLAUDE=
+    MT_SWITCHED=
     for role in doer checker; do
         case "$MT_USES" in *"\`$role\`"*) ;; *) continue ;; esac
         case "$role:$DOER_AGENT:$CHECKER_AGENT" in
+            doer:switched:*|checker:*:switched) MT_SWITCHED="$MT_SWITCHED${MT_SWITCHED:+ and }\`$role\`" ;;
             doer:pi:*|checker:*:pi) MT_PI="$MT_PI${MT_PI:+ and }\`$role\`" ;;
             doer:claude:*|checker:*:claude) MT_CLAUDE="$MT_CLAUDE${MT_CLAUDE:+ and }\`$role\`" ;;
         esac
     done
-    [ -n "$MT_PI$MT_CLAUDE" ] || return 0
+    [ -n "$MT_PI$MT_CLAUDE$MT_SWITCHED" ] || return 0
+    [ -z "$MT_SWITCHED" ] || printf '%s\n' '' "**Launching $MT_SWITCHED: Switched.** In Claude Code, write the brief to a file and run \`rs-role <role> <file>\` as a background command: pi runs the role and the command prints its report. In pi, launch the subagent as always: it runs on Claude Code."
     [ -z "$MT_PI" ] || printf '%s\n' '' "**Launching $MT_PI: on pi.** The user chose pi for this, whichever agent this session runs on. In pi, launch the subagent as always. In Claude Code there is no subagent of that name: write the brief to a file and run \`rs-role <role> <file>\` as a background command; what it prints is the report."
     [ -z "$MT_CLAUDE" ] || printf '%s\n' '' "**Launching $MT_CLAUDE: on Claude Code.** The user chose Claude Code for this, whichever agent this session runs on. Launch the subagent as always, in Claude Code and in pi."
     printf '%s\n' '' "A role that runs on the other agent than this session cannot be sent a follow-up message, so a fix goes in a fresh launch." \
@@ -1169,7 +1171,7 @@ if [ "$HAS_CLAUDE" = 1 ]; then
             '["env","CLAUDE_CODE_SUBAGENT_MODEL"]' "$SUBAGENT_MODEL" \
             "$SUBAGENT_HOOK_ADD" "$SUBAGENT_HOOK_DROP" || FAILED=1
     fi
-    if [ "$DOER_AGENT" = pi ]; then
+    if [ "$DOER_AGENT" = pi ] || [ "$DOER_AGENT" = switched ]; then
         remove "$HOME/.claude/agents/doer.md"
         claude_kept doer "$DOER_DESC" "$(cat "$SRC/agents/doer.md")" "$DOER_MODEL" '' '' ''
     else
@@ -1182,7 +1184,7 @@ if [ "$HAS_CLAUDE" = 1 ]; then
             cat "$SRC/agents/doer.md"
         } | put "$HOME/.claude/agents/doer.md" || FAILED=1
     fi
-    if [ "$CHECKER_AGENT" = pi ]; then
+    if [ "$CHECKER_AGENT" = pi ] || [ "$CHECKER_AGENT" = switched ]; then
         remove "$HOME/.claude/agents/checker.md"
         claude_kept checker "$CHECKER_DESC" "$(cat "$SRC/agents/checker.md")" "$CHECKER_MODEL" '' "$CHECKER_TOOLS" ''
     else
@@ -1204,7 +1206,7 @@ if [ "$HAS_CLAUDE" = 1 ]; then
         # too.
         ANALYST_DENY=Agent
         [ "$BLOCK_WEB" != 1 ] || ANALYST_DENY="Agent, WebSearch, WebFetch"
-        if [ "$ANALYST_AGENT" = pi ]; then
+        if [ "$ANALYST_AGENT" = pi ] || [ "$ANALYST_AGENT" = switched ]; then
             remove "$HOME/.claude/agents/analyst.md"
             claude_kept analyst "$ANALYST_DESC" "$(analyst_text)" "$ANALYST_MODEL" "$ANALYST_EFFORT" '' "$ANALYST_DENY"
         else
@@ -1267,7 +1269,7 @@ if [ "$HAS_CLAUDE" = 1 ]; then
     HANDMADE_ROLES=
     for role in $CLAUDE_ROLES; do
         case "$role:$DOER_AGENT:$CHECKER_AGENT:$ANALYST_AGENT" in
-            doer:pi:*|checker:*:pi:*|analyst:*:pi) ;;
+            doer:pi:*|checker:*:pi:*|analyst:*:pi|doer:switched:*|checker:*:switched:*|analyst:*:switched) ;;
             *) HANDMADE_ROLES="$HANDMADE_ROLES $role" ;;
         esac
     done
@@ -1295,7 +1297,7 @@ if [ "$HAS_PI" = 1 ]; then
         subagent_model pi "$PI_DIR/settings.json" "$PI_DIR/rs-subagent-model" \
             '["subagents","defaultModel"]' "$PI_SUBAGENT_MODEL" . . || FAILED=1
     fi
-    if [ "$DOER_AGENT" = claude ]; then
+    if [ "$DOER_AGENT" = claude ] || [ "$DOER_AGENT" = switched ]; then
         pi_external doer "$DOER_DESC"
         PI_ROLE=$PI_KEPT_ROLES/doer.md
     else
@@ -1310,7 +1312,7 @@ if [ "$HAS_PI" = 1 ]; then
         printf '%s\n' '---' ''
         cat "$SRC/agents/doer.md"
     } | put "$PI_ROLE" || FAILED=1
-    if [ "$CHECKER_AGENT" = claude ]; then
+    if [ "$CHECKER_AGENT" = claude ] || [ "$CHECKER_AGENT" = switched ]; then
         pi_external checker "$CHECKER_DESC"
         PI_ROLE=$PI_KEPT_ROLES/checker.md
     else
@@ -1330,7 +1332,7 @@ if [ "$HAS_PI" = 1 ]; then
         # The analyst runs in the background by default, with pi's longest
         # deadline; it names the project's MCP servers, with pi's default
         # tools beside them (no server: pi's default tools, as a doer).
-        if [ "$ANALYST_AGENT" = claude ]; then
+        if [ "$ANALYST_AGENT" = claude ] || [ "$ANALYST_AGENT" = switched ]; then
             pi_external analyst "$ANALYST_DESC"
             PI_ROLE=$PI_KEPT_ROLES/analyst.md
         else

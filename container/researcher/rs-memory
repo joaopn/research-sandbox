@@ -3108,11 +3108,15 @@ def referee_model(agent: str) -> "list[str]":
 
 def referee_agent(given: "str | None") -> str:
     """The agent the referee runs on: the one given with --agent, else the one
-    chosen for it in the project's record (anything but claude or pi there is
-    no choice), else the session's."""
+    chosen for it in the project's record, else the session's."""
     harness = project_record().get("harness")
     chosen = harness.get("referee_agent") if isinstance(harness, dict) else None
-    return given or (chosen if chosen in ("claude", "pi") else detect_agent())
+    if given or chosen in ("claude", "pi"):
+        return given or chosen
+    session = detect_agent()
+    if chosen == "switched":
+        return "pi" if session == "claude" else "claude"
+    return session
 
 
 def referee_argv(agent: str, prompt: str, model_flags: "list[str]") -> "list[str]":

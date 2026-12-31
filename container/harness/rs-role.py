@@ -2,7 +2,7 @@
 # a real subagent of that agent, and print its final report. RS's harness
 # installer writes it to ~/.local/bin/rs-role, only when a role has a chosen
 # agent, as a shebang, the lines setting
-#   ROLE_AGENTS         {"doer": "claude", "pi" or "", "checker": ...}: the
+#   ROLE_AGENTS         {"doer": "claude", "pi", "switched" or "", "checker": ...}: the
 #                       roles this project has (also analyst and surveyor)
 #   ROLE_CLAUDE_MODELS  the Claude model each role names ("" = none: the
 #                       subagents' model in Claude's settings)
@@ -214,7 +214,7 @@ def launching_session(role):
     claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
     pi = os.environ.get("PI_SUBAGENT_PARENT_SESSION") or os.environ.get("PI_SESSION_ID")
     if bool(claude) == bool(pi):
-        raise BadCall(f"cannot tell which session launches the {role}, so its work could not be recorded: "
+        raise BadCall(f"cannot tell which session launches the {role}: "
                       "ask a session of Claude Code or pi to launch it")
     return f"claude:{claude}" if claude else f"pi:{pi}"
 
@@ -388,14 +388,14 @@ def decide(e, folder):
 
 # -- the command ------------------------------------------------------------
 
-def next_step(role):
+def next_step(role, agent):
     """What the session that ran this command does when the role's chosen agent
     could not run it: the rule of its instructions (mode_text in install.sh, the
     researcher's and the lab's text), in the same words, where it reads it."""
     # Only a session of the other agent comes here: one of the chosen agent has
     # the role as its own subagent.
     other, how = {"claude": ("pi", "with the same brief; leave out the bash tool's `timeout`, which would end the role"),
-                  "pi": ("claude", "as a background command with the same brief")}[ROLE_AGENTS[role]]
+                  "pi": ("claude", "as a background command with the same brief")}[agent]
     return (f"Tell the user this error and ask whether to run the {role} once on {AGENT_NAMES[other]}; only on "
             f"the user's yes, run `rs-role --on {other} {role} <file>` {how}.")
 
@@ -418,17 +418,13 @@ def read_brief(source):
     return text
 
 
-def run_role(role, source, on):
-    chosen = ROLE_AGENTS[role]
-    agent = on or chosen
+def run_role(role, source, agent):
     if not agent:
         raise BadCall(f"no agent is chosen for the {role} in this project: launch it as a subagent of "
                       "your own session")
     if (role, agent) == ("surveyor", "pi"):
         # pi would find rs-role's own file for the role, and run it on Claude Code.
         raise BadCall("pi has no surveyor: it runs on Claude Code only")
-    if TRACKING:
-        os.environ[TRACK_FOR] = f"{launching_session(role)}:{role}"
     brief = read_brief(source)
     exe = shutil.which(agent, path=os.path.expanduser("~/.local/bin") + os.pathsep
                        + os.environ.get("PATH", ""))
@@ -441,7 +437,7 @@ def run_role(role, source, on):
     try:
         on_stop_signals(stopped)
         report = {"claude": run_claude, "pi": run_pi}[agent](exe, role, brief, folder,
-                                                           kept=chosen not in ("", agent))
+                                                           kept=ROLE_AGENTS[role] not in ("", agent))
     finally:
         on_stop_signals(signal.SIG_IGN)
         if report is None:
@@ -470,7 +466,15 @@ def main(argv):
               file=sys.stderr)
         return 2
     try:
-        report = run_role(argv[1], argv[2], on)
+        role = argv[1]
+        agent = on or ROLE_AGENTS[role]
+        if TRACKING or agent == "switched":
+            session = launching_session(role)
+            if TRACKING:
+                os.environ[TRACK_FOR] = f"{session}:{role}"
+            if agent == "switched":
+                agent = "pi" if session.startswith("claude:") else "claude"
+        report = run_role(role, argv[2], agent)
         sys.stdout.buffer.write(report.rstrip("\n").encode("utf-8") + b"\n")
         sys.stdout.buffer.flush()
     except Stopped as e:
@@ -480,7 +484,7 @@ def main(argv):
               f"rs-role: the {argv[1]} gave no report, unexpected error: {e!r}", file=sys.stderr)
         # pi has no surveyor to offer.
         if not on and argv[1] != "surveyor" and not isinstance(e, BadCall):
-            print(next_step(argv[1]), file=sys.stderr)
+            print(next_step(role, agent), file=sys.stderr)
         return 1
     return 0
 

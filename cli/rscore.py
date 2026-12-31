@@ -2186,8 +2186,12 @@ class HelperRole:
     agents: tuple[str, ...]
     env: str = ""
 
+    @property
+    def choices(self) -> tuple[str, ...]:
+        return ("switched", *self.agents) if len(self.agents) == 2 else self.agents
 
-# The agent each role runs on, whichever one the session runs on, by request
+
+# How to choose the agent each role runs on, by request
 # field: a PROJECT's settings only, since a box carries one agent. They stay
 # out of HARNESS_FIELDS, so everything about a box is without them; a project's
 # own code names HARNESS_PROJECT_FIELDS. A role added here also needs its field
@@ -3600,9 +3604,9 @@ def _harness_shape(kw: "dict",
             raise ValidationError(f"{_HARNESS_LABELS[f]} {out[f]!r} is not one of "
                                   f"{', '.join(PI_THINKING_LEVELS)}")
     for f, role in HELPER_ROLES.items():
-        if out.get(f) and out[f] not in role.agents:
+        if out.get(f) and out[f] not in role.choices:
             raise ValidationError(f"the {_HARNESS_LABELS[f]}, {out[f]!r}, is not one of "
-                                  f"{', '.join(role.agents)}")
+                                  f"{', '.join(role.choices)}")
     return out
 
 
@@ -26189,6 +26193,9 @@ def _agent_settings_plan(req: "UpdateRequest", container: str, workspace_path: "
         # one agent left, every session runs on that one.
         if removed:
             for f, role in HELPER_ROLES.items():
+                if new_h.get(f) == "switched":
+                    raise ValidationError(
+                        f'The {role.name} needs both agents. Change its "Runs on" from Switched first.')
                 if new_h.get(f) in removed:
                     agent = _ROLE_AGENT_NAMES[new_h[f]]
                     raise ValidationError(

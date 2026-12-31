@@ -26,14 +26,17 @@ In the modes with a review, a review ends on a fixed budget. Each finding is eit
 | Choice | Who runs the role |
 |---|---|
 | same as the session (default) | The agent you are talking to |
+| Switched | pi when you talk to Claude Code, Claude Code when you talk to pi |
 | Claude Code | Claude Code, also when you talk to pi |
 | pi | pi, also when you talk to Claude Code |
 
-The two choices are independent, and only the roles your working mode uses are shown; the ⚙ window also shows a role that already has a choice, so that you can set it back. A role uses the model set for it under the agent that runs it. That agent must be signed in, so sign in to both. If the role fails, for example because its agent is not signed in or has reached its usage limit, the session tells you the error and asks whether to run the role once on the other agent. Nothing runs there without your yes, and the project's choice stays as it is.
+For projects created before RS offered **Switched**, [update the project](after-updating.md) before using it.
+
+The Doer and Checker choices are independent, and only the roles your working mode uses are shown; the ⚙ window also shows a role that already has a choice, so that you can set it back. A role uses the model set for it under the agent that runs it. That agent must be signed in, so sign in to both. If the role fails, for example because its agent is not signed in or has reached its usage limit, the session tells you the error and asks whether to run the role once on the other agent. Nothing runs there without your yes, and the project's choice stays as it is.
 
 A role on the other agent starts fresh each time: the session cannot send it a follow-up message, so a fix goes to a new launch.
 
-Pi or Claude Code cannot be removed from the project while a role runs on it; set that role back to "same as the session" first. Boxes have no such choice, because a box carries one agent.
+Pi or Claude Code cannot be removed from the project while a role runs on it; set that role back to "same as the session" first. **Switched** needs both agents, so neither can be removed while a role uses it. Boxes have no such choice, because a box carries one agent.
 
 A researcher or lab project that carries both agents has the same choice for its helpers: the Analyst, the Surveyor, the Referee and, in a lab project, the Editor. It is under **Agent settings** in the New Project window, and by selecting the helper in the project's ⚙ → Agents. The Surveyor can be set to Claude Code only: pi has none of its own, and this choice gives a pi session one (a project that blocks the agent's own web search has no surveyor).
 
@@ -83,6 +86,6 @@ The setting is what every new session starts with. Inside a running session, swi
 
 `/rs-mode` also takes the mode's code (`/rs-mode 2b`). A project's change in the ⚙ window (the mode under Agents, the policy and the style under Agent Settings) needs no restart and reaches new sessions; a box restarts when its working mode, test policy or writing style changes.
 
-From the command line too, `project create` and `project update` take `--harness-mode <mode>`, `--test-policy <policy>` and `--style <style>`, and for a dev project with both agents `--doer-agent <agent>` and `--checker-agent <agent>` (`claude` or `pi`); a box takes its writing style in its settings the same way as its test policy.
+From the command line too, `project create` and `project update` take `--harness-mode <mode>`, `--test-policy <policy>` and `--style <style>`, and for a dev project with both agents `--doer-agent <agent>` and `--checker-agent <agent>` (`switched`, `claude` or `pi`); a box takes its writing style in its settings the same way as its test policy.
 
 An analyst launched after a `/rs-style` switch still writes in the project's style: the switch changes the session you talk to, not the helpers it launches.

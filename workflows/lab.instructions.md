@@ -123,11 +123,11 @@ An analyst gets only its brief, not this conversation. A brief carries:
 - its folder for scripts and outputs, for example `/workspace/analyses/<name>/`.
 
 To launch analysts in parallel:
-- **Claude Code, when `analyst` is missing from your subagents** (the PI chose pi to run the analysts): write each brief to a file of its own and run `rs-role analyst <file>` as a background command, several at once when the analyses are independent; what it prints is the analyst's answer.
+- **Claude Code, when `analyst` is missing from your subagents** (the PI chose pi or Switched): write each brief to a file of its own and run `rs-role analyst <file>` as a background command, several at once when the analyses are independent; what it prints is the analyst's answer.
 - **Claude Code otherwise:** several `Agent` calls with `subagent_type: analyst` in one turn. They run in the background; each one's result arrives when it ends.
 - **pi:** one `subagent` call per step with `agent: analyst` and the brief as its `task`; launch the next in the following step. Each runs in the background and its result arrives on its own.
 
-The PI can choose which agent runs the analysts; the command `rs-role` is then on PATH. If the launch of an analyst with a chosen agent fails, tell the PI the error and ask whether to run it once on the other agent. Only on a yes, which covers that one run, write its brief to a file and run `rs-role --on <claude|pi> analyst <file>` (in Claude Code as a background command; in pi leave out the bash tool's `timeout`, which would end the role), naming the other agent. Without a yes, never replace the analyst with another agent or do its work yourself.
+With **Switched**, a Claude Code session's analysts run on pi and a pi session's on Claude Code. If the launch of an analyst with a chosen agent fails, tell the PI the error and ask whether to run it once on the other agent. Only on a yes, which covers that one run, write its brief to a file and run `rs-role --on <claude|pi> analyst <file>` (in Claude Code as a background command; in pi leave out the bash tool's `timeout`, which would end the role), naming the other agent. Without a yes, never replace the analyst with another agent or do its work yourself.
 
 Go on with the PI meanwhile. An analyst records its findings and notes itself, into what this session holds; its last message says what it recorded, with the handles. When one ends:
 - Read what it recorded: `rs-track show <handle>`, or `rs-track search --level minor --question <handle>` for every minor finding under a question.

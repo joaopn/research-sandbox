@@ -208,8 +208,8 @@ VERDICT_RE = re.compile(r'\AVERDICT: (supported|overreaches|unsupported)\Z')
 NARROWER_MARK = 'Narrower claim:'
 
 
-# The agents a reading run can run on, and the keys of the project's record (in its `harness`) that hold the one the
-# user chose for the referee and for the editor. A key that is absent, or holds anything else, is no choice.
+# The agents a reading run can run on, and the keys of the project's record (in its `harness`) that hold the choices
+# for the referee and editor: a fixed agent, switched, or the session itself.
 AGENTS = ('claude', 'pi')
 REFEREE_AGENT = 'referee_agent'
 EDITOR_AGENT = 'editor_agent'
@@ -241,6 +241,8 @@ def run_agent(job, key, whose):
     read."""
     harness = _record_data(job['record'], whose).get('harness')
     chosen = harness.get(key) if isinstance(harness, dict) else None
+    if chosen == 'switched':
+        return {'claude': 'pi', 'pi': 'claude'}.get(job['runtime'])
     return chosen if chosen in AGENTS else job['runtime']
 
 
